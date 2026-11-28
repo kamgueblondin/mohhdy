@@ -7,6 +7,16 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
+### Lot 134 (28 November 2026, base 3d8829d, PR not opened)
+
+US-031 partial, phase3_complete=false. `revert-layer` works on the 26
+layout properties of Lot 129 (refused or dropped before): it rolls the
+cascade back layer by layer (CSS Cascade 5), important declarations and the
+style attribute included. QEMU page /web/lot134.html (`make qemu-lot134`, CI
+job lot134-engine-revert-layer), host tests test_lot134_engine.c,
+docs/lot134_plan.md; no page converted, two host tests converted (lot121,
+lot129).
+
 ### Lot 133 (28 November 2026, base 45b331d, PR not opened)
 
 US-031 partial, phase3_complete=false. Stray children of a plain table,

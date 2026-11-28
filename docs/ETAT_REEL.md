@@ -8,6 +8,13 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
+## Lot 134 (revert-layer on the layout properties; base 3d8829d, PR not opened)
+
+- ETAT_REEL: `revert-layer` is a CSS-wide keyword on the 26 layout properties of Lot 129 (flex and its longhands, order, the box alignment properties, gap, the sizes and min/max sizes, box-sizing): it rolls the cascade back to the start of its layer (CSS Cascade 5 7.3.5); an important one also drops everything between its layer's normal and important levels; in the style attribute it only reverts the attribute (an important one both levels, the author important rules stay); before the first layer the user agent state and the presentational hints stay. It was refused ("flex refused", "gap refused", "alignment refused", "width constraint refused") or dropped, keeping the earlier value of the same layer. `@supports (flex-grow: revert-layer)` holds.
+- Not covered (honest): the CSS-wide keywords on the other properties (color, margins, ...); revert stays initial; revert-layer through var(); @media evaluated once per parse (latent: no product caller sets the media size twice on one parsed document).
+- we_node_t 4692 bytes and we_doc_t 876296, both unchanged, under 1 MiB. webeng.h unchanged; the engine's static data grows by 93888 bytes (20 saved node states). Kernel, rights and ABI unchanged. US-031 partial, phase3_complete=false. QEMU page /web/lot134.html (`make qemu-lot134`, CI job lot134-engine-revert-layer); no existing page changes; two host tests converted (lot121 and lot129 asserted that revert-layer is refused).
+- Detail and gaps: docs/lot134_plan.md.
+
 ## Lot 133 (stray children of a plain table, white space before a closing tag; base 45b331d, PR not opened)
 
 - ETAT_REEL: the stray children of a plain table, section or row are wrapped in anonymous rows and cells (CSS Tables 3 9.1.2), as Lot 132 did for what came through a contents element: a display: table with table-cell children (was 300x0, cells without box, "table child refused"), `<table><td><td>` with no tr (was empty), a caption followed by cells, cells with no tr in a tbody, text in a display: table-row, a td or tr whose display changed. In an HTML table, section or row, a DOM child that is not a table element (text, div, form) stays refused (an HTML parser foster parents it).

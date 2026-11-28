@@ -100,7 +100,7 @@ static void test_l121_flex_shorthand(void) {
 static void test_l121_flex_refused(void) {
     static const char *const bad[] = {
         "1 10px 2", "a", "1 2 3", "1 2 3px 4", "10px 20px", "none 1", "auto auto", "-1", "1001",
-        "1 1 1 1", "1 2 0 0", "1.", "red", "1 calc(1px + )", "0 0 0 0", "revert-layer", "inherits"
+        "1 1 1 1", "1 2 0 0", "1.", "red", "1 calc(1px + )", "0 0 0 0", "inherits"
     };
     unsigned k;
     for (k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
@@ -110,6 +110,17 @@ static void test_l121_flex_refused(void) {
         EQ_MSG(4, n->flex_basis, bad[k]);
         EQ_MSG(1, diag_count("flex refused"), bad[k]);
         EQ_MSG(1, (int)g_doc.ndiag, bad[k]);
+    }
+    /* Lot 134: revert-layer left the list above, it is a CSS-wide keyword:
+     * in the style attribute it rolls back to before the attribute (no rule
+     * sets flex here: grow, shrink and basis unset), with no diagnostic */
+    {
+        const we_node_t *n = flex_item("flex:2 3 4px", "revert-layer");
+        EQ_MSG(-1, n->flex_grow, "revert-layer grow");
+        EQ_MSG(-1, n->flex_shrink, "revert-layer shrink");
+        EQ_MSG(-1, n->flex_basis, "revert-layer basis");
+        EQ_MSG(0, n->basis_set, "revert-layer basis unset");
+        EQ_MSG(0, (int)g_doc.ndiag, "revert-layer accepted");
     }
     /* a refused shorthand drops a refused basis' own diagnostic even when the list is full */
     {
