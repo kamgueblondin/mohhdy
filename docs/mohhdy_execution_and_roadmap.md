@@ -7,6 +7,16 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
+### Lot 133 (28 November 2026, base 45b331d, PR not opened)
+
+US-031 partial, phase3_complete=false. Stray children of a plain table,
+section or row (refused before, their content vanished) are wrapped in
+anonymous rows and cells; content an HTML parser would foster parent stays
+refused. A white space only text before the closing tag of an inline box is
+a space again. QEMU page /web/lot133.html (`make qemu-lot133`, CI job
+lot133-engine-table-strays), host tests test_lot133_engine.c,
+docs/lot133_plan.md; no page converted, one host test converted (lot132).
+
 ### Lot 132 (28 November 2026, base 845be6c, PR not opened)
 
 US-031 partial, phase3_complete=false. `display: contents` on a tr, td or th

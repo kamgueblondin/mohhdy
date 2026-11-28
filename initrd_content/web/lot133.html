@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html id="p133">
+<head><title>Lot 133 stray table children and closing white space</title>
+<style>
+body { margin: 0 }
+#t133 { display: table; width: 300px }
+.c133 { display: table-cell }
+#u133 { width: 300px }
+#v133 { width: 300px }
+#w133 { display: table; width: 300px }
+#r133 { display: table-row }
+#x133 { width: 300px }
+#g133 { display: block }
+.af133::after { content: "Z" }
+#s133 { width: 16px }
+#fl133, #fl2133, #fl3133 { float: left }
+.ib133 { display: inline-block }
+</style></head>
+<body id="q133">
+<div id="t133"><div id="a133" class="c133">A</div><div id="b133" class="c133">BB</div></div>
+<table id="u133" border="1" cellpadding="2">
+<caption id="cp133">cap</caption>
+<td id="c133">C</td><td id="d133">D</td>
+</table>
+<table id="v133"><tbody id="bd133"><td id="e133">E</td><td id="e2133">E</td></tbody></table>
+<div id="w133"><div id="r133">text<div id="f133" class="c133">F</div></div></div>
+<table id="x133"><tr><td id="g133">G</td><td id="h133">H</td></tr></table>
+<div id="s133"><span id="sa133"><u>x</u> </span><u>y</u></div>
+<div id="fl133"><span><u>x</u> </span><u>y</u></div>
+<div id="fl2133"><span class="af133"><u>x</u> </span><u>y</u></div>
+<div id="fl3133"><span class="ib133"><u>x</u> </span><u>y</u></div>
+</body>
+</html>

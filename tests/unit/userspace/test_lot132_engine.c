@@ -266,7 +266,20 @@ static void test_l132_valid_children_handed_over(void) {
     /* in a row, whatever is not a cell is content, a table part included: it goes into an anonymous cell */
     same_boxes("<table id=t><tr><td style='display:contents'><div id=r style='display:table-row'>r</div></td><td id=b>b</tr></table>",
                "<table id=t><tr><td style='padding:0;border:0'><div id=r style='display:table-row'>r</div></td><td id=b>b</tr></table>", "t b");
-    EQ_MSG(1, anon_count(&g_doc, WE_DISP_CELL), "an anonymous cell for the row");
+    /* lot 133: the text r of the plain table-row r is a stray too, so r gets
+     * its own anonymous cell: two in all, one in the row, one in r */
+    EQ_MSG(2, anon_count(&g_doc, WE_DISP_CELL), "an anonymous cell for the row, one for the text of r");
+    {
+        int i, in_row = 0, in_r = 0, r = we_find_id(&g_doc, "r");
+        for (i = 0; i < (int)g_doc.nnodes; i++) {
+            const we_node_t *n = &g_doc.nodes[i];
+            if (n->is_text || n->tag[0] || n->id[0] || n->display != WE_DISP_CELL) continue;
+            if (n->parent == r) in_r++;
+            else if (g_doc.nodes[n->parent].display == WE_DISP_ROW && !strcmp(g_doc.nodes[n->parent].tag, "tr")) in_row++;
+        }
+        EQ_MSG(1, in_row, "one anonymous cell in the row");
+        EQ_MSG(1, in_r, "one anonymous cell in r");
+    }
     same_boxes("<table id=t><tr><td style='display:contents'><caption id=k>cap</caption></td><td id=b>b</tr></table>",
                "<table id=t><tr><td style='padding:0;border:0'><caption id=k>cap</caption></td><td id=b>b</tr></table>", "t k b");
 }
