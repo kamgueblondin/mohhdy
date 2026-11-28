@@ -1881,6 +1881,12 @@ qemu-lot129: $(OS_IMAGE) pack-initrd disk
 qemu-lot130: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot130.py
 
+# Lot 134: revert-layer on the layout properties (CSS Cascade 5), read with
+# web-inspect (tests/scripts/test_qemu_lot134.py)
+.PHONY: qemu-lot134
+qemu-lot134: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot134.py
+
 # Lot 133: stray children of a plain table (anonymous rows and cells) and the
 # white space just before a closing tag, read with web-inspect
 # (tests/scripts/test_qemu_lot133.py)

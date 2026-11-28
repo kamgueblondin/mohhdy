@@ -4933,7 +4933,8 @@ static int flex_flow(we_node_t *n, const char *v, int vl) {
  * from the parent (the initial values on the root), initial, unset and
  * revert store the initial values (none of these properties is inherited
  * and the user agent sheet sets none of them, so unset and revert are
- * initial). revert-layer stays refused by the property itself. */
+ * initial). Lot 134: revert-layer takes the value the cascade had before
+ * the current layer (cascade_rules keeps it in layer_snap). */
 enum {
     WE_WIDE_GROW = 1 << 0, WE_WIDE_SHRINK = 1 << 1, WE_WIDE_BASIS = 1 << 2, WE_WIDE_DIR = 1 << 3,
     WE_WIDE_WRAP = 1 << 4, WE_WIDE_ORDER = 1 << 5, WE_WIDE_JC = 1 << 6, WE_WIDE_AC = 1 << 7,
@@ -5040,14 +5041,48 @@ static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g) {
 
 static we_node_t wide_scratch;
 
+/* Lot 134: CSS Cascade 5 7.3.5. cascade_rules saves the fields of every
+ * group at the start of each layer of the normal declarations (slot = the
+ * layer key, the unlayered rules last; the important pass goes through the
+ * same matched rules, so each of its layers has its slot), at the end of
+ * the normal rules
+ * (slot WE_LAYERS_MAX + 2) and before the attribute's important
+ * declarations (slot WE_LAYERS_MAX + 3). A normal revert-layer goes back to
+ * the start of its own layer, an important one to the start of the normal
+ * declarations of the same layer (nothing between its normal and important
+ * levels counts), a normal one in the style attribute to the end of the
+ * rules (an important one: see revert_keep). Before the first layer the
+ * state is the user agent's and the presentational hints' (their own origin
+ * for revert-layer). Outside the cascade (an @supports test) only the
+ * acceptance of the keyword counts. */
+static we_node_t layer_snap[WE_LAYERS_MAX + 4];
+static const we_node_t *revert_target = &layer_snap[0];
+/* an important revert-layer in the style attribute reverts both levels of
+ * the attribute but keeps the author important rules: the groups those set
+ * (imp_groups, marked by apply_decl while imp_mark) come from the state
+ * just before the attribute's important declarations (slot
+ * WE_LAYERS_MAX + 3), the others from the end of the normal rules */
+static uint32_t imp_groups, revert_keep;
+static int imp_mark;
+static int u_layer_kw;   /* the pool says revert-layer: we_style sets it, no save otherwise */
+
+static int pool_has_revert_layer(const we_doc_t *d) {
+    uint32_t k;
+    for (k = 0; k + 12 <= d->pool_used; k++) if (w_ieq_n(d->pool + k, 12, "revert-layer")) return 1;
+    return 0;
+}
+#define WE_WIDE_ALL ((uint32_t)(WE_WIDE_BOX << 1) - 1U)
+
 /* 1 when the value is a CSS-wide keyword that was applied */
 static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char *v, int vl) {
     uint32_t g;
-    if (!value_is(v, vl, "inherit") && !value_is(v, vl, "initial") &&
+    int layer = value_is(v, vl, "revert-layer");
+    if (!layer && !value_is(v, vl, "inherit") && !value_is(v, vl, "initial") &&
         !value_is(v, vl, "unset") && !value_is(v, vl, "revert")) return 0;
     g = wide_groups(prop);
     if (!g) return 0;
-    if (value_is(v, vl, "inherit") && n->parent >= 0) wide_copy(n, &d->nodes[n->parent], g);
+    if (layer) { wide_copy(n, revert_target, g & ~revert_keep); wide_copy(n, &layer_snap[WE_LAYERS_MAX + 3], g & revert_keep); }
+    else if (value_is(v, vl, "inherit") && n->parent >= 0) wide_copy(n, &d->nodes[n->parent], g);
     else { wide_initial(&wide_scratch); wide_copy(n, &wide_scratch, g); }
     return 1;
 }
@@ -5065,6 +5100,7 @@ static void apply_decl(we_doc_t* d, we_node_t* n, const char* p, int pl, const c
     { const char *mapped = logical_property(n, prop); if (mapped != prop) w_cpy(prop, sizeof(prop), mapped, w_len(mapped)); }
     while (vl > 0 && w_space(v[vl - 1])) vl--;
     d->perf.decls_applied++;
+    if (imp_mark) imp_groups |= wide_groups(prop);   /* Lot 134 */
     if (wide_keyword(d, n, prop, v, vl)) return;   /* Lot 129 */
     if (w_eq(prop, "inset") || w_eq(prop, "inset-inline") || w_eq(prop, "inset-block") ||
         (math_slot(prop) >= WE_LEN_LEFT && math_slot(prop) <= WE_LEN_BOTTOM)) {
@@ -5997,11 +6033,13 @@ static int rule_layer_key(const we_doc_t *d, uint32_t r, int important) {
 static void cascade_rules(we_doc_t *d, int idx, we_node_t *n, int pseudo, int important) {
     uint8_t used[WE_MAX_RULES];
     uint32_t k, r;
+    int snap = u_layer_kw, last = 0;   /* Lot 134: layer_snap */
+    imp_groups = 0; imp_mark = important;
     for (k = 0; k < d->nrules; k++)
         used[k] = (uint8_t)(d->rules[k].pseudo_el != pseudo || !match_rule(d, idx, &d->rules[k]) ||
                             (d->rules[k].cq && !cq_match(d, idx, d->rules[k].cq - 1, pseudo)));   /* Lot 119 */
     for (k = 0; k < d->nrules; k++) {
-        int best = -1;
+        int best = -1, key;
         for (r = 0; r < d->nrules; r++) {
             if (used[r]) continue;
             if (best < 0 || rule_layer_key(d, r, important) < rule_layer_key(d, (uint32_t)best, important) ||
@@ -6011,7 +6049,14 @@ static void cascade_rules(we_doc_t *d, int idx, we_node_t *n, int pseudo, int im
         }
         if (best < 0) break;
         used[best] = 1;
+        key = rule_layer_key(d, (uint32_t)best, important);
+        if (snap && !important && key != last) { wide_copy(&layer_snap[key], n, WE_WIDE_ALL); last = key; }
+        revert_target = &layer_snap[important ? WE_LAYERS_MAX + 1 - key : key];
         apply_decls(d, n, d->pool + d->rules[best].decl_off, d->rules[best].decl_len, important);
+    }
+    if (snap) {
+        wide_copy(&layer_snap[WE_LAYERS_MAX + 2 + important], n, WE_WIDE_ALL);
+        revert_target = &layer_snap[WE_LAYERS_MAX + 2]; revert_keep = imp_groups;
     }
     if (n->style_len) apply_decls(d, n, d->pool + n->style_off, n->style_len, important);
 }
@@ -6594,6 +6639,7 @@ int we_style(we_doc_t* d) {
     d->style_vh = d->viewport_h > 0 ? d->viewport_h : (int16_t)cssq_media_h(d);
     u_vw = d->style_vw; u_vh = d->style_vh; u_vertical = 0; u_vp_used = 0;
     d->cq_used = 0; u_cq_used = 0;   /* Lot 119 */
+    u_layer_kw = pool_has_revert_layer(d);   /* Lot 134 */
     for (i = 0; i < count; i++) style_node(d, &d->nodes[i], (int)i, (int)i, 0);
     d->vp_used = (uint8_t)u_vp_used;
     generate_content(d, (int)count);

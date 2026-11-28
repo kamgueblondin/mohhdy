@@ -342,10 +342,14 @@ static void test_l129_root_refused(void) {
     EQ_MSG(0, diag_count("refused"), "accepted");
     lays("<div style='display:flex;flex:5;order:5'><p id=a style='flex:2 3 4px;order:2;flex:revert-layer;order:revert-layer;flex-grow:inherits;order:Inherit'>a</p>"
          "<p id=b style='FLEX-GROW:INITIAL;flex-shrink:Unset;flex-basis:REVERT;flex-grow:4;flex-grow:default'>b</p></div>");
-    EQ_MSG(2, el("a")->flex_grow, "a grow kept"); EQ_MSG(5, el("a")->item_order, "a order (Inherit)");
+    /* Lot 134: revert-layer is applied (it was refused): flex goes back to
+     * before the style attribute (unset), order too, then order:Inherit
+     * takes the parent's 5 */
+    EQ_MSG(-1, el("a")->flex_grow, "a grow rolled back"); EQ_MSG(-1, el("a")->flex_shrink, "a shrink rolled back");
+    EQ_MSG(0, el("a")->basis_set, "a basis rolled back"); EQ_MSG(5, el("a")->item_order, "a order (Inherit)");
     EQ_MSG(4, el("b")->flex_grow, "b grow"); EQ_MSG(1, el("b")->flex_shrink, "b shrink"); EQ_MSG(1, el("b")->basis_set, "b basis");
-    EQ_MSG(1, diag_count("flex refused"), "revert-layer flex");
-    EQ_MSG(1, diag_count("order refused"), "revert-layer order");
+    EQ_MSG(0, diag_count("flex refused"), "revert-layer flex");
+    EQ_MSG(0, diag_count("order refused"), "revert-layer order");
     EQ_MSG(2, diag_count("flex-grow refused"), "inherits, default");
     /* a property outside the list is unchanged: a keyword stays its own */
     lays("<div style='display:grid;grid-template-columns:10px 20px'><p id=a style='grid-template-columns:inherit'>a</p></div>");

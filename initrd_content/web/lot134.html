@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html id="p134">
+<head><title>Lot 134 revert-layer</title>
+<style>
+@layer base, theme;
+body { margin: 0 }
+@layer base {
+  #a134 { width: 80px }
+  #f134 > b { flex: 1 }
+  #u134 { display: flex; gap: 10px }
+  #y134 { display: flex; justify-content: center }
+  #w134 { width: 100px }
+  #t134 { width: 100px; width: revert-layer }
+}
+@layer theme {
+  #a134 { width: 90px; width: revert-layer }
+  #u134 { gap: 30px; gap: revert-layer }
+  #w134 { width: 150px }
+}
+#d134 { width: 200px }
+#d134 { width: revert-layer }
+#f134 { display: flex; width: 300px }
+#f1134 { flex: 3; flex: revert-layer }
+#y134 { justify-content: end; justify-content: revert-layer }
+#w134 { width: 300px }
+@layer theme { #w134 { width: 200px !important; width: revert-layer !important } }
+#r134 { width: 120px }
+#k134 { width: 60px }
+@supports (flex-grow: revert-layer) { #s134 { width: 50px } }
+</style></head>
+<body id="q134">
+<div id="a134">A</div>
+<div id="d134">D</div>
+<div id="f134"><b id="f1134">1</b><b id="f2134">2</b><b id="f3134">3</b></div>
+<div id="u134"><b id="u1134">1</b><b id="u2134">2</b></div>
+<div id="y134"><b id="y1134">Y</b></div>
+<div id="w134">W</div>
+<div id="r134" style="width: 50px; width: revert-layer">R</div>
+<div id="k134" style="width: 30px; width: 40px !important; width: revert-layer !important">K</div>
+<div id="s134">S</div>
+<table id="t134" width="200"><tr><td id="c134">T</td></tr></table>
+</body>
+</html>
