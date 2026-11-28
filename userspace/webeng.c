@@ -6327,6 +6327,7 @@ static int gen_box(we_doc_t *d, int el, int kind) {
     idx = new_node(d, el);
     p->pending_html_space = (uint8_t)pending;
     d->nodes[idx] = *s;
+    if (kind == WE_PSEUDO_AFTER) d->nodes[idx].html_space = (uint8_t)pending;   /* Lot 133 */
     if (kind == WE_PSEUDO_BEFORE && old_first >= 0) {
         d->nodes[old_last].next = -1;
         p->last = (int16_t)old_last;
@@ -6425,9 +6426,12 @@ static int box_children(we_doc_t *d, int p, int c, int last) {
 /* Lot 132: a display: contents row or cell hands its children to a parent
  * that cannot hold them (a table or a section gets cells, a row gets
  * content): CSS Tables 3 9.1.2 wraps each run in an anonymous row or cell.
- * Only what came through a contents element is wrapped (its DOM parent is
- * not the box parent); stray children of a plain table stay refused. The
- * anonymous boxes are nodes past the generated ones: the next we_style
+ * Lot 133: the stray children of a plain table, section or row are wrapped
+ * too (a cell in a table or a section, content in a row or a table). An
+ * HTML table, section or row keeps refusing a DOM child that is not a table
+ * element (a div or text there is foster parented by an HTML parser, which
+ * this one does not do); a table element whose display changed is wrapped.
+ * The anonymous boxes are nodes past the generated ones: the next we_style
  * drops them with those (unsplice restores every list first). */
 #define ANON_PSEUDO 3   /* matches no rule, no UA default: only inheritance */
 enum { STRAY_CONTENT, STRAY_CELL };
@@ -6439,10 +6443,16 @@ static int table_valid_child(const we_node_t *n) {
 
 static int anon_skipped(const we_node_t *n) { return n->display == WE_DISP_NONE || n->absolute; }
 
+static int table_tag(const char *tag) {
+    return w_eq(tag, "table") || w_eq(tag, "tbody") || w_eq(tag, "thead") || w_eq(tag, "tfoot") || w_eq(tag, "tr");
+}
+
 static int anon_stray(const we_doc_t *d, int p, int c, int n0, int kind, int row) {
     const we_node_t *n = &d->nodes[c];
     int from_contents = c >= n0 || d->dom_link[c][DL_PARENT] != p;
-    if (anon_skipped(n) || !from_contents) return 0;
+    int html_part = !w_eq(n->tag, "table") && (table_tag(n->tag) || w_eq(n->tag, "td") ||
+                    w_eq(n->tag, "th") || w_eq(n->tag, "caption") || w_eq(n->tag, "col") || w_eq(n->tag, "colgroup"));
+    if (anon_skipped(n) || !(from_contents || html_part || !table_tag(d->nodes[p].tag))) return 0;
     if (kind == STRAY_CELL) return n->display == WE_DISP_CELL;
     return n->display != WE_DISP_CELL && (row || !table_valid_child(n));
 }
@@ -6486,17 +6496,28 @@ static void anon_wrap(we_doc_t *d, int p, int n0, int kind, int row, int display
     }
 }
 
-static void anon_table_parts(we_doc_t *d, int n0) {
-    int i;
+static int table_parent(const we_node_t *n) {
+    return n->display == WE_DISP_TABLE || w_eq(n->tag, "tbody") || w_eq(n->tag, "thead") || w_eq(n->tag, "tfoot");
+}
+
+/* dry 1: only tells whether a run would be wrapped (no node is taken) */
+static int anon_table_parts(we_doc_t *d, int n0, int dry) {
+    int i, c;
     for (i = 0; i < n0; i++) {
         const we_node_t *n = &d->nodes[i];
         if (n->contents) continue;   /* its list runs on into the siblings of its parent */
-        if (n->display == WE_DISP_ROW) anon_wrap(d, i, n0, STRAY_CONTENT, 1, WE_DISP_CELL);
-        else if (n->display == WE_DISP_TABLE || w_eq(n->tag, "tbody") || w_eq(n->tag, "thead") || w_eq(n->tag, "tfoot")) {
+        if (n->display != WE_DISP_ROW && !table_parent(n)) continue;
+        if (dry) {
+            for (c = n->first; c >= 0; c = d->nodes[c].next)
+                if (anon_stray(d, i, c, n0, STRAY_CONTENT, n->display == WE_DISP_ROW) ||
+                    (n->display != WE_DISP_ROW && anon_stray(d, i, c, n0, STRAY_CELL, 0))) return 1;
+        } else if (n->display == WE_DISP_ROW) anon_wrap(d, i, n0, STRAY_CONTENT, 1, WE_DISP_CELL);
+        else {
             anon_wrap(d, i, n0, STRAY_CONTENT, 0, WE_DISP_CELL);
             anon_wrap(d, i, n0, STRAY_CELL, 0, WE_DISP_ROW);
         }
     }
+    return 0;
 }
 
 static void splice_contents(we_doc_t *d) {
@@ -6507,7 +6528,9 @@ static void splice_contents(we_doc_t *d) {
         d->dom_link[i][DL_NEXT] = d->nodes[i].next;
         any |= d->nodes[i].contents;
     }
-    if (!any) return;
+    /* Lot 133: a plain table with strays takes the same path (the lists are
+     * rebuilt as they are, then the runs are wrapped) */
+    if (!any && !anon_table_parts(d, n0, 1)) return;
     d->spliced = 1;
     for (i = 0; i < (int)d->nnodes; i++) {
         int last;
@@ -6515,7 +6538,7 @@ static void splice_contents(we_doc_t *d) {
         last = box_children(d, i, d->dom_link[i][DL_FIRST], -1);
         d->nodes[i].last = (int16_t)last;
     }
-    anon_table_parts(d, n0);   /* Lot 132 */
+    (void)anon_table_parts(d, n0, 0);   /* Lot 132 */
     /* a contents element is a leaf of the box tree */
     for (i = 0; i < (int)d->nnodes; i++) if (d->nodes[i].contents) d->nodes[i].first = d->nodes[i].last = -1;
 }
@@ -7436,6 +7459,15 @@ static int inline_edge(const we_doc_t *d, int idx, int end) {
     return v > 0 && v < 128 ? v : 0;
 }
 
+/* Lot 133: a white space only chunk just before the closing tag of an inline
+ * box (the parser leaves it pending on the element: no child came after it)
+ * is a collapsible space after the box's last word; an ::after box, which
+ * comes after that chunk, carries it itself (gen_box) */
+static int inline_trail_space(const we_doc_t *d, const we_node_t *n) {
+    return n->pending_html_space && n->display == WE_DISP_INLINE &&
+           (n->last < 0 || d->nodes[n->last].pseudo_kind != WE_PSEUDO_AFTER);
+}
+
 static void inline_node(we_inline_t* f, int idx, int depth) {
     we_doc_t* d = f->d;
     we_node_t* n = &d->nodes[idx];
@@ -7511,6 +7543,7 @@ static void inline_node(we_inline_t* f, int idx, int depth) {
         int start = inline_edge(d, idx, 0), end = inline_edge(d, idx, 1);
         if (start) { f->open_px += start; f->open_node = idx; }
         for (c = n->first; c >= 0; c = d->nodes[c].next) inline_node(f, c, depth + 1);
+        if (inline_trail_space(d, n)) f->pending_space = 1;
         if (end && f->nwords && inside(d, f->w[f->nwords - 1].node, idx)) {
             int t = f->w[f->nwords - 1].trail + end;
             f->w[f->nwords - 1].trail = (uint8_t)(t < 255 ? t : 255);
@@ -7776,6 +7809,7 @@ static void intrinsic_inline(we_doc_t *d, int idx, we_intrinsic_flow_t *flow, in
         if (high > flow->maximum) flow->maximum = high;
     } else {
         for (c = n->first; c >= 0; c = d->nodes[c].next) intrinsic_inline(d, c, flow, depth + 1);
+        if (inline_trail_space(d, n)) { intrinsic_word(flow); flow->pending = 1; }
     }
 }
 

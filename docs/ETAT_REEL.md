@@ -8,6 +8,14 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
+## Lot 133 (stray children of a plain table, white space before a closing tag; base 45b331d, PR not opened)
+
+- ETAT_REEL: the stray children of a plain table, section or row are wrapped in anonymous rows and cells (CSS Tables 3 9.1.2), as Lot 132 did for what came through a contents element: a display: table with table-cell children (was 300x0, cells without box, "table child refused"), `<table><td><td>` with no tr (was empty), a caption followed by cells, cells with no tr in a tbody, text in a display: table-row, a td or tr whose display changed. In an HTML table, section or row, a DOM child that is not a table element (text, div, form) stays refused (an HTML parser foster parents it).
+- ETAT_REEL: a white space only text just before the closing tag of an inline box is a collapsible space (`<span><u>x</u> </span><u>y</u>` put y against x); before an ::after box it goes before that box.
+- Not covered (honest): foster parenting; anonymous tables around cells or rows outside a table; display: table-row-group; the trailing space of a contents inline element without ::after; no space before an inline-block; revert-layer; @media evaluated once per parse.
+- we_node_t 4692 bytes and we_doc_t 876296, both unchanged, under 1 MiB. webeng.h unchanged. Kernel, rights and ABI unchanged. US-031 partial, phase3_complete=false. QEMU page /web/lot133.html (`make qemu-lot133`, CI job lot133-engine-table-strays); no existing page changes; one host test converted (lot132: two anonymous cells instead of one, checked by parent).
+- Detail and gaps: docs/lot133_plan.md.
+
 ## Lot 132 (display: contents on table parts; base 845be6c, PR not opened)
 
 - ETAT_REEL: a `tr`, `td` or `th` with `display: contents` works (cells of a contents row were refused with "table child refused", the content of a contents cell with "table cell refused"): what it hands over is wrapped in anonymous rows and cells (CSS Tables 3 9.1.2), consecutive contents rows make one anonymous row, an anonymous cell has no padding and no border. Only what came through a contents element is wrapped: the stray children of a plain table stay refused.

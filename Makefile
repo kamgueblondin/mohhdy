@@ -1881,6 +1881,13 @@ qemu-lot129: $(OS_IMAGE) pack-initrd disk
 qemu-lot130: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot130.py
 
+# Lot 133: stray children of a plain table (anonymous rows and cells) and the
+# white space just before a closing tag, read with web-inspect
+# (tests/scripts/test_qemu_lot133.py)
+.PHONY: qemu-lot133
+qemu-lot133: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot133.py
+
 # Lot 132: display: contents on table parts (a contents row or cell hands its
 # cells or content to anonymous boxes), read with web-inspect
 # (tests/scripts/test_qemu_lot132.py)
