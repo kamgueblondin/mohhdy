@@ -6497,10 +6497,15 @@ static int box_children(we_doc_t *d, int p, int c, int last) {
  * that cannot hold them (a table or a section gets cells, a row gets
  * content): CSS Tables 3 9.1.2 wraps each run in an anonymous row or cell.
  * Lot 133: the stray children of a plain table, section or row are wrapped
- * too (a cell in a table or a section, content in a row or a table). An
- * HTML table, section or row keeps refusing a DOM child that is not a table
- * element (a div or text there is foster parented by an HTML parser, which
- * this one does not do); a table element whose display changed is wrapped.
+ * too (a cell in a table or a section, content in a row or a table). Lot
+ * 136: an HTML table, section or row no longer leaves a non-table DOM
+ * child (text, a div, a form, a span) as a 0x0 refused box: those nodes
+ * are moved in the box tree to immediately before the nearest HTML table,
+ * as an HTML parser would foster-parent them. Table-part descendants of a
+ * stray (a tr inside a form) are lifted into the table first, so the row
+ * is not lost. A table directly in a table is still refused (the parser
+ * would close the outer table, which is a different rule). A table element
+ * whose display changed is still wrapped.
  * The anonymous boxes are nodes past the generated ones: the next we_style
  * drops them with those (unsplice restores every list first). */
 #define ANON_PSEUDO 3   /* matches no rule, no UA default: only inheritance */
@@ -6590,6 +6595,150 @@ static int anon_table_parts(we_doc_t *d, int n0, int dry) {
     return 0;
 }
 
+
+/* Lot 136: HTML foster parenting, in the box tree only (unsplice puts the
+ * DOM lists back). A non-table-element child of an HTML table, section or
+ * row is moved to immediately before the nearest HTML table. Whitespace-
+ * only text is dropped from the box tree (the parser does not keep it
+ * between structure tags; any leftover must not be "table child refused").
+ * table, td, th, caption, col and the sections stay where they are. */
+
+static int table_part_tag(const char *tag) {
+    return w_eq(tag, "tbody") || w_eq(tag, "thead") || w_eq(tag, "tfoot") || w_eq(tag, "tr") ||
+           w_eq(tag, "td") || w_eq(tag, "th") || w_eq(tag, "caption") || w_eq(tag, "col") || w_eq(tag, "colgroup");
+}
+
+static int html_foster_owner(const we_doc_t *d, int i) {
+    while (i >= 0 && !w_eq(d->nodes[i].tag, "table")) i = d->nodes[i].parent;
+    return i;
+}
+
+static int is_ws_text(const we_doc_t *d, const we_node_t *n) {
+    int k;
+    if (!n->is_text) return 0;
+    for (k = 0; k < n->text_len; k++) if (!w_space(d->pool[n->text_off + k])) return 0;
+    return 1;
+}
+
+static int html_fosterable(const we_doc_t *d, int c) {
+    const we_node_t *n = &d->nodes[c];
+    if (anon_skipped(n) || table_part_tag(n->tag) || w_eq(n->tag, "table")) return 0;
+    if (n->is_text) return !is_ws_text(d, n);
+    return 1;
+}
+
+static void unlink_box(we_doc_t *d, int c) {
+    we_node_t *n = &d->nodes[c];
+    int p = n->parent, k, prev = -1;
+    if (p < 0) return;
+    if (d->nodes[p].first == c) d->nodes[p].first = n->next;
+    else {
+        for (k = d->nodes[p].first; k >= 0; k = d->nodes[k].next) {
+            if (d->nodes[k].next == c) { d->nodes[k].next = n->next; break; }
+        }
+    }
+    for (k = d->nodes[p].first; k >= 0; k = d->nodes[k].next) prev = k;
+    d->nodes[p].last = (int16_t)prev;
+    n->next = -1;
+    n->parent = -1;
+}
+
+static void insert_before_box(we_doc_t *d, int target, int c) {
+    int p = d->nodes[target].parent, k;
+    d->nodes[c].parent = (int16_t)p;
+    d->nodes[c].next = (int16_t)target;
+    if (p < 0) return;
+    if (d->nodes[p].first == target) d->nodes[p].first = (int16_t)c;
+    else {
+        for (k = d->nodes[p].first; k >= 0; k = d->nodes[k].next)
+            if (d->nodes[k].next == target) { d->nodes[k].next = (int16_t)c; break; }
+    }
+    if (d->nodes[p].last == target && d->nodes[c].next != target) d->nodes[p].last = (int16_t)c;
+}
+
+static void insert_after_box(we_doc_t *d, int parent, int after, int c) {
+    d->nodes[c].parent = (int16_t)parent;
+    d->nodes[c].next = d->nodes[after].next;
+    d->nodes[after].next = (int16_t)c;
+    if (d->nodes[parent].last == after) d->nodes[parent].last = (int16_t)c;
+}
+
+/* table-part descendants of stray s (a tr inside a form) become siblings
+ * of s, after it, so they stay in the table when s is fostered */
+static void lift_table_parts(we_doc_t *d, int s, int dest, int *after) {
+    int c = d->nodes[s].first;
+    while (c >= 0) {
+        int next = d->nodes[c].next;
+        if (table_part_tag(d->nodes[c].tag)) {
+            unlink_box(d, c);
+            insert_after_box(d, dest, *after, c);
+            *after = c;
+        } else lift_table_parts(d, c, dest, after);
+        c = next;
+    }
+}
+
+static int first_foster_in(const we_doc_t *d, int i, int table, int n0) {
+    int c, f;
+    for (c = d->nodes[i].first; c >= 0; c = d->nodes[c].next) {
+        if (c >= n0) continue;
+        if (html_fosterable(d, c) && d->nodes[c].parent >= 0 && table_tag(d->nodes[d->nodes[c].parent].tag) &&
+            html_foster_owner(d, c) == table) return c;
+        if (is_ws_text(d, &d->nodes[c]) && d->nodes[c].parent >= 0 && table_tag(d->nodes[d->nodes[c].parent].tag) &&
+            html_foster_owner(d, c) == table) return c;
+        if (!(html_fosterable(d, c) && d->nodes[c].parent >= 0 && table_tag(d->nodes[d->nodes[c].parent].tag) &&
+              html_foster_owner(d, c) == table)) {
+            f = first_foster_in(d, c, table, n0);
+            if (f >= 0) return f;
+        }
+    }
+    return -1;
+}
+
+static int html_foster_needed(const we_doc_t *d, int n0) {
+    int i, c;
+    for (i = 0; i < n0; i++) {
+        if (!table_tag(d->nodes[i].tag)) continue;
+        for (c = d->nodes[i].first; c >= 0; c = d->nodes[c].next)
+            if (c < n0 && (html_fosterable(d, c) || is_ws_text(d, &d->nodes[c]))) return 1;
+    }
+    return 0;
+}
+
+static void html_foster(we_doc_t *d, int n0) {
+    int i, c, t, last;
+    if (!html_foster_needed(d, n0)) return;
+    /* lift table parts out of each stray, then drop whitespace text */
+    for (i = 0; i < n0; i++) {
+        if (!table_tag(d->nodes[i].tag)) continue;
+        c = d->nodes[i].first;
+        while (c >= 0) {
+            int next = d->nodes[c].next, after;
+            if (c >= n0) { c = next; continue; }
+            if (is_ws_text(d, &d->nodes[c])) { unlink_box(d, c); c = next; continue; }
+            if (html_fosterable(d, c)) {
+                after = c;
+                lift_table_parts(d, c, i, &after);
+            }
+            c = next;
+        }
+    }
+    for (i = 0; i < n0; i++) {
+        if (!w_eq(d->nodes[i].tag, "table")) continue;
+        last = -1;
+        for (;;) {
+            c = first_foster_in(d, i, i, n0);
+            if (c < 0) break;
+            t = i;
+            unlink_box(d, c);
+            if (is_ws_text(d, &d->nodes[c])) continue;
+            if (last < 0) insert_before_box(d, t, c);
+            else insert_after_box(d, d->nodes[t].parent, last, c);
+            last = c;
+        }
+    }
+}
+
 static void splice_contents(we_doc_t *d) {
     int i, any = 0, n0 = (int)d->nnodes;
     for (i = 0; i < (int)d->nnodes; i++) {
@@ -6599,8 +6748,10 @@ static void splice_contents(we_doc_t *d) {
         any |= d->nodes[i].contents;
     }
     /* Lot 133: a plain table with strays takes the same path (the lists are
-     * rebuilt as they are, then the runs are wrapped) */
-    if (!any && !anon_table_parts(d, n0, 1)) return;
+     * rebuilt as they are, then the runs are wrapped). Lot 136: an HTML
+     * table with a fosterable stray also takes this path (the lists are
+     * saved, then the strays move before the table). */
+    if (!any && !anon_table_parts(d, n0, 1) && !html_foster_needed(d, n0)) return;
     d->spliced = 1;
     for (i = 0; i < (int)d->nnodes; i++) {
         int last;
@@ -6609,6 +6760,7 @@ static void splice_contents(we_doc_t *d) {
         d->nodes[i].last = (int16_t)last;
     }
     (void)anon_table_parts(d, n0, 0);   /* Lot 132 */
+    html_foster(d, n0);                 /* Lot 136 */
     /* a contents element is a leaf of the box tree */
     for (i = 0; i < (int)d->nnodes; i++) if (d->nodes[i].contents) d->nodes[i].first = d->nodes[i].last = -1;
 }

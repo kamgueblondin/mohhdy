@@ -11,7 +11,9 @@
  * anonymous row, consecutive content of a row in one anonymous cell. The
  * engine builds them at the end of we_style (anon_table_parts), as nodes
  * past the generated ones, and only for what came through a contents
- * element: the stray children of a plain table stay refused. The oracle of
+ * element. Lot 136 moves a non-table DOM child of an HTML table to
+ * immediately before the table; those pages no longer report a refusal.
+ * The oracle of
  * most tests is the same table with plain rows (or cells with no padding and
  * no border, which is what an anonymous cell has). Values follow
  * docs/lot132_plan.md. */
@@ -61,6 +63,18 @@ static int diag_count(const we_doc_t *d, const char *t) {
 }
 
 /* x of the painted text item with this text, -1000 when there is none */
+static int box_before(const char *a, const char *b) {
+    int ia = we_find_id(&g_doc, a), ib = we_find_id(&g_doc, b), p, c;
+    if (ia < 0 || ib < 0) return 0;
+    p = g_doc.nodes[ib].parent;
+    if (g_doc.nodes[ia].parent != p) return 0;
+    for (c = g_doc.nodes[p].first; c >= 0; c = g_doc.nodes[c].next) {
+        if (c == ia) return 1;
+        if (c == ib) return 0;
+    }
+    return 0;
+}
+
 static int text_x(const we_doc_t *d, const char *t) {
     uint32_t i;
     for (i = 0; i < d->nitems; i++)
@@ -227,15 +241,29 @@ static void test_l132_row_and_cell_contents(void) {
 }
 
 static void test_l132_only_what_came_through_contents(void) {
-    /* the stray children of a plain table keep being refused, with or without a contents element on the page */
+    /* Lot 136: a stray of a plain table is foster-parented, with or without
+     * a contents element elsewhere on the page. The assertions are stricter
+     * than the old refusal: a real box (or painted text), no diagnostic, no
+     * anonymous wrap, and the node sits before the table. */
     lays("<table id=t border=1><div id=x>stray</div><tr><td id=a>a</tr></table>");
-    EQ_MSG(1, diag_count(&g_doc, "table child refused"), "plain table: refused");
+    EQ_MSG(0, diag_count(&g_doc, "table child refused"), "plain table: not refused");
+    EQ_MSG(0, anon_count(&g_doc, WE_DISP_CELL) + anon_count(&g_doc, WE_DISP_ROW), "plain: no wrap");
+    XY("x", 0, 0, 640, 10);
+    XY("t", 0, 10, 640, 14);
+    XY("a", 1, 11, 638, 12);
+    EQ_MSG(1, box_before("x", "t"), "plain: div before the table");
     lays("<div style='display:contents'><i>k</i></div><table id=t border=1><div id=x>stray</div><tr><td id=a>a</tr></table>");
-    EQ_MSG(1, diag_count(&g_doc, "table child refused"), "contents elsewhere: still refused");
+    EQ_MSG(0, diag_count(&g_doc, "table child refused"), "contents elsewhere: not refused");
     EQ_MSG(0, anon_count(&g_doc, WE_DISP_CELL) + anon_count(&g_doc, WE_DISP_ROW), "no anonymous box");
+    XY("x", 0, 10, 640, 10);
+    XY("t", 0, 20, 640, 14);
+    EQ_MSG(1, box_before("x", "t"), "elsewhere: div before the table");
     lays("<div style='display:contents'><i>k</i></div><table id=t border=1><tr><span id=y>stray</span><td id=a>a</tr></table>");
-    EQ_MSG(1, diag_count(&g_doc, "table cell refused"), "a plain row: refused");
+    EQ_MSG(0, diag_count(&g_doc, "table cell refused"), "a plain row: not refused");
     EQ_MSG(0, anon_count(&g_doc, WE_DISP_CELL), "no anonymous cell");
+    EQ_MSG(8, text_x(&g_doc, "stray"), "stray after k");
+    XY("t", 0, 10, 640, 14);
+    EQ_MSG(1, box_before("y", "t"), "span before the table");
 }
 
 static void test_l132_valid_children_handed_over(void) {

@@ -7,7 +7,19 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
-### Lot 135 (28 November 2026, base c99b439, PR not opened)
+### Lot 136 (29 November 2026, base 10a6295, PR not opened)
+
+US-031 partial, phase3_complete=false. HTML foster parenting of
+non-table-element strays of a table, section or row: the content is
+moved in the box tree to immediately before the nearest HTML table.
+A form around a row keeps the row; a table in a table stays refused.
+QEMU page /web/lot136.html (`make qemu-lot136`, CI job
+lot136-engine-foster-parent), host tests test_lot136_engine.c,
+docs/lot136_plan.md; converted host tests
+test_l133_foster_content_is_parented and
+test_l132_only_what_came_through_contents (stricter, never weakened).
+
+### Lot 135 (28 November 2026, base c99b439, PR 294 merged 10a6295)
 
 US-031 partial, phase3_complete=false. inherit, initial, unset, revert and
 revert-layer work on color and on margin (ignored before, except that
