@@ -4934,14 +4934,17 @@ static int flex_flow(we_node_t *n, const char *v, int vl) {
  * revert store the initial values (none of these properties is inherited
  * and the user agent sheet sets none of them, so unset and revert are
  * initial). Lot 134: revert-layer takes the value the cascade had before
- * the current layer (cascade_rules keeps it in layer_snap). */
+ * the current layer (cascade_rules keeps it in layer_snap).
+ * Lot 135: color and margin join the map. color is inherited, so unset is
+ * inherit. revert takes the user-agent origin (ua_snap, after ua_defaults,
+ * forms_ua and hints_ua, before presentational hints). */
 enum {
     WE_WIDE_GROW = 1 << 0, WE_WIDE_SHRINK = 1 << 1, WE_WIDE_BASIS = 1 << 2, WE_WIDE_DIR = 1 << 3,
     WE_WIDE_WRAP = 1 << 4, WE_WIDE_ORDER = 1 << 5, WE_WIDE_JC = 1 << 6, WE_WIDE_AC = 1 << 7,
     WE_WIDE_AI = 1 << 8, WE_WIDE_AS = 1 << 9, WE_WIDE_JI = 1 << 10, WE_WIDE_JS = 1 << 11,
     WE_WIDE_ROW_GAP = 1 << 12, WE_WIDE_COL_GAP = 1 << 13, WE_WIDE_WIDTH = 1 << 14, WE_WIDE_HEIGHT = 1 << 15,
     WE_WIDE_MIN_W = 1 << 16, WE_WIDE_MAX_W = 1 << 17, WE_WIDE_MIN_H = 1 << 18, WE_WIDE_MAX_H = 1 << 19,
-    WE_WIDE_BOX = 1 << 20
+    WE_WIDE_BOX = 1 << 20, WE_WIDE_COLOR = 1 << 21, WE_WIDE_MARGIN = 1 << 22
 };
 
 static uint32_t wide_groups(const char *prop) {
@@ -4959,7 +4962,11 @@ static uint32_t wide_groups(const char *prop) {
         { "column-gap", WE_WIDE_COL_GAP }, { "width", WE_WIDE_WIDTH }, { "height", WE_WIDE_HEIGHT },
         { "min-width", WE_WIDE_MIN_W }, { "max-width", WE_WIDE_MAX_W },
         { "min-height", WE_WIDE_MIN_H }, { "max-height", WE_WIDE_MAX_H },
-        { "box-sizing", WE_WIDE_BOX }
+        { "box-sizing", WE_WIDE_BOX }, { "color", WE_WIDE_COLOR },
+        { "margin", WE_WIDE_MARGIN }, { "margin-top", WE_WIDE_MARGIN },
+        { "margin-right", WE_WIDE_MARGIN }, { "margin-bottom", WE_WIDE_MARGIN },
+        { "margin-left", WE_WIDE_MARGIN }, { "margin-block", WE_WIDE_MARGIN },
+        { "margin-inline", WE_WIDE_MARGIN }
     };
     unsigned k;
     for (k = 0; k < sizeof(table) / sizeof(table[0]); k++) if (w_eq(prop, table[k].name)) return table[k].groups;
@@ -4984,6 +4991,11 @@ static void wide_initial(we_node_t *t) {
     t->max_height = -1; t->max_height_pct = 0; t->max_height_percent = 0;
     t->border_box = 0;
     w_zero(t->length, sizeof(t->length));
+    t->color = 0x000000;
+    t->margin[0] = t->margin[1] = t->margin[2] = t->margin[3] = 0;
+    t->margin_auto = 0;
+    t->spacing_pct = (uint8_t)(t->spacing_pct & 0xf0);
+    t->spacing_value[0] = t->spacing_value[1] = t->spacing_value[2] = t->spacing_value[3] = 0;
 }
 
 static int16_t wide_axis_gap(const we_node_t *n, const we_node_t *s, int value) {
@@ -5037,6 +5049,12 @@ static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g) {
     }
     for (k = 0; k < 6; k++) if (g & (WE_WIDE_WIDTH << k)) n->length[slot[k]] = s->length[slot[k]];
     if (g & WE_WIDE_BOX) n->border_box = s->border_box;
+    if (g & WE_WIDE_COLOR) n->color = s->color;
+    if (g & WE_WIDE_MARGIN) {
+        for (k = 0; k < 4; k++) { n->margin[k] = s->margin[k]; n->spacing_value[k] = s->spacing_value[k]; }
+        n->margin_auto = s->margin_auto;
+        n->spacing_pct = (uint8_t)((n->spacing_pct & 0xf0) | (s->spacing_pct & 0x0f));
+    }
 }
 
 static we_node_t wide_scratch;
@@ -5071,7 +5089,8 @@ static int pool_has_revert_layer(const we_doc_t *d) {
     for (k = 0; k + 12 <= d->pool_used; k++) if (w_ieq_n(d->pool + k, 12, "revert-layer")) return 1;
     return 0;
 }
-#define WE_WIDE_ALL ((uint32_t)(WE_WIDE_BOX << 1) - 1U)
+#define WE_WIDE_ALL ((uint32_t)(WE_WIDE_MARGIN << 1) - 1U)
+static we_node_t ua_snap;   /* Lot 135: user-agent origin for revert */
 
 /* 1 when the value is a CSS-wide keyword that was applied */
 static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char *v, int vl) {
@@ -5082,7 +5101,9 @@ static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char 
     g = wide_groups(prop);
     if (!g) return 0;
     if (layer) { wide_copy(n, revert_target, g & ~revert_keep); wide_copy(n, &layer_snap[WE_LAYERS_MAX + 3], g & revert_keep); }
-    else if (value_is(v, vl, "inherit") && n->parent >= 0) wide_copy(n, &d->nodes[n->parent], g);
+    else if (value_is(v, vl, "revert") && (g & (WE_WIDE_COLOR | WE_WIDE_MARGIN))) wide_copy(n, &ua_snap, g);
+    else if ((value_is(v, vl, "inherit") || (value_is(v, vl, "unset") && (g & WE_WIDE_COLOR))) && n->parent >= 0)
+        wide_copy(n, &d->nodes[n->parent], g);
     else { wide_initial(&wide_scratch); wide_copy(n, &wide_scratch, g); }
     return 1;
 }
@@ -6278,6 +6299,10 @@ static void style_node(we_doc_t *d, we_node_t *n, int i, int match, int pseudo) 
             n->display = WE_DISP_INLINE;
             if (w_eq(d->nodes[match].tag, "q")) n->content_kind = pseudo == WE_PSEUDO_BEFORE ? WE_CONTENT_UA_OPEN : WE_CONTENT_UA_CLOSE;
         } else { ua_defaults(n); forms_ua(d, n); }
+        /* Lot 135: hints_ua is the rest of the user-agent sheet (dl, mark,
+         * figure, ...). Presentational hints come after this snapshot. */
+        if (!pseudo) hints_ua(d, n);
+        wide_copy(&ua_snap, n, WE_WIDE_COLOR | WE_WIDE_MARGIN);
         if (!pseudo && n->dir_attr) n->dir_rtl = (uint8_t)(n->dir_attr == 2);
         /* lot 64: writing-mode and direction first, so that the logical
          * properties of the same element map to the right sides */
