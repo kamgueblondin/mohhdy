@@ -8,7 +8,30 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
-## Lot 134 (revert-layer on the layout properties; base 3d8829d, PR not opened)
+## Lot 135 (CSS-wide keywords on color and margin; base c99b439, PR not opened)
+
+- ETAT_REEL: inherit, initial, unset, revert and revert-layer work on
+  color and on margin (the shorthand and the physical and logical
+  longhands). They were ignored (the earlier author value stayed), except
+  that the margin shorthand treated an unknown token as 0 px, so
+  margin:revert was initial, not the user-agent margin of p or body.
+  revert takes the user-agent origin (ua_defaults, forms_ua, hints_ua);
+  presentational hints are author origin for revert and their own origin
+  for revert-layer (Cascade 5 6.5). unset is inherit for color and
+  initial for margin.
+- Not covered (honest): the CSS-wide keywords on padding, borders,
+  background, font and the rest; revert on the 26 layout properties stays
+  initial; HTML foster parenting; @media evaluated once per parse (latent:
+  no product caller sets the media size twice on one parsed document).
+- we_node_t 4692 bytes and we_doc_t 876296, both unchanged, under 1 MiB.
+  webeng.h unchanged; the engine's static data grows by 4704 bytes (one
+  saved node state, measured on webeng.o bss, -m32 -O2). Kernel, rights
+  and ABI unchanged. US-031 partial, phase3_complete=false. QEMU page
+  /web/lot135.html (`make qemu-lot135`, CI job lot135-engine-color-margin);
+  no existing page changes; no host test converted.
+- Detail and gaps: docs/lot135_plan.md.
+
+## Lot 134 (revert-layer on the layout properties; base 3d8829d, PR 293 merged c99b439)
 
 - ETAT_REEL: `revert-layer` is a CSS-wide keyword on the 26 layout properties of Lot 129 (flex and its longhands, order, the box alignment properties, gap, the sizes and min/max sizes, box-sizing): it rolls the cascade back to the start of its layer (CSS Cascade 5 7.3.5); an important one also drops everything between its layer's normal and important levels; in the style attribute it only reverts the attribute (an important one both levels, the author important rules stay); before the first layer the user agent state and the presentational hints stay. It was refused ("flex refused", "gap refused", "alignment refused", "width constraint refused") or dropped, keeping the earlier value of the same layer. `@supports (flex-grow: revert-layer)` holds.
 - Not covered (honest): the CSS-wide keywords on the other properties (color, margins, ...); revert stays initial; revert-layer through var(); @media evaluated once per parse (latent: no product caller sets the media size twice on one parsed document).

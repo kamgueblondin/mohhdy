@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html id=p135>
+<head>
+<meta charset="utf-8">
+<title>lot135</title>
+<style>
+@layer base, theme;
+@layer base {
+  #a135 { color: #ff0000 }
+  #f135 { margin-left: 20px }
+  #w135 { color: #00aa00 }
+}
+@layer theme {
+  #a135 { color: #00ff00; color: revert-layer }
+  #f135 { margin-left: 40px; margin-left: revert-layer }
+  #w135 { color: #0000ff !important }
+}
+#b135 { color: #ff0000 } #b135 { color: revert }
+#c135 { color: #ff0000 } #c135 { color: initial }
+#d135 { color: #0000ff }
+#d135 #i135 { color: #ff0000 } #d135 #i135 { color: inherit }
+#e135 { margin: 0 } #e135 { margin: revert }
+#w135 { color: #ff0000 }
+@layer theme { #w135 { color: revert-layer !important } }
+#g135 { color: #00aa00 }
+#n135 { margin-left: 30px } #n135 { margin-left: unset }
+#b135, #h135, #j135 { display: block }
+</style>
+</head>
+<body id=q135>
+<div id=a135>a</div>
+<a id=b135>b</a>
+<div id=c135>c</div>
+<div id=d135><div id=i135>i</div></div>
+<p id=e135>e</p>
+<div id=f135>f</div>
+<div id=w135>w</div>
+<div id=g135 style="color:#ff0000;color:revert-layer">g</div>
+<font id=h135 color=red style="color:revert">h</font>
+<font id=j135 color=red style="color:revert-layer">j</font>
+<div id=n135>n</div>
+</body>
+</html>

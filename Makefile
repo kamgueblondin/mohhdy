@@ -1881,6 +1881,12 @@ qemu-lot129: $(OS_IMAGE) pack-initrd disk
 qemu-lot130: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot130.py
 
+# Lot 135: CSS-wide keywords on color and margin, read with
+# web-inspect (tests/scripts/test_qemu_lot135.py)
+.PHONY: qemu-lot135
+qemu-lot135: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot135.py
+
 # Lot 134: revert-layer on the layout properties (CSS Cascade 5), read with
 # web-inspect (tests/scripts/test_qemu_lot134.py)
 .PHONY: qemu-lot134
