@@ -7,7 +7,16 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
-### Lot 136 (29 November 2026, base 10a6295, PR not opened)
+### Lot 137 (29 November 2026, base 869032e, PR not opened)
+
+US-031 partial, phase3_complete=false. inherit, initial, unset, revert
+and revert-layer work on padding, border, background-color, font-weight,
+text-align, display, float, visibility and white-space (the remaining
+properties after lots 129, 134 and 135). QEMU page /web/lot137.html
+(`make qemu-lot137`, CI job lot137-engine-css-wide-rest), host tests
+test_lot137_engine.c, docs/lot137_plan.md.
+
+### Lot 136 (29 November 2026, base 10a6295, PR 295 merged 869032e)
 
 US-031 partial, phase3_complete=false. HTML foster parenting of
 non-table-element strays of a table, section or row: the content is

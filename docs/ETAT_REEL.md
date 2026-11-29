@@ -8,7 +8,32 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
-## Lot 136 (HTML foster parenting of table strays; base 10a6295, PR not opened)
+## Lot 137 (CSS-wide keywords on the remaining properties; base 869032e, PR not opened)
+
+- ETAT_REEL: inherit, initial, unset, revert and revert-layer work on
+  padding, border, background-color, font-weight, text-align, display,
+  float, visibility and white-space (ignored or treated as 0 px /
+  not-bold on 869032e). font-weight, text-align, visibility and
+  white-space are inherited, so unset is inherit. revert takes the
+  user-agent origin (ul padding-left 16, ol 40, mark #ffff00, b bold,
+  pre white-space, div display block). display:initial is always
+  inline (the CSS initial value), not the UA display of the tag.
+- Not covered (honest): @media evaluated once per parse (latent: no
+  product caller sets the media size twice on one parsed document);
+  table-in-table as a direct child of a table (parser close); per-side
+  groups (same simplification as margin in lot 135); CSS-wide keywords
+  on outline, opacity, text-decoration and the rest still off the map.
+- we_node_t 4692 bytes and we_doc_t 876296, both unchanged, under
+  1 MiB. webeng.h unchanged; webeng.o text +832, data +0, bss +0
+  (measured, -m32 -ffreestanding -fno-pie -O2). Kernel, rights and ABI
+  unchanged. US-031 partial, phase3_complete=false. QEMU page
+  /web/lot137.html (`make qemu-lot137`, CI job
+  lot137-engine-css-wide-rest). Host tests: 17 in
+  test_lot137_engine.c (12 first, 5 added to kill host mutants; no
+  assertion weakened, no converted test). Detail and gaps:
+  docs/lot137_plan.md.
+
+## Lot 136 (HTML foster parenting of table strays; base 10a6295, PR 295 merged 869032e)
 
 - ETAT_REEL: a non-table-element child of an HTML table, section or
   row (text, div, form, span, section, ...) is moved in the box tree

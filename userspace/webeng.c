@@ -4937,14 +4937,22 @@ static int flex_flow(we_node_t *n, const char *v, int vl) {
  * the current layer (cascade_rules keeps it in layer_snap).
  * Lot 135: color and margin join the map. color is inherited, so unset is
  * inherit. revert takes the user-agent origin (ua_snap, after ua_defaults,
- * forms_ua and hints_ua, before presentational hints). */
+ * forms_ua and hints_ua, before presentational hints).
+ * Lot 137: padding, border, background-color, font-weight, text-align,
+ * display, float, visibility and white-space join the map. font-weight,
+ * text-align, visibility and white-space are inherited, so unset is
+ * inherit. display:initial is the CSS initial value (inline), not the
+ * UA display of the tag; display:revert is the UA value. */
 enum {
     WE_WIDE_GROW = 1 << 0, WE_WIDE_SHRINK = 1 << 1, WE_WIDE_BASIS = 1 << 2, WE_WIDE_DIR = 1 << 3,
     WE_WIDE_WRAP = 1 << 4, WE_WIDE_ORDER = 1 << 5, WE_WIDE_JC = 1 << 6, WE_WIDE_AC = 1 << 7,
     WE_WIDE_AI = 1 << 8, WE_WIDE_AS = 1 << 9, WE_WIDE_JI = 1 << 10, WE_WIDE_JS = 1 << 11,
     WE_WIDE_ROW_GAP = 1 << 12, WE_WIDE_COL_GAP = 1 << 13, WE_WIDE_WIDTH = 1 << 14, WE_WIDE_HEIGHT = 1 << 15,
     WE_WIDE_MIN_W = 1 << 16, WE_WIDE_MAX_W = 1 << 17, WE_WIDE_MIN_H = 1 << 18, WE_WIDE_MAX_H = 1 << 19,
-    WE_WIDE_BOX = 1 << 20, WE_WIDE_COLOR = 1 << 21, WE_WIDE_MARGIN = 1 << 22
+    WE_WIDE_BOX = 1 << 20, WE_WIDE_COLOR = 1 << 21, WE_WIDE_MARGIN = 1 << 22,
+    WE_WIDE_PADDING = 1u << 23, WE_WIDE_BORDER = 1u << 24, WE_WIDE_BG = 1u << 25,
+    WE_WIDE_WEIGHT = 1u << 26, WE_WIDE_ALIGN = 1u << 27, WE_WIDE_DISPLAY = 1u << 28,
+    WE_WIDE_FLOAT = 1u << 29, WE_WIDE_VIS = 1u << 30, WE_WIDE_WS = 1u << 31
 };
 
 static uint32_t wide_groups(const char *prop) {
@@ -4966,7 +4974,19 @@ static uint32_t wide_groups(const char *prop) {
         { "margin", WE_WIDE_MARGIN }, { "margin-top", WE_WIDE_MARGIN },
         { "margin-right", WE_WIDE_MARGIN }, { "margin-bottom", WE_WIDE_MARGIN },
         { "margin-left", WE_WIDE_MARGIN }, { "margin-block", WE_WIDE_MARGIN },
-        { "margin-inline", WE_WIDE_MARGIN }
+        { "margin-inline", WE_WIDE_MARGIN },
+        { "padding", WE_WIDE_PADDING }, { "padding-top", WE_WIDE_PADDING },
+        { "padding-right", WE_WIDE_PADDING }, { "padding-bottom", WE_WIDE_PADDING },
+        { "padding-left", WE_WIDE_PADDING }, { "padding-block", WE_WIDE_PADDING },
+        { "padding-inline", WE_WIDE_PADDING },
+        { "border", WE_WIDE_BORDER }, { "border-width", WE_WIDE_BORDER },
+        { "border-style", WE_WIDE_BORDER }, { "border-color", WE_WIDE_BORDER },
+        { "border-top", WE_WIDE_BORDER }, { "border-right", WE_WIDE_BORDER },
+        { "border-bottom", WE_WIDE_BORDER }, { "border-left", WE_WIDE_BORDER },
+        { "background", WE_WIDE_BG }, { "background-color", WE_WIDE_BG },
+        { "font-weight", WE_WIDE_WEIGHT }, { "text-align", WE_WIDE_ALIGN },
+        { "display", WE_WIDE_DISPLAY }, { "float", WE_WIDE_FLOAT },
+        { "visibility", WE_WIDE_VIS }, { "white-space", WE_WIDE_WS }
     };
     unsigned k;
     for (k = 0; k < sizeof(table) / sizeof(table[0]); k++) if (w_eq(prop, table[k].name)) return table[k].groups;
@@ -4996,6 +5016,18 @@ static void wide_initial(we_node_t *t) {
     t->margin_auto = 0;
     t->spacing_pct = (uint8_t)(t->spacing_pct & 0xf0);
     t->spacing_value[0] = t->spacing_value[1] = t->spacing_value[2] = t->spacing_value[3] = 0;
+    t->padding[0] = t->padding[1] = t->padding[2] = t->padding[3] = 0;
+    t->spacing_pct = (uint8_t)(t->spacing_pct & 0x0f);
+    t->spacing_value[4] = t->spacing_value[5] = t->spacing_value[6] = t->spacing_value[7] = 0;
+    t->border = 0; t->border_style = 0; t->border_color = 0; t->own_edges = 0;
+    border_edges_reset(t);
+    t->has_bg = 0; t->bg = 0; t->grad_dir = 0; t->bgi_len = 0; t->bgi_layers = 0;
+    t->bold = 0;
+    t->align = 0; t->align_logical = (uint8_t)(t->align_logical & 12);
+    t->display = WE_DISP_INLINE; t->contents = 0; t->inline_outer = 0;
+    t->float_side = WE_FLOAT_NONE;
+    t->visibility = 0;
+    t->ws_mode = WE_WS_NORMAL; t->nowrap = 0;
 }
 
 static int16_t wide_axis_gap(const we_node_t *n, const we_node_t *s, int value) {
@@ -5055,6 +5087,31 @@ static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g) {
         n->margin_auto = s->margin_auto;
         n->spacing_pct = (uint8_t)((n->spacing_pct & 0xf0) | (s->spacing_pct & 0x0f));
     }
+    if (g & WE_WIDE_PADDING) {
+        for (k = 0; k < 4; k++) { n->padding[k] = s->padding[k]; n->spacing_value[k + 4] = s->spacing_value[k + 4]; }
+        n->spacing_pct = (uint8_t)((n->spacing_pct & 0x0f) | (s->spacing_pct & 0xf0));
+    }
+    if (g & WE_WIDE_BORDER) {
+        n->border = s->border; n->border_style = s->border_style; n->border_color = s->border_color;
+        n->own_edges = s->own_edges; n->border_pct = s->border_pct; n->edge_color_set = s->edge_color_set;
+        for (k = 0; k < 4; k++) {
+            n->edge_w[k] = s->edge_w[k]; n->edge_style[k] = s->edge_style[k];
+            n->border_spec[k] = s->border_spec[k]; n->edge_color[k] = s->edge_color[k];
+        }
+    }
+    if (g & WE_WIDE_BG) {
+        n->has_bg = s->has_bg; n->bg = s->bg;
+        n->grad_dir = s->grad_dir; n->bgi_len = s->bgi_len; n->bgi_layers = s->bgi_layers;
+    }
+    if (g & WE_WIDE_WEIGHT) n->bold = s->bold;
+    if (g & WE_WIDE_ALIGN) {
+        n->align = s->align;
+        n->align_logical = (uint8_t)((n->align_logical & 12) | (s->align_logical & 3));
+    }
+    if (g & WE_WIDE_DISPLAY) { n->display = s->display; n->contents = s->contents; n->inline_outer = s->inline_outer; }
+    if (g & WE_WIDE_FLOAT) n->float_side = s->float_side;
+    if (g & WE_WIDE_VIS) n->visibility = s->visibility;
+    if (g & WE_WIDE_WS) { n->ws_mode = s->ws_mode; n->nowrap = s->nowrap; }
 }
 
 static we_node_t wide_scratch;
@@ -5089,7 +5146,7 @@ static int pool_has_revert_layer(const we_doc_t *d) {
     for (k = 0; k + 12 <= d->pool_used; k++) if (w_ieq_n(d->pool + k, 12, "revert-layer")) return 1;
     return 0;
 }
-#define WE_WIDE_ALL ((uint32_t)(WE_WIDE_MARGIN << 1) - 1U)
+#define WE_WIDE_ALL 0xffffffffu   /* Lot 137: includes bits 23..31 */
 static we_node_t ua_snap;   /* Lot 135: user-agent origin for revert */
 
 /* 1 when the value is a CSS-wide keyword that was applied */
@@ -5100,9 +5157,16 @@ static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char 
         !value_is(v, vl, "unset") && !value_is(v, vl, "revert")) return 0;
     g = wide_groups(prop);
     if (!g) return 0;
+    /* Lot 135/137: revert of a property the UA sheet may set takes ua_snap.
+     * Width/flex stay on the initial path (the UA sets none of them except
+     * the iframe default, which stays on the Lot 129 path). */
+    static const uint32_t ua = WE_WIDE_COLOR | WE_WIDE_MARGIN | WE_WIDE_PADDING | WE_WIDE_BORDER |
+                               WE_WIDE_BG | WE_WIDE_WEIGHT | WE_WIDE_ALIGN | WE_WIDE_DISPLAY |
+                               WE_WIDE_FLOAT | WE_WIDE_VIS | WE_WIDE_WS;
+    static const uint32_t inherited = WE_WIDE_COLOR | WE_WIDE_WEIGHT | WE_WIDE_ALIGN | WE_WIDE_VIS | WE_WIDE_WS;
     if (layer) { wide_copy(n, revert_target, g & ~revert_keep); wide_copy(n, &layer_snap[WE_LAYERS_MAX + 3], g & revert_keep); }
-    else if (value_is(v, vl, "revert") && (g & (WE_WIDE_COLOR | WE_WIDE_MARGIN))) wide_copy(n, &ua_snap, g);
-    else if ((value_is(v, vl, "inherit") || (value_is(v, vl, "unset") && (g & WE_WIDE_COLOR))) && n->parent >= 0)
+    else if (value_is(v, vl, "revert") && (g & ua)) wide_copy(n, &ua_snap, g);
+    else if ((value_is(v, vl, "inherit") || (value_is(v, vl, "unset") && (g & inherited))) && n->parent >= 0)
         wide_copy(n, &d->nodes[n->parent], g);
     else { wide_initial(&wide_scratch); wide_copy(n, &wide_scratch, g); }
     return 1;
@@ -6302,7 +6366,7 @@ static void style_node(we_doc_t *d, we_node_t *n, int i, int match, int pseudo) 
         /* Lot 135: hints_ua is the rest of the user-agent sheet (dl, mark,
          * figure, ...). Presentational hints come after this snapshot. */
         if (!pseudo) hints_ua(d, n);
-        wide_copy(&ua_snap, n, WE_WIDE_COLOR | WE_WIDE_MARGIN);
+        wide_copy(&ua_snap, n, WE_WIDE_COLOR | WE_WIDE_MARGIN | WE_WIDE_PADDING | WE_WIDE_BORDER | WE_WIDE_BG | WE_WIDE_WEIGHT | WE_WIDE_ALIGN | WE_WIDE_DISPLAY | WE_WIDE_FLOAT | WE_WIDE_VIS | WE_WIDE_WS);
         if (!pseudo && n->dir_attr) n->dir_rtl = (uint8_t)(n->dir_attr == 2);
         /* lot 64: writing-mode and direction first, so that the logical
          * properties of the same element map to the right sides */
