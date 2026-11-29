@@ -1881,6 +1881,12 @@ qemu-lot129: $(OS_IMAGE) pack-initrd disk
 qemu-lot130: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot130.py
 
+# Lot 137: CSS-wide keywords on the remaining properties, read with
+# web-inspect (tests/scripts/test_qemu_lot137.py)
+.PHONY: qemu-lot137
+qemu-lot137: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot137.py
+
 # Lot 136: HTML foster parenting of table strays, read with
 # web-inspect (tests/scripts/test_qemu_lot136.py)
 .PHONY: qemu-lot136
