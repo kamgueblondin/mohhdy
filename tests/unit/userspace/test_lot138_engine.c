@@ -233,10 +233,10 @@ static void test_l138_controls(void) {
     EQ_MSG(80, el("a")->w, "width kept");
     EQ_MSG(0, el("a")->transparency, "opacity initial");
     EQ_MSG(0, (int)g_doc.ndiag, "no diagnostic");
-    /* font-size stays off the map */
-    lays("<style>#c{font-size:24px}#c{font-size:initial}</style><div id=c>c</div>");
-    EQ_MSG(2400, (int)el("c")->font100, "font-size still refused");
-    TEST_ASSERT_TRUE(diag_count(&g_doc, "font size refused") > 0);
+    /* Lot 139: font-size is now on the map; position stays off it. */
+    lays("<style>#c{position:absolute}#c{position:initial}</style><div id=c>c</div>");
+    EQ_MSG(1, (int)el("c")->absolute, "position still refused");
+    TEST_ASSERT_TRUE(diag_count(&g_doc, "position refused") > 0);
 }
 
 int main(void) {

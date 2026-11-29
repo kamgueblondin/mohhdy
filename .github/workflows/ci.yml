@@ -1311,6 +1311,41 @@ jobs:
           path: |
             test_logs/
 
+  # Lot 139: one boot of make qemu-lot139
+  lot139-engine-css-wide-type:
+    name: QEMU CSS-wide keywords on typography (Lot 139)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: .apt-cache
+          key: ci-apt-v1-${{ runner.os }}-${{ hashFiles('scripts/ci-install-deps.sh') }}
+
+      - name: Install dependencies
+        run: bash scripts/ci-install-deps.sh
+
+      - name: Build OS image
+        run: make all
+
+      - name: QEMU lot 139 boot
+        run: make qemu-lot139
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lot139-engine-css-wide-type-logs
+          if-no-files-found: ignore
+          path: |
+            test_logs/
+
   # Lot 135: one boot of make qemu-lot135
   lot138-engine-css-wide-visual:
     name: QEMU CSS-wide keywords on outline opacity and deco (Lot 138)
