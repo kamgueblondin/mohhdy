@@ -7,7 +7,17 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
-### Lot 137 (29 November 2026, base 869032e, PR not opened)
+### Lot 138 (29 November 2026, base 30067be, PR not opened)
+
+US-031 partial, phase3_complete=false. inherit, initial, unset, revert
+and revert-layer work on outline, opacity and text-decoration (the
+visual properties still off the map after lot 137). The uint32 wide
+map is full; a second mask holds the new groups. QEMU page
+/web/lot138.html (`make qemu-lot138`, CI job
+lot138-engine-css-wide-visual), host tests test_lot138_engine.c,
+docs/lot138_plan.md.
+
+### Lot 137 (29 November 2026, base 869032e, PR 296 merged 30067be)
 
 US-031 partial, phase3_complete=false. inherit, initial, unset, revert
 and revert-layer work on padding, border, background-color, font-weight,
