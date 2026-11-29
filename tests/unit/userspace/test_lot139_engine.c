@@ -200,10 +200,10 @@ static void test_l139_controls(void) {
     EQ_MSG(80, el("a")->w, "width kept");
     EQ_MSG(0, el("a")->transparency, "opacity initial");
     EQ_MSG(0, (int)g_doc.ndiag, "no diagnostic");
-    /* position stays off the map */
-    lays("<style>#c{position:absolute}#c{position:initial}</style><div id=c>c</div>");
-    EQ_MSG(1, (int)el("c")->absolute, "position still refused");
-    TEST_ASSERT_TRUE(diag_count(&g_doc, "position refused") > 0);
+    /* Lot 140: position is now on the map; word-spacing stays off it. */
+    lays("<style>#c{word-spacing:4px}#c{word-spacing:initial}</style><div id=c>c</div>");
+    EQ_MSG(4, (int)el("c")->word_spacing, "word-spacing still refused");
+    TEST_ASSERT_TRUE(diag_count(&g_doc, "word-spacing refused") > 0);
 }
 
 int main(void) {
