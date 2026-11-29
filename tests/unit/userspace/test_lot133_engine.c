@@ -6,10 +6,10 @@
  * plain table, section or row were refused ("table child refused", "table
  * cell refused") and the whole content vanished: a display: table with
  * table-cell children, <table><td><td>, <table><caption><td>, <tbody><td>,
- * text in a display: table-row. They are now wrapped the same way. An HTML
- * table, section or row keeps refusing a DOM child that is not a table
- * element (text or a div there is foster parented by an HTML parser, which
- * this engine does not do), and a table directly in a table.
+ * text in a display: table-row. They are now wrapped the same way. Lot 136
+ * moves a non-table DOM child of an HTML table, section or row to immediately
+ * before the table (HTML foster parenting). A table directly in a table is
+ * still refused (the parser would close the outer table).
  *
  * 2. A white space only text node just before the closing tag of an inline
  * box was lost (the parser leaves it pending on the element): in
@@ -213,28 +213,83 @@ static void test_l133_html_parts_in_a_row(void) {
     }
 }
 
-static void test_l133_foster_content_stays_refused(void) {
-    /* what an HTML parser would move out of the table is not wrapped */
-    lays("<table id=t>x<tr><td id=a>a</td></tr></table>");
-    EQ_MSG(1, diag_count(&g_doc, "table child refused"), "text in a table");
-    EQ_MSG(0, anon_count(&g_doc, WE_DISP_CELL) + anon_count(&g_doc, WE_DISP_ROW), "no anonymous box");
-    lays("<table id=t><div id=x>d</div><tr><td id=a>a</td></tr></table>");
-    EQ_MSG(1, diag_count(&g_doc, "table child refused"), "a div in a table");
-    lays("<table id=t><tbody><div id=x>d</div><tr><td id=a>a</td></tr></tbody></table>");
-    EQ_MSG(0, anon_count(&g_doc, WE_DISP_CELL) + anon_count(&g_doc, WE_DISP_ROW), "a div in a section");
-    lays("<table id=t><tr><span id=x>s</span><td id=a>a</td></tr></table>");
-    EQ_MSG(1, diag_count(&g_doc, "table cell refused"), "a span in a row");
-    lays("<table id=t><tr><div id=x style='display:table-cell'>s</div><td id=a>a</td></tr></table>");
-    EQ_MSG(0, anon_count(&g_doc, WE_DISP_CELL) + anon_count(&g_doc, WE_DISP_ROW), "a div cell in a row");
-    lays("<table id=t><div id=x style='display:table-cell'>s</div><tr><td id=a>a</td></tr></table>");
-    EQ_MSG(1, diag_count(&g_doc, "table child refused"), "a div cell in a table");
+static int box_parent(const char *id) { return el(id)->parent; }
+
+/* 1 when a is a preceding sibling of b in the box tree */
+static int box_before(const char *a, const char *b) {
+    int ia = we_find_id(&g_doc, a), ib = we_find_id(&g_doc, b), p, c;
+    if (ia < 0 || ib < 0) return 0;
+    p = g_doc.nodes[ib].parent;
+    if (g_doc.nodes[ia].parent != p) return 0;
+    for (c = g_doc.nodes[p].first; c >= 0; c = g_doc.nodes[c].next) {
+        if (c == ia) return 1;
+        if (c == ib) return 0;
+    }
+    return 0;
+}
+
+/* Lot 136: the same pages now lay the stray out before the table. The
+ * assertions are stricter: a real box (or a painted text), no diagnostic,
+ * no anonymous wrap, and the node is a preceding sibling of the table.
+ * A table directly in a table is still refused (not this rule). */
+static void test_l133_foster_content_is_parented(void) {
+    lays("<div id=w>before<table id=t>x<tr><td id=a>a</td></tr></table>after</div>");
+    EQ_MSG(0, refused(&g_doc), "text not refused");
+    EQ_MSG(0, anon_count(&g_doc, WE_DISP_CELL) + anon_count(&g_doc, WE_DISP_ROW), "text not wrapped");
+    EQ_MSG(48, text_x(&g_doc, "x"), "x after before");
+    EQ_MSG(1, text_y(&g_doc, "x"), "x on the first line");
+    XY("t", 0, 10, 640, 10);
+    XY("a", 0, 10, 640, 10);
+    EQ_MSG(21, text_y(&g_doc, "after"), "after is below the table");
+
+    lays("<div id=w><table id=t><div id=x>d</div><tr><td id=a>a</td></tr></table></div>");
+    EQ_MSG(0, refused(&g_doc), "a div not refused");
+    EQ_MSG(0, anon_count(&g_doc, WE_DISP_CELL) + anon_count(&g_doc, WE_DISP_ROW), "a div not wrapped");
+    XY("x", 0, 0, 640, 10);
+    XY("t", 0, 10, 640, 10);
+    XY("a", 0, 10, 640, 10);
+    EQ_MSG(1, box_before("x", "t"), "div before the table");
+    EQ_MSG(box_parent("t"), box_parent("x"), "same parent");
+
+    lays("<div id=w><table id=t><tbody><div id=x>d</div><tr><td id=a>a</td></tr></tbody></table></div>");
+    EQ_MSG(0, refused(&g_doc), "a div in a section not refused");
+    EQ_MSG(0, anon_count(&g_doc, WE_DISP_CELL) + anon_count(&g_doc, WE_DISP_ROW), "section div not wrapped");
+    XY("x", 0, 0, 640, 10);
+    XY("t", 0, 10, 640, 10);
+    EQ_MSG(1, box_before("x", "t"), "section div before the table");
+
+    lays("<div id=w>before<table id=t><tr><span id=x>s</span><td id=a>a</td></tr></table></div>");
+    EQ_MSG(0, refused(&g_doc), "a span not refused");
+    EQ_MSG(0, anon_count(&g_doc, WE_DISP_CELL) + anon_count(&g_doc, WE_DISP_ROW), "a span not wrapped");
+    EQ_MSG(48, text_x(&g_doc, "s"), "s after before");
+    EQ_MSG(1, text_y(&g_doc, "s"), "s on the first line");
+    XY("t", 0, 10, 640, 10);
+    XY("a", 0, 10, 640, 10);
+    EQ_MSG(1, box_before("x", "t"), "span before the table");
+
+    lays("<div id=w><table id=t><div id=x style='display:table-cell'>s</div><tr><td id=a>a</td></tr></table></div>");
+    EQ_MSG(0, refused(&g_doc), "a div cell not refused");
     EQ_MSG(0, anon_count(&g_doc, WE_DISP_CELL) + anon_count(&g_doc, WE_DISP_ROW), "no anonymous row for it");
-    lays("<table id=t><form id=f><tr><td id=a>a</td></tr></form></table>");
-    EQ_MSG(1, diag_count(&g_doc, "table child refused"), "a form in a table");
-    /* a table directly in a table: an HTML parser closes the first one */
+    XY("x", 0, 0, 640, 10);
+    XY("t", 0, 10, 640, 10);
+    EQ_MSG(1, box_before("x", "t"), "div cell before the table");
+
+    lays("<div id=w><table id=t><form id=f><tr><td id=a>a</td></tr></form></table></div>");
+    EQ_MSG(0, refused(&g_doc), "a form not refused");
+    XY("a", 0, 0, 640, 10);
+    XY("t", 0, 0, 640, 10);
+    EQ_MSG(1, el("a")->w > 0 && el("a")->h > 0 ? 1 : 0, "the cell is kept");
+    EQ_MSG(1, box_before("f", "t"), "form before the table");
+    EQ_MSG(box_parent("t"), box_parent("f"), "form and table share a parent");
+
+    /* a table directly in a table: an HTML parser closes the first one;
+     * this lot does not take that rule, so the inner table stays refused */
     lays("<table id=t><table id=i><tr><td id=a>a</td></tr></table></table>");
     EQ_MSG(1, diag_count(&g_doc, "table child refused"), "a table in a table");
     EQ_MSG(0, anon_count(&g_doc, WE_DISP_CELL) + anon_count(&g_doc, WE_DISP_ROW), "no anonymous box either");
+    EQ_MSG(0, el("i")->w, "inner table still 0");
+    EQ_MSG(0, el("a")->w, "its cell still 0");
+
     /* the same table in a display: table div is wrapped */
     lays("<div id=t style='display:table'><table id=i><tr><td id=a>a</td></tr></table></div>");
     EQ_MSG(0, refused(&g_doc), "a table in a css table");
@@ -383,7 +438,7 @@ int main(void) {
     RUN_TEST(test_l133_html_cells_without_row);
     RUN_TEST(test_l133_row_content);
     RUN_TEST(test_l133_html_parts_in_a_row);
-    RUN_TEST(test_l133_foster_content_stays_refused);
+    RUN_TEST(test_l133_foster_content_is_parented);
     RUN_TEST(test_l133_no_stray_no_splice);
     RUN_TEST(test_l133_restyle);
     RUN_TEST(test_l133_budget);

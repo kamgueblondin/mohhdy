@@ -8,7 +8,37 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
-## Lot 135 (CSS-wide keywords on color and margin; base c99b439, PR not opened)
+## Lot 136 (HTML foster parenting of table strays; base 10a6295, PR not opened)
+
+- ETAT_REEL: a non-table-element child of an HTML table, section or
+  row (text, div, form, span, section, ...) is moved in the box tree
+  to immediately before the nearest HTML table, in document order
+  (HTML foster parenting). On 10a6295 those nodes were 0x0 boxes
+  ("table child refused" / "table cell refused", or silent under a
+  tbody). A form around a row hid the table (height 0). Table-part
+  descendants of a stray are lifted first so the row stays in the
+  table. A table directly in a table stays refused (a different
+  parser rule). CSS display:table wrapping is unchanged.
+- Not covered (honest): table-in-table (parser close); foster
+  parenting when the table's parent is itself a table; CSS-wide
+  keywords on padding, borders, background, font and the rest;
+  @media evaluated once per parse (latent: no product caller sets
+  the media size twice on one parsed document).
+- we_node_t 4692 bytes and we_doc_t 876296, both unchanged, under
+  1 MiB. webeng.h unchanged; webeng.o text +3764, data +0, bss +0
+  (measured, -m32 -O2). fs/initrd.c INITRD_FILE_MAX 160 -> 168 (the
+  packed initrd has 153 entries, measured at test-all; 8 spare kept).
+  Kernel, rights and ABI unchanged. US-031 partial,
+  phase3_complete=false. QEMU page /web/lot136.html (`make qemu-lot136`,
+  CI job lot136-engine-foster-parent); 58 existing pages identical
+  (lot136 DIFF 25). Converted host tests:
+  test_l133_foster_content_is_parented and
+  test_l132_only_what_came_through_contents (stricter boxes, never
+  weakened). QEMU pages lot133 and lot132 are unchanged. fs/initrd.c
+  is a review point (table size only).
+- Detail and gaps: docs/lot136_plan.md.
+
+## Lot 135 (CSS-wide keywords on color and margin; base c99b439, PR 294 merged 10a6295)
 
 - ETAT_REEL: inherit, initial, unset, revert and revert-layer work on
   color and on margin (the shorthand and the physical and logical
