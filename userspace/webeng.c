@@ -4954,6 +4954,12 @@ enum {
     WE_WIDE_WEIGHT = 1u << 26, WE_WIDE_ALIGN = 1u << 27, WE_WIDE_DISPLAY = 1u << 28,
     WE_WIDE_FLOAT = 1u << 29, WE_WIDE_VIS = 1u << 30, WE_WIDE_WS = 1u << 31
 };
+/* Lot 138: the uint32 map is full (bits 0..31, WE_WIDE_ALL). New groups
+ * live in a second mask. No we_node_t field is added. */
+enum {
+    WE_WIDE2_OPACITY = 1u << 0, WE_WIDE2_OUTLINE = 1u << 1, WE_WIDE2_DECO = 1u << 2
+};
+#define WE_WIDE2_ALL (WE_WIDE2_OPACITY | WE_WIDE2_OUTLINE | WE_WIDE2_DECO)
 
 static uint32_t wide_groups(const char *prop) {
     static const struct { const char *name; uint32_t groups; } table[] = {
@@ -4995,6 +5001,22 @@ static uint32_t wide_groups(const char *prop) {
 
 /* the initial values: the flex factors and basis as flex: initial (0 1
  * auto, Lot 121) stores them, the others as the style reset does */
+static uint32_t wide_groups2(const char *prop) {
+    static const struct { const char *n; uint32_t g; } k[] = {
+        { "opacity", WE_WIDE2_OPACITY },
+        { "outline", WE_WIDE2_OUTLINE }, { "outline-style", WE_WIDE2_OUTLINE },
+        { "outline-width", WE_WIDE2_OUTLINE }, { "outline-color", WE_WIDE2_OUTLINE },
+        { "outline-offset", WE_WIDE2_OUTLINE },
+        { "text-decoration", WE_WIDE2_DECO }, { "text-decoration-line", WE_WIDE2_DECO },
+        { "text-decoration-style", WE_WIDE2_DECO }, { "text-decoration-color", WE_WIDE2_DECO },
+        { "text-decoration-thickness", WE_WIDE2_DECO },
+        { 0, 0 }
+    };
+    int i;
+    for (i = 0; k[i].n; i++) if (w_eq(prop, k[i].n)) return k[i].g;
+    return 0;
+}
+
 static void wide_initial(we_node_t *t) {
     t->flex_grow = 0; t->grow_frac = 0;
     t->flex_shrink = 1; t->shrink_frac = 0;
@@ -5028,6 +5050,10 @@ static void wide_initial(we_node_t *t) {
     t->float_side = WE_FLOAT_NONE;
     t->visibility = 0;
     t->ws_mode = WE_WS_NORMAL; t->nowrap = 0;
+    /* Lot 138: same initials as ua_defaults / style_node */
+    t->transparency = 0;
+    t->outline_style = 0; t->outline_w = 3; t->outline_offset = 0; t->outline_color_set = 0;
+    t->deco_line = 0; t->deco_color_set = 0; t->deco_style = WE_BS_SOLID; t->deco_thick = 1;
 }
 
 static int16_t wide_axis_gap(const we_node_t *n, const we_node_t *s, int value) {
@@ -5035,7 +5061,7 @@ static int16_t wide_axis_gap(const we_node_t *n, const we_node_t *s, int value) 
     return (int16_t)value;
 }
 
-static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g) {
+static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g, uint32_t g2) {
     static const uint8_t ovf[6] = { WE_OVF_JC, WE_OVF_AC, WE_OVF_AI, WE_OVF_AS, WE_OVF_JI, WE_OVF_JS };
     static const uint8_t slot[6] = { WE_LEN_WIDTH, WE_LEN_HEIGHT, WE_LEN_MIN_W, WE_LEN_MAX_W, WE_LEN_MIN_H, WE_LEN_MAX_H };
     int k;
@@ -5112,6 +5138,16 @@ static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g) {
     if (g & WE_WIDE_FLOAT) n->float_side = s->float_side;
     if (g & WE_WIDE_VIS) n->visibility = s->visibility;
     if (g & WE_WIDE_WS) { n->ws_mode = s->ws_mode; n->nowrap = s->nowrap; }
+    if (g2 & WE_WIDE2_OPACITY) n->transparency = s->transparency;
+    if (g2 & WE_WIDE2_OUTLINE) {
+        n->outline_style = s->outline_style; n->outline_w = s->outline_w;
+        n->outline_offset = s->outline_offset;
+        n->outline_color_set = s->outline_color_set; n->outline_color = s->outline_color;
+    }
+    if (g2 & WE_WIDE2_DECO) {
+        n->deco_line = s->deco_line; n->deco_style = s->deco_style; n->deco_thick = s->deco_thick;
+        n->deco_color_set = s->deco_color_set; n->deco_color = s->deco_color;
+    }
 }
 
 static we_node_t wide_scratch;
@@ -5137,7 +5173,7 @@ static const we_node_t *revert_target = &layer_snap[0];
  * (imp_groups, marked by apply_decl while imp_mark) come from the state
  * just before the attribute's important declarations (slot
  * WE_LAYERS_MAX + 3), the others from the end of the normal rules */
-static uint32_t imp_groups, revert_keep;
+static uint32_t imp_groups, revert_keep, imp_groups2, revert_keep2;
 static int imp_mark;
 static int u_layer_kw;   /* the pool says revert-layer: we_style sets it, no save otherwise */
 
@@ -5151,24 +5187,30 @@ static we_node_t ua_snap;   /* Lot 135: user-agent origin for revert */
 
 /* 1 when the value is a CSS-wide keyword that was applied */
 static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char *v, int vl) {
-    uint32_t g;
+    uint32_t g, g2;
     int layer = value_is(v, vl, "revert-layer");
     if (!layer && !value_is(v, vl, "inherit") && !value_is(v, vl, "initial") &&
         !value_is(v, vl, "unset") && !value_is(v, vl, "revert")) return 0;
     g = wide_groups(prop);
-    if (!g) return 0;
+    g2 = wide_groups2(prop);
+    if (!g && !g2) return 0;
     /* Lot 135/137: revert of a property the UA sheet may set takes ua_snap.
      * Width/flex stay on the initial path (the UA sets none of them except
      * the iframe default, which stays on the Lot 129 path). */
     static const uint32_t ua = WE_WIDE_COLOR | WE_WIDE_MARGIN | WE_WIDE_PADDING | WE_WIDE_BORDER |
                                WE_WIDE_BG | WE_WIDE_WEIGHT | WE_WIDE_ALIGN | WE_WIDE_DISPLAY |
                                WE_WIDE_FLOAT | WE_WIDE_VIS | WE_WIDE_WS;
+    static const uint32_t ua2 = WE_WIDE2_ALL;   /* Lot 138: <u> deco is in ua_defaults */
     static const uint32_t inherited = WE_WIDE_COLOR | WE_WIDE_WEIGHT | WE_WIDE_ALIGN | WE_WIDE_VIS | WE_WIDE_WS;
-    if (layer) { wide_copy(n, revert_target, g & ~revert_keep); wide_copy(n, &layer_snap[WE_LAYERS_MAX + 3], g & revert_keep); }
-    else if (value_is(v, vl, "revert") && (g & ua)) wide_copy(n, &ua_snap, g);
-    else if ((value_is(v, vl, "inherit") || (value_is(v, vl, "unset") && (g & inherited))) && n->parent >= 0)
-        wide_copy(n, &d->nodes[n->parent], g);
-    else { wide_initial(&wide_scratch); wide_copy(n, &wide_scratch, g); }
+    static const uint32_t inherited2 = 0;       /* Lot 138: opacity, outline, deco are not inherited */
+    if (layer) {
+        wide_copy(n, revert_target, g & ~revert_keep, g2 & ~revert_keep2);
+        wide_copy(n, &layer_snap[WE_LAYERS_MAX + 3], g & revert_keep, g2 & revert_keep2);
+    }
+    else if (value_is(v, vl, "revert") && ((g & ua) || (g2 & ua2))) wide_copy(n, &ua_snap, g, g2);
+    else if ((value_is(v, vl, "inherit") || (value_is(v, vl, "unset") && ((g & inherited) || (g2 & inherited2)))) && n->parent >= 0)
+        wide_copy(n, &d->nodes[n->parent], g, g2);
+    else { wide_initial(&wide_scratch); wide_copy(n, &wide_scratch, g, g2); }
     return 1;
 }
 
@@ -5185,7 +5227,7 @@ static void apply_decl(we_doc_t* d, we_node_t* n, const char* p, int pl, const c
     { const char *mapped = logical_property(n, prop); if (mapped != prop) w_cpy(prop, sizeof(prop), mapped, w_len(mapped)); }
     while (vl > 0 && w_space(v[vl - 1])) vl--;
     d->perf.decls_applied++;
-    if (imp_mark) imp_groups |= wide_groups(prop);   /* Lot 134 */
+    if (imp_mark) { imp_groups |= wide_groups(prop); imp_groups2 |= wide_groups2(prop); }   /* Lot 134/138 */
     if (wide_keyword(d, n, prop, v, vl)) return;   /* Lot 129 */
     if (w_eq(prop, "inset") || w_eq(prop, "inset-inline") || w_eq(prop, "inset-block") ||
         (math_slot(prop) >= WE_LEN_LEFT && math_slot(prop) <= WE_LEN_BOTTOM)) {
@@ -6119,7 +6161,7 @@ static void cascade_rules(we_doc_t *d, int idx, we_node_t *n, int pseudo, int im
     uint8_t used[WE_MAX_RULES];
     uint32_t k, r;
     int snap = u_layer_kw, last = 0;   /* Lot 134: layer_snap */
-    imp_groups = 0; imp_mark = important;
+    imp_groups = 0; imp_groups2 = 0; imp_mark = important;
     for (k = 0; k < d->nrules; k++)
         used[k] = (uint8_t)(d->rules[k].pseudo_el != pseudo || !match_rule(d, idx, &d->rules[k]) ||
                             (d->rules[k].cq && !cq_match(d, idx, d->rules[k].cq - 1, pseudo)));   /* Lot 119 */
@@ -6135,13 +6177,13 @@ static void cascade_rules(we_doc_t *d, int idx, we_node_t *n, int pseudo, int im
         if (best < 0) break;
         used[best] = 1;
         key = rule_layer_key(d, (uint32_t)best, important);
-        if (snap && !important && key != last) { wide_copy(&layer_snap[key], n, WE_WIDE_ALL); last = key; }
+        if (snap && !important && key != last) { wide_copy(&layer_snap[key], n, WE_WIDE_ALL, WE_WIDE2_ALL); last = key; }
         revert_target = &layer_snap[important ? WE_LAYERS_MAX + 1 - key : key];
         apply_decls(d, n, d->pool + d->rules[best].decl_off, d->rules[best].decl_len, important);
     }
     if (snap) {
-        wide_copy(&layer_snap[WE_LAYERS_MAX + 2 + important], n, WE_WIDE_ALL);
-        revert_target = &layer_snap[WE_LAYERS_MAX + 2]; revert_keep = imp_groups;
+        wide_copy(&layer_snap[WE_LAYERS_MAX + 2 + important], n, WE_WIDE_ALL, WE_WIDE2_ALL);
+        revert_target = &layer_snap[WE_LAYERS_MAX + 2]; revert_keep = imp_groups; revert_keep2 = imp_groups2;
     }
     if (n->style_len) apply_decls(d, n, d->pool + n->style_off, n->style_len, important);
 }
@@ -6366,7 +6408,7 @@ static void style_node(we_doc_t *d, we_node_t *n, int i, int match, int pseudo) 
         /* Lot 135: hints_ua is the rest of the user-agent sheet (dl, mark,
          * figure, ...). Presentational hints come after this snapshot. */
         if (!pseudo) hints_ua(d, n);
-        wide_copy(&ua_snap, n, WE_WIDE_COLOR | WE_WIDE_MARGIN | WE_WIDE_PADDING | WE_WIDE_BORDER | WE_WIDE_BG | WE_WIDE_WEIGHT | WE_WIDE_ALIGN | WE_WIDE_DISPLAY | WE_WIDE_FLOAT | WE_WIDE_VIS | WE_WIDE_WS);
+        wide_copy(&ua_snap, n, WE_WIDE_COLOR | WE_WIDE_MARGIN | WE_WIDE_PADDING | WE_WIDE_BORDER | WE_WIDE_BG | WE_WIDE_WEIGHT | WE_WIDE_ALIGN | WE_WIDE_DISPLAY | WE_WIDE_FLOAT | WE_WIDE_VIS | WE_WIDE_WS, WE_WIDE2_ALL);
         if (!pseudo && n->dir_attr) n->dir_rtl = (uint8_t)(n->dir_attr == 2);
         /* lot 64: writing-mode and direction first, so that the logical
          * properties of the same element map to the right sides */
@@ -14806,6 +14848,13 @@ void we_inspect(const we_doc_t* d, int node, we_out_fn out, void* ctx) {
     out(ctx, n->align == WE_ALIGN_CENTER ? " align center" : n->align == WE_ALIGN_RIGHT ? " align right" :
              n->align == WE_ALIGN_JUSTIFY ? " align justify" : " align left");
     /* Lot 117: the font size and the used line height, hundredths of a px */
+    /* Lot 138: opacity is 100 - transparency; outline style/width; deco lines.
+     * Printed before font100 so existing inspect oracles that end at
+     * "lh100 N\n" (test_l117_root_inspect) still hold. */
+    out_num(out, ctx, " opacity ", 100 - n->transparency);
+    out_num(out, ctx, " outline ", n->outline_style);
+    out_num(out, ctx, " ", n->outline_w);
+    out_num(out, ctx, " deco ", n->deco_line);
     out_num(out, ctx, " font100 ", node_font100(n));
     out_num(out, ctx, " lh100 ", lh100_of(n));
     /* Lot 120: the element whose background color paints the canvas */

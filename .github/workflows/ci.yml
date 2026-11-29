@@ -1312,6 +1312,40 @@ jobs:
             test_logs/
 
   # Lot 135: one boot of make qemu-lot135
+  lot138-engine-css-wide-visual:
+    name: QEMU CSS-wide keywords on outline opacity and deco (Lot 138)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: .apt-cache
+          key: ci-apt-v1-${{ runner.os }}-${{ hashFiles('scripts/ci-install-deps.sh') }}
+
+      - name: Install dependencies
+        run: bash scripts/ci-install-deps.sh
+
+      - name: Build OS image
+        run: make all
+
+      - name: QEMU lot 138 boot
+        run: make qemu-lot138
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lot138-engine-css-wide-visual-logs
+          if-no-files-found: ignore
+          path: |
+            test_logs/
+
   lot137-engine-css-wide-rest:
     name: QEMU CSS-wide keywords on remaining properties (Lot 137)
     runs-on: ubuntu-latest

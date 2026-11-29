@@ -8,7 +8,24 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
-## Lot 137 (CSS-wide keywords on the remaining properties; base 869032e, PR not opened)
+## Lot 138 (CSS-wide keywords on outline, opacity and deco; base 30067be)
+
+- ETAT_REEL: inherit, initial, unset, revert and revert-layer work on
+  outline, opacity and text-decoration (and their longhands). On
+  30067be a keyword was refused and the previous value was kept.
+  None of these properties is inherited, so unset is the CSS initial.
+  revert of text-decoration on <u> restores the UA underline.
+- The uint32 wide map is full; a second mask holds the new groups.
+  we_node_t 4692 and we_doc_t 876296 are unchanged. we_inspect prints
+  opacity, outline and deco before font100.
+- Not covered (honest): @media evaluated once per parse (latent: no
+  product caller sets the media size twice on one parsed document);
+  table-in-table as a direct child of a table (parser close); per-side
+  groups (same simplification as lots 135 and 137); CSS-wide keywords
+  on font-size, line-height, letter-spacing, position, z-index and
+  the rest still off the map.
+
+## Lot 137 (CSS-wide keywords on the remaining properties; base 869032e, PR 296 merged 30067be)
 
 - ETAT_REEL: inherit, initial, unset, revert and revert-layer work on
   padding, border, background-color, font-weight, text-align, display,
