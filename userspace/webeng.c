@@ -4955,11 +4955,14 @@ enum {
     WE_WIDE_FLOAT = 1u << 29, WE_WIDE_VIS = 1u << 30, WE_WIDE_WS = 1u << 31
 };
 /* Lot 138: the uint32 map is full (bits 0..31, WE_WIDE_ALL). New groups
- * live in a second mask. No we_node_t field is added. */
+ * live in a second mask. No we_node_t field is added.
+ * Lot 139: typography uses bits 3..5 of that mask. */
 enum {
-    WE_WIDE2_OPACITY = 1u << 0, WE_WIDE2_OUTLINE = 1u << 1, WE_WIDE2_DECO = 1u << 2
+    WE_WIDE2_OPACITY = 1u << 0, WE_WIDE2_OUTLINE = 1u << 1, WE_WIDE2_DECO = 1u << 2,
+    WE_WIDE2_FONT_SIZE = 1u << 3, WE_WIDE2_LINE_HEIGHT = 1u << 4, WE_WIDE2_LETTER = 1u << 5
 };
-#define WE_WIDE2_ALL (WE_WIDE2_OPACITY | WE_WIDE2_OUTLINE | WE_WIDE2_DECO)
+#define WE_WIDE2_ALL (WE_WIDE2_OPACITY | WE_WIDE2_OUTLINE | WE_WIDE2_DECO | \
+                      WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER)
 
 static uint32_t wide_groups(const char *prop) {
     static const struct { const char *name; uint32_t groups; } table[] = {
@@ -5010,6 +5013,9 @@ static uint32_t wide_groups2(const char *prop) {
         { "text-decoration", WE_WIDE2_DECO }, { "text-decoration-line", WE_WIDE2_DECO },
         { "text-decoration-style", WE_WIDE2_DECO }, { "text-decoration-color", WE_WIDE2_DECO },
         { "text-decoration-thickness", WE_WIDE2_DECO },
+        { "font-size", WE_WIDE2_FONT_SIZE },
+        { "line-height", WE_WIDE2_LINE_HEIGHT },
+        { "letter-spacing", WE_WIDE2_LETTER },
         { 0, 0 }
     };
     int i;
@@ -5054,6 +5060,10 @@ static void wide_initial(we_node_t *t) {
     t->transparency = 0;
     t->outline_style = 0; t->outline_w = 3; t->outline_offset = 0; t->outline_color_set = 0;
     t->deco_line = 0; t->deco_color_set = 0; t->deco_style = WE_BS_SOLID; t->deco_thick = 1;
+    /* Lot 139: typography CSS initials (medium, normal, normal) */
+    set_font100(t, WE_FONT_PX_DEFAULT * 100);
+    t->line_height = 0; t->lh_unitless = 0; t->lh_frac = 0;
+    t->letter_spacing = 0;
 }
 
 static int16_t wide_axis_gap(const we_node_t *n, const we_node_t *s, int value) {
@@ -5148,6 +5158,11 @@ static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g, uint32_t g2)
         n->deco_line = s->deco_line; n->deco_style = s->deco_style; n->deco_thick = s->deco_thick;
         n->deco_color_set = s->deco_color_set; n->deco_color = s->deco_color;
     }
+    if (g2 & WE_WIDE2_FONT_SIZE) { n->font100 = s->font100; n->font_px = s->font_px; }
+    if (g2 & WE_WIDE2_LINE_HEIGHT) {
+        n->line_height = s->line_height; n->lh_unitless = s->lh_unitless; n->lh_frac = s->lh_frac;
+    }
+    if (g2 & WE_WIDE2_LETTER) n->letter_spacing = s->letter_spacing;
 }
 
 static we_node_t wide_scratch;
@@ -5200,9 +5215,9 @@ static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char 
     static const uint32_t ua = WE_WIDE_COLOR | WE_WIDE_MARGIN | WE_WIDE_PADDING | WE_WIDE_BORDER |
                                WE_WIDE_BG | WE_WIDE_WEIGHT | WE_WIDE_ALIGN | WE_WIDE_DISPLAY |
                                WE_WIDE_FLOAT | WE_WIDE_VIS | WE_WIDE_WS;
-    static const uint32_t ua2 = WE_WIDE2_ALL;   /* Lot 138: <u> deco is in ua_defaults */
+    static const uint32_t ua2 = WE_WIDE2_ALL;   /* Lot 138/139: <u> deco and heading font-size are in ua_defaults */
     static const uint32_t inherited = WE_WIDE_COLOR | WE_WIDE_WEIGHT | WE_WIDE_ALIGN | WE_WIDE_VIS | WE_WIDE_WS;
-    static const uint32_t inherited2 = 0;       /* Lot 138: opacity, outline, deco are not inherited */
+    static const uint32_t inherited2 = WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER;
     if (layer) {
         wide_copy(n, revert_target, g & ~revert_keep, g2 & ~revert_keep2);
         wide_copy(n, &layer_snap[WE_LAYERS_MAX + 3], g & revert_keep, g2 & revert_keep2);
@@ -14855,6 +14870,8 @@ void we_inspect(const we_doc_t* d, int node, we_out_fn out, void* ctx) {
     out_num(out, ctx, " outline ", n->outline_style);
     out_num(out, ctx, " ", n->outline_w);
     out_num(out, ctx, " deco ", n->deco_line);
+    /* Lot 139: letter-spacing, before font100 so oracles that end at lh100 still hold. */
+    out_num(out, ctx, " ls ", n->letter_spacing);
     out_num(out, ctx, " font100 ", node_font100(n));
     out_num(out, ctx, " lh100 ", lh100_of(n));
     /* Lot 120: the element whose background color paints the canvas */

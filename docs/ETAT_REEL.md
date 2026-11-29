@@ -8,7 +8,24 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
-## Lot 138 (CSS-wide keywords on outline, opacity and deco; base 30067be)
+## Lot 139 (CSS-wide keywords on typography; base 5939124)
+
+- ETAT_REEL: inherit, initial, unset, revert and revert-layer work on
+  font-size, line-height and letter-spacing. On 5939124 a keyword
+  after a local value was refused and the local value was kept.
+  These properties are inherited, so unset is inherit. revert of
+  font-size on <h1> restores the UA 2em size (3200).
+- The increment uses bits 3..5 of the existing second mask. we_node_t
+  4692 and we_doc_t 876296 are unchanged. we_inspect prints ls before
+  font100.
+- Not covered (honest): @media evaluated once per parse (latent: no
+  product caller sets the media size twice on one parsed document);
+  table-in-table as a direct child of a table (parser close); per-side
+  groups (same simplification as lots 135, 137 and 138); CSS-wide
+  keywords on word-spacing, text-indent, position, z-index and the
+  rest still off the map.
+
+## Lot 138 (CSS-wide keywords on outline, opacity and deco; base 30067be, PR 297 merged 5939124)
 
 - ETAT_REEL: inherit, initial, unset, revert and revert-layer work on
   outline, opacity and text-decoration (and their longhands). On
