@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html id="p140">
+<head><title>Lot 140 CSS-wide position and z-index</title>
+<style>
+body { margin: 0 }
+#a140 { position: absolute }
+#a140 { position: initial }
+#b140p { position: relative }
+#b140 { position: static }
+#b140 { position: inherit }
+#c140 { position: fixed }
+#c140 { position: initial }
+#d140 { position: sticky }
+#d140 { position: initial }
+#e140 { z-index: 3 }
+#e140 { z-index: initial }
+#f140p { z-index: 3 }
+#f140 { z-index: 0 }
+#f140 { z-index: inherit }
+#g140 { position: absolute; z-index: 3 }
+#g140 { position: initial }
+#h140 { position: absolute; z-index: 3 }
+#h140 { z-index: initial }
+#i140 { position: fixed }
+#j140 { position: sticky }
+</style>
+</head>
+<body id="q140">
+<div id="a140">A</div>
+<div id="b140p">P<div id="b140">B</div></div>
+<div id="c140">C</div>
+<div id="d140">D</div>
+<div id="e140">E</div>
+<div id="f140p">P<div id="f140">F</div></div>
+<div id="g140">G</div>
+<div id="h140">H</div>
+<div id="i140">I</div>
+<div id="j140">J</div>
+</body>
+</html>

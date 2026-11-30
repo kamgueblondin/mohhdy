@@ -1887,6 +1887,12 @@ qemu-lot130: $(OS_IMAGE) pack-initrd disk
 qemu-lot139: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot139.py
 
+# Lot 140: CSS-wide keywords on position and z-index, read with
+# web-inspect (tests/scripts/test_qemu_lot140.py)
+.PHONY: qemu-lot140
+qemu-lot140: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot140.py
+
 # Lot 138: CSS-wide keywords on outline, opacity and text-decoration, read with
 # web-inspect (tests/scripts/test_qemu_lot138.py)
 .PHONY: qemu-lot138
