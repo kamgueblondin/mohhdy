@@ -233,10 +233,10 @@ static void test_l138_controls(void) {
     EQ_MSG(80, el("a")->w, "width kept");
     EQ_MSG(0, el("a")->transparency, "opacity initial");
     EQ_MSG(0, (int)g_doc.ndiag, "no diagnostic");
-    /* Lot 140: position is now on the map; word-spacing stays off it. */
-    lays("<style>#c{word-spacing:4px}#c{word-spacing:initial}</style><div id=c>c</div>");
-    EQ_MSG(4, (int)el("c")->word_spacing, "word-spacing still refused");
-    TEST_ASSERT_TRUE(diag_count(&g_doc, "word-spacing refused") > 0);
+    /* Lot 141: word-spacing is now on the map; pointer-events stays off it. */
+    lays("<style>#c{pointer-events:none}#c{pointer-events:initial}</style><div id=c>c</div>");
+    EQ_MSG(1, (int)el("c")->pointer_events, "pointer-events still refused");
+    TEST_ASSERT_TRUE(diag_count(&g_doc, "pointer-events refused") > 0);
 }
 
 int main(void) {

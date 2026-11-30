@@ -4957,15 +4957,18 @@ enum {
 /* Lot 138: the uint32 map is full (bits 0..31, WE_WIDE_ALL). New groups
  * live in a second mask. No we_node_t field is added.
  * Lot 139: typography uses bits 3..5 of that mask.
- * Lot 140: position and z-index use bits 6 and 7. */
+ * Lot 140: position and z-index use bits 6 and 7.
+ * Lot 141: word-spacing and text-indent use bits 8 and 9. */
 enum {
     WE_WIDE2_OPACITY = 1u << 0, WE_WIDE2_OUTLINE = 1u << 1, WE_WIDE2_DECO = 1u << 2,
     WE_WIDE2_FONT_SIZE = 1u << 3, WE_WIDE2_LINE_HEIGHT = 1u << 4, WE_WIDE2_LETTER = 1u << 5,
-    WE_WIDE2_POSITION = 1u << 6, WE_WIDE2_ZINDEX = 1u << 7
+    WE_WIDE2_POSITION = 1u << 6, WE_WIDE2_ZINDEX = 1u << 7,
+    WE_WIDE2_WORD = 1u << 8, WE_WIDE2_INDENT = 1u << 9
 };
 #define WE_WIDE2_ALL (WE_WIDE2_OPACITY | WE_WIDE2_OUTLINE | WE_WIDE2_DECO | \
                       WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER | \
-                      WE_WIDE2_POSITION | WE_WIDE2_ZINDEX)
+                      WE_WIDE2_POSITION | WE_WIDE2_ZINDEX | \
+                      WE_WIDE2_WORD | WE_WIDE2_INDENT)
 
 static uint32_t wide_groups(const char *prop) {
     static const struct { const char *name; uint32_t groups; } table[] = {
@@ -5021,6 +5024,8 @@ static uint32_t wide_groups2(const char *prop) {
         { "letter-spacing", WE_WIDE2_LETTER },
         { "position", WE_WIDE2_POSITION },
         { "z-index", WE_WIDE2_ZINDEX },
+        { "word-spacing", WE_WIDE2_WORD },
+        { "text-indent", WE_WIDE2_INDENT },
         { 0, 0 }
     };
     int i;
@@ -5072,6 +5077,8 @@ static void wide_initial(we_node_t *t) {
     /* Lot 140: position initial is static, z-index initial is auto */
     t->relative = 0; t->absolute = 0; t->fixed = 0; t->sticky = 0;
     t->z_index = 0; t->z_set = 0;
+    /* Lot 141: word-spacing initial is normal (0), text-indent initial is 0 */
+    t->word_spacing = 0; t->text_indent = 0;
 }
 
 static int16_t wide_axis_gap(const we_node_t *n, const we_node_t *s, int value) {
@@ -5176,6 +5183,8 @@ static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g, uint32_t g2)
         n->fixed = s->fixed; n->sticky = s->sticky;
     }
     if (g2 & WE_WIDE2_ZINDEX) { n->z_index = s->z_index; n->z_set = s->z_set; }
+    if (g2 & WE_WIDE2_WORD) n->word_spacing = s->word_spacing;
+    if (g2 & WE_WIDE2_INDENT) n->text_indent = s->text_indent;
 }
 
 static we_node_t wide_scratch;
@@ -5230,8 +5239,10 @@ static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char 
                                WE_WIDE_FLOAT | WE_WIDE_VIS | WE_WIDE_WS;
     static const uint32_t ua2 = WE_WIDE2_ALL;   /* Lot 138/139: <u> deco and heading font-size are in ua_defaults */
     static const uint32_t inherited = WE_WIDE_COLOR | WE_WIDE_WEIGHT | WE_WIDE_ALIGN | WE_WIDE_VIS | WE_WIDE_WS;
-    /* Lot 140: position and z-index are not inherited; unset is initial. */
-    static const uint32_t inherited2 = WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER;
+    /* Lot 140: position and z-index are not inherited; unset is initial.
+     * Lot 141: word-spacing and text-indent are inherited; unset is inherit. */
+    static const uint32_t inherited2 = WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER |
+                                       WE_WIDE2_WORD | WE_WIDE2_INDENT;
     if (layer) {
         wide_copy(n, revert_target, g & ~revert_keep, g2 & ~revert_keep2);
         wide_copy(n, &layer_snap[WE_LAYERS_MAX + 3], g & revert_keep, g2 & revert_keep2);
@@ -14886,6 +14897,10 @@ void we_inspect(const we_doc_t* d, int node, we_out_fn out, void* ctx) {
     out_num(out, ctx, " deco ", n->deco_line);
     /* Lot 139: letter-spacing, before font100 so oracles that end at lh100 still hold. */
     out_num(out, ctx, " ls ", n->letter_spacing);
+    /* Lot 141: word-spacing and text-indent, before font100 so oracles
+     * that end at lh100 still hold. */
+    out_num(out, ctx, " ws ", n->word_spacing);
+    out_num(out, ctx, " ti ", n->text_indent);
     /* Lot 140: position (0 static, 1 relative, 2 absolute, 3 fixed,
      * 4 sticky) and z-index, before font100 so oracles that end at
      * lh100 still hold. */
