@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html id="p143">
+<head><title>Lot 143 CSS-wide overflow</title>
+<style>
+body { margin: 0 }
+#a143 { width: 80px; height: 40px; overflow: hidden }
+#a143 { overflow: initial }
+#b143 { width: 80px; height: 40px; overflow: hidden }
+#c143p { overflow: hidden }
+#c143 { overflow: inherit }
+#d143 { overflow: hidden }
+#d143 { overflow: unset }
+#e143 { overflow: hidden }
+#e143 { overflow: revert }
+#j143 { overflow: hidden; word-spacing: 4px }
+#j143 { overflow: initial }
+#k143 { overflow: hidden; word-spacing: 4px }
+#k143 { word-spacing: initial }
+</style>
+</head>
+<body id="q143">
+<div id="a143">A</div>
+<div id="b143">B</div>
+<div id="c143p">P<div id="c143">C</div></div>
+<div id="d143">D</div>
+<div id="e143">E</div>
+<div id="j143">J</div>
+<div id="k143">K</div>
+</body>
+</html>
