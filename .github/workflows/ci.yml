@@ -1381,6 +1381,41 @@ jobs:
           path: |
             test_logs/
 
+  # Lot 142: one boot of make qemu-lot142
+  lot142-engine-css-wide-clear:
+    name: QEMU CSS-wide keywords on clear (Lot 142)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: .apt-cache
+          key: ci-apt-v1-${{ runner.os }}-${{ hashFiles('scripts/ci-install-deps.sh') }}
+
+      - name: Install dependencies
+        run: bash scripts/ci-install-deps.sh
+
+      - name: Build OS image
+        run: make all
+
+      - name: QEMU lot 142 boot
+        run: make qemu-lot142
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lot142-engine-css-wide-clear-logs
+          if-no-files-found: ignore
+          path: |
+            test_logs/
+
   # Lot 141: one boot of make qemu-lot141
   lot141-engine-css-wide-space:
     name: QEMU CSS-wide keywords on word-spacing and text-indent (Lot 141)

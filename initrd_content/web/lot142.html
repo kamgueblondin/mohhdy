@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html id="p142">
+<head><title>Lot 142 CSS-wide clear</title>
+<style>
+body { margin: 0 }
+#s1, #s2, #s3, #s4 { overflow: hidden }
+#f1, #f2, #f3, #f4 { float: left; width: 80px; height: 40px }
+#a142 { clear: left }
+#a142 { clear: initial }
+#b142 { clear: left }
+#c142p { clear: left }
+#c142 { clear: inherit }
+#d142 { clear: left }
+#d142 { clear: unset }
+#e142 { clear: left }
+#e142 { clear: revert }
+#g142 { clear: both; word-spacing: 4px }
+#g142 { clear: initial }
+#h142 { clear: left; word-spacing: 4px }
+#h142 { word-spacing: initial }
+</style>
+</head>
+<body id="q142">
+<div id="s1"><div id="f1">F</div><div id="a142">A</div></div>
+<div id="s2"><div id="f2">F</div><div id="b142">B</div></div>
+<div id="s3"><div id="f3">F</div><div id="c142p">P<div id="c142">C</div></div></div>
+<div id="s4"><div id="f4">F</div><div id="d142">D</div></div>
+<div id="e142">E</div>
+<div id="g142">G</div>
+<div id="h142">H</div>
+</body>
+</html>

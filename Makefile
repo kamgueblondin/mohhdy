@@ -1893,6 +1893,12 @@ qemu-lot139: $(OS_IMAGE) pack-initrd disk
 qemu-lot140: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot140.py
 
+# Lot 142: CSS-wide keywords on clear, read with
+# web-inspect (tests/scripts/test_qemu_lot142.py)
+.PHONY: qemu-lot142
+qemu-lot142: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot142.py
+
 # Lot 141: CSS-wide keywords on word-spacing and text-indent, read with
 # web-inspect (tests/scripts/test_qemu_lot141.py)
 .PHONY: qemu-lot141

@@ -4958,17 +4958,19 @@ enum {
  * live in a second mask. No we_node_t field is added.
  * Lot 139: typography uses bits 3..5 of that mask.
  * Lot 140: position and z-index use bits 6 and 7.
- * Lot 141: word-spacing and text-indent use bits 8 and 9. */
+ * Lot 141: word-spacing and text-indent use bits 8 and 9.
+ * Lot 142: clear uses bit 10. */
 enum {
     WE_WIDE2_OPACITY = 1u << 0, WE_WIDE2_OUTLINE = 1u << 1, WE_WIDE2_DECO = 1u << 2,
     WE_WIDE2_FONT_SIZE = 1u << 3, WE_WIDE2_LINE_HEIGHT = 1u << 4, WE_WIDE2_LETTER = 1u << 5,
     WE_WIDE2_POSITION = 1u << 6, WE_WIDE2_ZINDEX = 1u << 7,
-    WE_WIDE2_WORD = 1u << 8, WE_WIDE2_INDENT = 1u << 9
+    WE_WIDE2_WORD = 1u << 8, WE_WIDE2_INDENT = 1u << 9,
+    WE_WIDE2_CLEAR = 1u << 10
 };
 #define WE_WIDE2_ALL (WE_WIDE2_OPACITY | WE_WIDE2_OUTLINE | WE_WIDE2_DECO | \
                       WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER | \
                       WE_WIDE2_POSITION | WE_WIDE2_ZINDEX | \
-                      WE_WIDE2_WORD | WE_WIDE2_INDENT)
+                      WE_WIDE2_WORD | WE_WIDE2_INDENT | WE_WIDE2_CLEAR)
 
 static uint32_t wide_groups(const char *prop) {
     static const struct { const char *name; uint32_t groups; } table[] = {
@@ -5026,6 +5028,7 @@ static uint32_t wide_groups2(const char *prop) {
         { "z-index", WE_WIDE2_ZINDEX },
         { "word-spacing", WE_WIDE2_WORD },
         { "text-indent", WE_WIDE2_INDENT },
+        { "clear", WE_WIDE2_CLEAR },
         { 0, 0 }
     };
     int i;
@@ -5079,6 +5082,8 @@ static void wide_initial(we_node_t *t) {
     t->z_index = 0; t->z_set = 0;
     /* Lot 141: word-spacing initial is normal (0), text-indent initial is 0 */
     t->word_spacing = 0; t->text_indent = 0;
+    /* Lot 142: clear initial is none (0) */
+    t->clear_side = 0;
 }
 
 static int16_t wide_axis_gap(const we_node_t *n, const we_node_t *s, int value) {
@@ -5185,6 +5190,7 @@ static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g, uint32_t g2)
     if (g2 & WE_WIDE2_ZINDEX) { n->z_index = s->z_index; n->z_set = s->z_set; }
     if (g2 & WE_WIDE2_WORD) n->word_spacing = s->word_spacing;
     if (g2 & WE_WIDE2_INDENT) n->text_indent = s->text_indent;
+    if (g2 & WE_WIDE2_CLEAR) n->clear_side = s->clear_side;
 }
 
 static we_node_t wide_scratch;
@@ -5240,7 +5246,8 @@ static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char 
     static const uint32_t ua2 = WE_WIDE2_ALL;   /* Lot 138/139: <u> deco and heading font-size are in ua_defaults */
     static const uint32_t inherited = WE_WIDE_COLOR | WE_WIDE_WEIGHT | WE_WIDE_ALIGN | WE_WIDE_VIS | WE_WIDE_WS;
     /* Lot 140: position and z-index are not inherited; unset is initial.
-     * Lot 141: word-spacing and text-indent are inherited; unset is inherit. */
+     * Lot 141: word-spacing and text-indent are inherited; unset is inherit.
+     * Lot 142: clear is not inherited; unset is initial. */
     static const uint32_t inherited2 = WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER |
                                        WE_WIDE2_WORD | WE_WIDE2_INDENT;
     if (layer) {
@@ -14914,6 +14921,8 @@ void we_inspect(const we_doc_t* d, int node, we_out_fn out, void* ctx) {
     }
     out_num(out, ctx, " z ", n->z_index);
     out_num(out, ctx, " zs ", n->z_set);
+    /* Lot 142: clear (0 none, 1 left, 2 right, 3 both), before font100 */
+    out_num(out, ctx, " cl ", n->clear_side);
     out_num(out, ctx, " font100 ", node_font100(n));
     out_num(out, ctx, " lh100 ", lh100_of(n));
     /* Lot 120: the element whose background color paints the canvas */
