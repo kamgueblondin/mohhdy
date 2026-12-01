@@ -7,7 +7,16 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
-### Lot 144 (30 November 2026, base 0a70ff8, PR not opened)
+### Lot 145 (1 December 2026, base 5b763ad, PR not opened)
+
+CSS-wide keywords on vertical-align, pointer-events,
+overflow-x and overflow-y (WE_WIDE2 bits 13 to 16), and
+INITRD_FILE_MAX raised from 168 to 192 so the after-make-all
+count keeps 8 spare. /web/lot145.html (`make qemu-lot145`,
+CI job lot145-engine-css-wide-more), host tests
+test_lot145_engine.c, docs/lot145_plan.md.
+
+### Lot 144 (30 November 2026, base 0a70ff8, PR 303 merged 5b763ad)
 
 CSS-wide keywords on text-transform (WE_WIDE2 bit 12).
 /web/lot144.html (`make qemu-lot144`, CI job

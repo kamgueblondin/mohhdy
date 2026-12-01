@@ -4967,13 +4967,17 @@ enum {
     WE_WIDE2_POSITION = 1u << 6, WE_WIDE2_ZINDEX = 1u << 7,
     WE_WIDE2_WORD = 1u << 8, WE_WIDE2_INDENT = 1u << 9,
     WE_WIDE2_CLEAR = 1u << 10, WE_WIDE2_OVERFLOW = 1u << 11,
-    WE_WIDE2_TEXT_TRANSFORM = 1u << 12
+    WE_WIDE2_TEXT_TRANSFORM = 1u << 12,
+    WE_WIDE2_VALIGN = 1u << 13, WE_WIDE2_POINTER = 1u << 14,
+    WE_WIDE2_OVERFLOW_X = 1u << 15, WE_WIDE2_OVERFLOW_Y = 1u << 16
 };
 #define WE_WIDE2_ALL (WE_WIDE2_OPACITY | WE_WIDE2_OUTLINE | WE_WIDE2_DECO | \
                       WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER | \
                       WE_WIDE2_POSITION | WE_WIDE2_ZINDEX | \
                       WE_WIDE2_WORD | WE_WIDE2_INDENT | WE_WIDE2_CLEAR | \
-                      WE_WIDE2_OVERFLOW | WE_WIDE2_TEXT_TRANSFORM)
+                      WE_WIDE2_OVERFLOW | WE_WIDE2_TEXT_TRANSFORM | \
+                      WE_WIDE2_VALIGN | WE_WIDE2_POINTER | \
+                      WE_WIDE2_OVERFLOW_X | WE_WIDE2_OVERFLOW_Y)
 
 static uint32_t wide_groups(const char *prop) {
     static const struct { const char *name; uint32_t groups; } table[] = {
@@ -5034,6 +5038,10 @@ static uint32_t wide_groups2(const char *prop) {
         { "clear", WE_WIDE2_CLEAR },
         { "overflow", WE_WIDE2_OVERFLOW },
         { "text-transform", WE_WIDE2_TEXT_TRANSFORM },
+        { "vertical-align", WE_WIDE2_VALIGN },
+        { "pointer-events", WE_WIDE2_POINTER },
+        { "overflow-x", WE_WIDE2_OVERFLOW_X },
+        { "overflow-y", WE_WIDE2_OVERFLOW_Y },
         { 0, 0 }
     };
     int i;
@@ -5093,6 +5101,14 @@ static void wide_initial(we_node_t *t) {
     t->overflow_hidden = 0; t->overflow_axes = 0; t->overflow_scroll = 0;
     /* Lot 144: text-transform initial is none */
     t->text_transform = WE_TT_NONE;
+    /* Lot 145: vertical-align initial in this engine is top (0), matching
+     * style_node (CSS names baseline; a keyword initial must agree with
+     * an undeclared node). pointer-events initial is auto (0). overflow-x
+     * and overflow-y initial are visible; the shorthand already zeros all
+     * three overflow flags on the scratch node. */
+    t->valign = 0;
+    t->vshift_own = 0;
+    t->pointer_events = 0;
 }
 
 static int16_t wide_axis_gap(const we_node_t *n, const we_node_t *s, int value) {
@@ -5204,8 +5220,22 @@ static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g, uint32_t g2)
         n->overflow_hidden = s->overflow_hidden;
         n->overflow_axes = s->overflow_axes;
         n->overflow_scroll = s->overflow_scroll;
+    } else {
+        /* Two bits: overflow-x:inherit must not copy the y axis. */
+        if (g2 & WE_WIDE2_OVERFLOW_X) {
+            n->overflow_axes = (uint8_t)((n->overflow_axes & 2) | (s->overflow_axes & 1));
+            n->overflow_scroll = (uint8_t)((n->overflow_scroll & 2) | (s->overflow_scroll & 1));
+        }
+        if (g2 & WE_WIDE2_OVERFLOW_Y) {
+            n->overflow_axes = (uint8_t)((n->overflow_axes & 1) | (s->overflow_axes & 2));
+            n->overflow_scroll = (uint8_t)((n->overflow_scroll & 1) | (s->overflow_scroll & 2));
+        }
+        if (g2 & (WE_WIDE2_OVERFLOW_X | WE_WIDE2_OVERFLOW_Y))
+            n->overflow_hidden = (uint8_t)(n->overflow_axes != 0);
     }
     if (g2 & WE_WIDE2_TEXT_TRANSFORM) n->text_transform = s->text_transform;
+    if (g2 & WE_WIDE2_VALIGN) { n->valign = s->valign; n->vshift_own = s->vshift_own; }
+    if (g2 & WE_WIDE2_POINTER) n->pointer_events = s->pointer_events;
 }
 
 static we_node_t wide_scratch;
@@ -5263,9 +5293,12 @@ static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char 
     /* Lot 140: position and z-index are not inherited; unset is initial.
      * Lot 141: word-spacing and text-indent are inherited; unset is inherit.
      * Lot 142: clear is not inherited; unset is initial.
-     * Lot 143: overflow is not inherited; unset is initial. */
+     * Lot 143: overflow is not inherited; unset is initial.
+     * Lot 145: pointer-events is inherited; valign, overflow-x and
+     * overflow-y are not. */
     static const uint32_t inherited2 = WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER |
-                                       WE_WIDE2_WORD | WE_WIDE2_INDENT | WE_WIDE2_TEXT_TRANSFORM;
+                                       WE_WIDE2_WORD | WE_WIDE2_INDENT | WE_WIDE2_TEXT_TRANSFORM |
+                                       WE_WIDE2_POINTER;
     if (layer) {
         wide_copy(n, revert_target, g & ~revert_keep, g2 & ~revert_keep2);
         wide_copy(n, &layer_snap[WE_LAYERS_MAX + 3], g & revert_keep, g2 & revert_keep2);
@@ -6407,6 +6440,7 @@ static void style_node(we_doc_t *d, we_node_t *n, int i, int match, int pseudo) 
         bgi_reset(n);
         w_zero(n->rad_x, sizeof(n->rad_x)); w_zero(n->rad_y, sizeof(n->rad_y)); n->rad_pct = 0;
         n->text_transform = p ? p->text_transform : WE_TT_NONE;
+        n->pointer_events = p ? p->pointer_events : 0;
         n->small_caps = p ? p->small_caps : 0;
         n->underline_off = p ? p->underline_off : 0;
         n->letter_spacing = p ? p->letter_spacing : 0;
@@ -14946,6 +14980,10 @@ void we_inspect(const we_doc_t* d, int node, we_out_fn out, void* ctx) {
     /* Lot 144: text-transform (0 none, 1 upper, 2 lower, 3 capitalize),
      * before font100 so oracles that end at lh100 still hold. */
     out_num(out, ctx, " tt ", n->text_transform);
+    /* Lot 145: valign and pointer-events, before font100. overflow-x/y
+     * already show as ov/oa/os. */
+    out_num(out, ctx, " va ", n->valign);
+    out_num(out, ctx, " pe ", n->pointer_events);
     out_num(out, ctx, " font100 ", node_font100(n));
     out_num(out, ctx, " lh100 ", lh100_of(n));
     /* Lot 120: the element whose background color paints the canvas */
