@@ -4,8 +4,8 @@
  * per-side border longhands (WE_WIDE2 bits 28..31), and
  * @media re-evaluation after we_set_media without a reparse.
  * These properties are not inherited (unset is initial). The
- * UA sheet does not set the physical longhands. word-break
- * and tab-size stay off the map. The oracle of most tests is
+ * UA sheet does not set the physical longhands. Lot 148 mapped word-break and tab-size;
+ * text-shadow and caption-side stay off the map. The oracle of most tests is
  * the same page without the declarations the keyword cancels. */
 #include "../../framework/unity.h"
 #include <string.h>
@@ -236,12 +236,14 @@ static void test_l147_copy_isolation(void) {
 }
 
 static void test_l147_offmap_probes(void) {
-    lays("<style>#c{word-break:break-all}#c{word-break:initial}</style><div id=c>c</div>");
-    EQ_MSG(1, (int)el("c")->break_all, "word-break still refused");
-    EQ_MSG(1, diag_count(&g_doc, "word break refused"), "word break refused");
-    lays("<style>#c{tab-size:16}#c{tab-size:initial}</style><div id=c>c</div>");
-    EQ_MSG(128, (int)el("c")->tab_px, "tab-size still refused");
-    EQ_MSG(1, diag_count(&g_doc, "tab size refused"), "tab size refused");
+    /* Lot 148: word-break and tab-size are now on the map; text-shadow
+     * and caption-side stay off it. */
+    lays("<style>#c{text-shadow:1px 1px black}#c{text-shadow:initial}</style><div id=c>c</div>");
+    EQ_MSG(1, (int)el("c")->tshadow_count, "text-shadow still refused");
+    EQ_MSG(1, diag_count(&g_doc, "text-shadow refused"), "text-shadow refused");
+    lays("<style>#c{caption-side:bottom}#c{caption-side:initial}</style><div id=c>c</div>");
+    EQ_MSG(1, (int)el("c")->caption_bottom, "caption-side still refused");
+    EQ_MSG(1, diag_count(&g_doc, "caption side refused"), "caption side refused");
 }
 
 int main(void) {

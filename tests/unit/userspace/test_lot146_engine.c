@@ -5,8 +5,8 @@
  * the parent. text-overflow and the per-side padding/margin
  * longhands are not inherited (unset is initial). The UA
  * sheet does not set user-select, text-overflow or hyphens.
- * Bits 17..27 of the second wide mask. word-break and
- * tab-size stay off the map. The oracle of most tests is
+ * Bits 17..27 of the second wide mask. Lot 148 mapped word-break and tab-size;
+ * text-shadow and caption-side stay off the map. The oracle of most tests is
  * the same page without the declarations the keyword cancels. */
 #include "../../framework/unity.h"
 #include <string.h>
@@ -336,13 +336,14 @@ static void test_l146_copy_isolation(void) {
 }
 
 static void test_l146_offmap_probes(void) {
-    /* converted probes: these names stay off the map */
-    lays("<style>#c{word-break:break-all}#c{word-break:initial}</style><div id=c>c</div>");
-    EQ_MSG(1, (int)el("c")->break_all, "word-break still refused");
-    TEST_ASSERT_TRUE(diag_count(&g_doc, "word break refused") > 0);
-    lays("<style>#c{tab-size:16}#c{tab-size:initial}</style><div id=c>c</div>");
-    EQ_MSG(128, (int)el("c")->tab_px, "tab-size still refused");
-    TEST_ASSERT_TRUE(diag_count(&g_doc, "tab size refused") > 0);
+    /* Lot 148: word-break and tab-size are now on the map; text-shadow
+     * and caption-side stay off it. */
+    lays("<style>#c{text-shadow:1px 1px black}#c{text-shadow:initial}</style><div id=c>c</div>");
+    EQ_MSG(1, (int)el("c")->tshadow_count, "text-shadow still refused");
+    TEST_ASSERT_TRUE(diag_count(&g_doc, "text-shadow refused") > 0);
+    lays("<style>#c{caption-side:bottom}#c{caption-side:initial}</style><div id=c>c</div>");
+    EQ_MSG(1, (int)el("c")->caption_bottom, "caption-side still refused");
+    TEST_ASSERT_TRUE(diag_count(&g_doc, "caption side refused") > 0);
 }
 
 int main(void) {

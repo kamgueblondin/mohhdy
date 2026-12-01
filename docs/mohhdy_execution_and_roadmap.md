@@ -7,6 +7,17 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
+### Lot 148 (1 December 2026, base 9d2ec90, PR not opened)
+
+CSS-wide keywords on word-break, tab-size, list-style-type,
+font-variant (and font-variant-caps), and overflow-wrap
+(word-wrap is an alias), in a third computed mask (WE_WIDE3).
+These properties are inherited. A silent table-under-tbody
+diagnostic is also reported. US-031 partial, phase3_complete=false.
+/web/lot148.html (`make qemu-lot148`, CI job
+lot148-engine-css-wide-keywords), host tests
+test_lot148_engine.c, docs/lot148_plan.md.
+
 ### Lot 147 (1 December 2026, base be5bdfc, PR not opened)
 
 CSS-wide keywords on logical padding and margin

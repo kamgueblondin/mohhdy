@@ -9,8 +9,8 @@
  * only the x axis, and overflow-x:revert restores the UA
  * x axis (host-only). Engine initial for vertical-align is
  * top (0), matching style_node. Bits 13..16 of the second
- * wide mask. word-break and tab-size stay off the
- * map. The oracle of most tests is the same page without
+ * wide mask. Lot 148 mapped word-break and tab-size; text-shadow and
+ * caption-side stay off the map. The oracle of most tests is the same page without
  * the declarations the keyword cancels. */
 #include "../../framework/unity.h"
 #include <string.h>
@@ -332,14 +332,14 @@ static void test_l145_controls(void) {
     lays("<style>#a{overflow:hidden}#a{overflow:initial}</style><div id=a>a</div>");
     EQ_MSG(0, (int)el("a")->overflow_hidden, "overflow shorthand still on the map");
     EQ_MSG(0, (int)g_doc.ndiag, "no diagnostic shorthand");
-    /* Lot 146: user-select is now on the map; word-break stays off it. */
-    lays("<style>#c{word-break:break-all}#c{word-break:initial}</style><div id=c>c</div>");
-    EQ_MSG(1, (int)el("c")->break_all, "word-break still refused");
-    TEST_ASSERT_TRUE(diag_count(&g_doc, "word break refused") > 0);
-    /* Lot 146: text-overflow is now on the map; tab-size stays off it. */
-    lays("<style>#c{tab-size:16}#c{tab-size:initial}</style><div id=c>c</div>");
-    EQ_MSG(128, (int)el("c")->tab_px, "tab-size still refused");
-    TEST_ASSERT_TRUE(diag_count(&g_doc, "tab size refused") > 0);
+    /* Lot 148: word-break is now on the map; text-shadow stays off it. */
+    lays("<style>#c{text-shadow:1px 1px black}#c{text-shadow:initial}</style><div id=c>c</div>");
+    EQ_MSG(1, (int)el("c")->tshadow_count, "text-shadow still refused");
+    TEST_ASSERT_TRUE(diag_count(&g_doc, "text-shadow refused") > 0);
+    /* Lot 148: tab-size is now on the map; caption-side stays off it. */
+    lays("<style>#c{caption-side:bottom}#c{caption-side:initial}</style><div id=c>c</div>");
+    EQ_MSG(1, (int)el("c")->caption_bottom, "caption-side still refused");
+    TEST_ASSERT_TRUE(diag_count(&g_doc, "caption side refused") > 0);
 }
 
 int main(void) {
