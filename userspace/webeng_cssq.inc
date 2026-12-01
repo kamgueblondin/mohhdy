@@ -51,9 +51,16 @@ static int cssq_media_w(const we_doc_t *d) { return d->media_w > 0 ? d->media_w 
 static int cssq_media_h(const we_doc_t *d) { return d->media_h > 0 ? d->media_h : WE_MEDIA_H_DEFAULT; }
 
 void we_set_media(we_doc_t *d, int w, int h) {
+    int old_w, old_h;
     if (!d) return;
+    old_w = cssq_media_w(d);
+    old_h = cssq_media_h(d);
     d->media_w = (int16_t)(w > 0 && w <= WE_LAYOUT_MAX ? w : 0);
     d->media_h = (int16_t)(h > 0 && h <= WE_LAYOUT_MAX ? h : 0);
+    /* Lot 147: re-evaluate @media on the next we_style when the
+     * effective size changes (0 still means 640 x 480). */
+    if (cssq_media_w(d) != old_w || cssq_media_h(d) != old_h)
+        d->css_parsed = 0;
 }
 
 static int cssq_trim(const char *s, int *a, int *b) {

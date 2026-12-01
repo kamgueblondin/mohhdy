@@ -7,7 +7,18 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
-### Lot 146 (1 December 2026, base 399b58f, PR not opened)
+### Lot 147 (1 December 2026, base be5bdfc, PR not opened)
+
+CSS-wide keywords on logical padding and margin
+(padding-block, padding-inline, margin-block, margin-inline)
+mapped onto the existing per-side bits, per-side border
+longhands (WE_WIDE2 bits 28 to 31), and @media re-evaluation
+after we_set_media without a reparse.
+/web/lot147.html (`make qemu-lot147`, CI job
+lot147-engine-css-wide-logical-media), host tests
+test_lot147_engine.c, docs/lot147_plan.md.
+
+### Lot 146 (1 December 2026, base 399b58f, PR 305 merged be5bdfc)
 
 CSS-wide keywords on the physical padding and margin
 longhands (one WE_WIDE2 bit per side, bits 17 to 24),

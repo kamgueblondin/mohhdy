@@ -887,7 +887,16 @@ static void parse_css_range(we_doc_t* d, int i, int n, int depth, int layer) {
     }
 }
 
+static void css_reset_rules(we_doc_t *d) {
+    d->nrules = 0;
+    d->nlayers = 0;
+    d->nprops = 0;
+    d->ncq = 0;
+    d->perf.media_skipped = 0;
+}
+
 static void parse_css(we_doc_t* d) {
+    css_reset_rules(d);   /* Lot 147: a later we_set_media re-walks d->css */
     nest_rewrite(d);   /* lot 74: flatten nested rules first */
     cssq_sel_base = d->css;
     parse_css_range(d, 0, (int)d->css_len, 0, -1);
@@ -4976,7 +4985,9 @@ enum {
     WE_WIDE2_MAR_T = 1u << 21, WE_WIDE2_MAR_R = 1u << 22,
     WE_WIDE2_MAR_B = 1u << 23, WE_WIDE2_MAR_L = 1u << 24,
     WE_WIDE2_USER_SELECT = 1u << 25, WE_WIDE2_TEXT_OVERFLOW = 1u << 26,
-    WE_WIDE2_HYPHENS = 1u << 27
+    WE_WIDE2_HYPHENS = 1u << 27,
+    WE_WIDE2_BOR_T = 1u << 28, WE_WIDE2_BOR_R = 1u << 29,
+    WE_WIDE2_BOR_B = 1u << 30, WE_WIDE2_BOR_L = 1u << 31
 };
 #define WE_WIDE2_ALL (WE_WIDE2_OPACITY | WE_WIDE2_OUTLINE | WE_WIDE2_DECO | \
                       WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER | \
@@ -4987,7 +4998,8 @@ enum {
                       WE_WIDE2_OVERFLOW_X | WE_WIDE2_OVERFLOW_Y | \
                       WE_WIDE2_PAD_T | WE_WIDE2_PAD_R | WE_WIDE2_PAD_B | WE_WIDE2_PAD_L | \
                       WE_WIDE2_MAR_T | WE_WIDE2_MAR_R | WE_WIDE2_MAR_B | WE_WIDE2_MAR_L | \
-                      WE_WIDE2_USER_SELECT | WE_WIDE2_TEXT_OVERFLOW | WE_WIDE2_HYPHENS)
+                      WE_WIDE2_USER_SELECT | WE_WIDE2_TEXT_OVERFLOW | WE_WIDE2_HYPHENS | \
+                      WE_WIDE2_BOR_T | WE_WIDE2_BOR_R | WE_WIDE2_BOR_B | WE_WIDE2_BOR_L)
 
 static uint32_t wide_groups(const char *prop) {
     static const struct { const char *name; uint32_t groups; } table[] = {
@@ -5013,8 +5025,6 @@ static uint32_t wide_groups(const char *prop) {
         { "padding-inline", WE_WIDE_PADDING },
         { "border", WE_WIDE_BORDER }, { "border-width", WE_WIDE_BORDER },
         { "border-style", WE_WIDE_BORDER }, { "border-color", WE_WIDE_BORDER },
-        { "border-top", WE_WIDE_BORDER }, { "border-right", WE_WIDE_BORDER },
-        { "border-bottom", WE_WIDE_BORDER }, { "border-left", WE_WIDE_BORDER },
         { "background", WE_WIDE_BG }, { "background-color", WE_WIDE_BG },
         { "font-weight", WE_WIDE_WEIGHT }, { "text-align", WE_WIDE_ALIGN },
         { "display", WE_WIDE_DISPLAY }, { "float", WE_WIDE_FLOAT },
@@ -5057,11 +5067,49 @@ static uint32_t wide_groups2(const char *prop) {
         { "user-select", WE_WIDE2_USER_SELECT }, { "-webkit-user-select", WE_WIDE2_USER_SELECT },
         { "text-overflow", WE_WIDE2_TEXT_OVERFLOW },
         { "hyphens", WE_WIDE2_HYPHENS },
+        { "border-top", WE_WIDE2_BOR_T }, { "border-right", WE_WIDE2_BOR_R },
+        { "border-bottom", WE_WIDE2_BOR_B }, { "border-left", WE_WIDE2_BOR_L },
         { 0, 0 }
     };
     int i;
     for (i = 0; k[i].n; i++) if (w_eq(prop, k[i].n)) return k[i].g;
     return 0;
+}
+
+/* Lot 147: logical padding/margin and per-side border use existing
+ * per-side bits (logical_side, horizontal-tb ltr: block = top+bottom,
+ * inline = left+right). */
+static void wide_bits(const we_node_t *n, const char *prop, uint32_t *g, uint32_t *g2) {
+    int ev, block, margin, s0, s1;
+    static const uint32_t pad2[4] = { WE_WIDE2_PAD_T, WE_WIDE2_PAD_R, WE_WIDE2_PAD_B, WE_WIDE2_PAD_L };
+    static const uint32_t mar2[4] = { WE_WIDE2_MAR_T, WE_WIDE2_MAR_R, WE_WIDE2_MAR_B, WE_WIDE2_MAR_L };
+    static const uint32_t bor2[4] = { WE_WIDE2_BOR_T, WE_WIDE2_BOR_R, WE_WIDE2_BOR_B, WE_WIDE2_BOR_L };
+    *g = wide_groups(prop);
+    *g2 = wide_groups2(prop);
+    if (w_eq(prop, "padding-block") || w_eq(prop, "padding-inline") ||
+        w_eq(prop, "margin-block") || w_eq(prop, "margin-inline")) {
+        block = w_eq(prop, "padding-block") || w_eq(prop, "margin-block");
+        margin = w_eq(prop, "margin-block") || w_eq(prop, "margin-inline");
+        s0 = logical_side(n, block, 0);
+        s1 = logical_side(n, block, 1);
+        *g = 0;
+        *g2 = margin ? (mar2[s0] | mar2[s1]) : (pad2[s0] | pad2[s1]);
+        return;
+    }
+    ev = edge_longhand(prop);
+    if (ev >= 0) {
+        *g = 0;
+        *g2 = bor2[ev >> 2];
+        return;
+    }
+    if (w_ieq_n(prop, 13, "border-inline") || w_ieq_n(prop, 12, "border-block")) {
+        block = prop[7] == 'b';
+        s0 = logical_side(n, block, 0);
+        s1 = logical_side(n, block, 1);
+        *g = 0;
+        *g2 = bor2[s0] | bor2[s1];
+        return;
+    }
 }
 
 static void wide_initial(we_node_t *t) {
@@ -5220,6 +5268,18 @@ static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g, uint32_t g2)
             n->edge_w[k] = s->edge_w[k]; n->edge_style[k] = s->edge_style[k];
             n->border_spec[k] = s->border_spec[k]; n->edge_color[k] = s->edge_color[k];
         }
+    } else {
+        /* Lot 147: border-left:inherit must not copy the other sides. */
+        static const uint32_t bor2[4] = { WE_WIDE2_BOR_T, WE_WIDE2_BOR_R, WE_WIDE2_BOR_B, WE_WIDE2_BOR_L };
+        for (k = 0; k < 4; k++) if (g2 & bor2[k]) {
+            uint8_t bit = (uint8_t)(1u << k);
+            n->edge_w[k] = s->edge_w[k];
+            n->edge_style[k] = s->edge_style[k];
+            n->border_spec[k] = s->border_spec[k];
+            n->edge_color[k] = s->edge_color[k];
+            n->edge_color_set = (uint8_t)((n->edge_color_set & ~bit) | (s->edge_color_set & bit));
+            n->border_pct = (uint8_t)((n->border_pct & ~bit) | (s->border_pct & bit));
+        }
     }
     if (g & WE_WIDE_BG) {
         n->has_bg = s->has_bg; n->bg = s->bg;
@@ -5323,8 +5383,7 @@ static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char 
     int layer = value_is(v, vl, "revert-layer");
     if (!layer && !value_is(v, vl, "inherit") && !value_is(v, vl, "initial") &&
         !value_is(v, vl, "unset") && !value_is(v, vl, "revert")) return 0;
-    g = wide_groups(prop);
-    g2 = wide_groups2(prop);
+    wide_bits(n, prop, &g, &g2);
     if (!g && !g2) return 0;
     /* Lot 135/137: revert of a property the UA sheet may set takes ua_snap.
      * Width/flex stay on the initial path (the UA sets none of them except
@@ -5341,7 +5400,9 @@ static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char 
      * Lot 145: pointer-events is inherited; valign, overflow-x and
      * overflow-y are not.
      * Lot 146: user-select and hyphens are inherited; text-overflow
-     * is not. Per-side padding and margin are not inherited. */
+     * is not. Per-side padding and margin are not inherited.
+     * Lot 147: logical padding/margin and per-side border are not
+     * inherited. */
     static const uint32_t inherited2 = WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER |
                                        WE_WIDE2_WORD | WE_WIDE2_INDENT | WE_WIDE2_TEXT_TRANSFORM |
                                        WE_WIDE2_POINTER | WE_WIDE2_USER_SELECT | WE_WIDE2_HYPHENS;
@@ -5369,7 +5430,7 @@ static void apply_decl(we_doc_t* d, we_node_t* n, const char* p, int pl, const c
     { const char *mapped = logical_property(n, prop); if (mapped != prop) w_cpy(prop, sizeof(prop), mapped, w_len(mapped)); }
     while (vl > 0 && w_space(v[vl - 1])) vl--;
     d->perf.decls_applied++;
-    if (imp_mark) { imp_groups |= wide_groups(prop); imp_groups2 |= wide_groups2(prop); }   /* Lot 134/138 */
+    if (imp_mark) { uint32_t ig = 0, ig2 = 0; wide_bits(n, prop, &ig, &ig2); imp_groups |= ig; imp_groups2 |= ig2; }   /* Lot 134/138/147 */
     if (wide_keyword(d, n, prop, v, vl)) return;   /* Lot 129 */
     if (w_eq(prop, "inset") || w_eq(prop, "inset-inline") || w_eq(prop, "inset-block") ||
         (math_slot(prop) >= WE_LEN_LEFT && math_slot(prop) <= WE_LEN_BOTTOM)) {
