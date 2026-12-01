@@ -5001,6 +5001,21 @@ enum {
                       WE_WIDE2_USER_SELECT | WE_WIDE2_TEXT_OVERFLOW | WE_WIDE2_HYPHENS | \
                       WE_WIDE2_BOR_T | WE_WIDE2_BOR_R | WE_WIDE2_BOR_B | WE_WIDE2_BOR_L)
 
+/* Lot 148: WE_WIDE2 is full (bits 0..31). CSS-wide keywords on
+ * word-break, tab-size, list-style-type, font-variant (and
+ * font-variant-caps), and overflow-wrap (word-wrap is already
+ * an alias of overflow-wrap) live in a third mask. No we_node_t
+ * field is added (same as Lot 138 for WE_WIDE2). These
+ * properties are inherited. */
+enum {
+    WE_WIDE3_WORD_BREAK = 1u << 0, WE_WIDE3_TAB_SIZE = 1u << 1,
+    WE_WIDE3_LIST_TYPE = 1u << 2, WE_WIDE3_FONT_VARIANT = 1u << 3,
+    WE_WIDE3_OVERFLOW_WRAP = 1u << 4
+};
+#define WE_WIDE3_ALL (WE_WIDE3_WORD_BREAK | WE_WIDE3_TAB_SIZE | \
+                      WE_WIDE3_LIST_TYPE | WE_WIDE3_FONT_VARIANT | \
+                      WE_WIDE3_OVERFLOW_WRAP)
+
 static uint32_t wide_groups(const char *prop) {
     static const struct { const char *name; uint32_t groups; } table[] = {
         { "flex", WE_WIDE_GROW | WE_WIDE_SHRINK | WE_WIDE_BASIS }, { "flex-grow", WE_WIDE_GROW },
@@ -5076,16 +5091,32 @@ static uint32_t wide_groups2(const char *prop) {
     return 0;
 }
 
+static uint32_t wide_groups3(const char *prop) {
+    static const struct { const char *n; uint32_t g; } k[] = {
+        { "word-break", WE_WIDE3_WORD_BREAK },
+        { "tab-size", WE_WIDE3_TAB_SIZE },
+        { "list-style-type", WE_WIDE3_LIST_TYPE },
+        { "font-variant", WE_WIDE3_FONT_VARIANT },
+        { "font-variant-caps", WE_WIDE3_FONT_VARIANT },
+        { "overflow-wrap", WE_WIDE3_OVERFLOW_WRAP },
+        { 0, 0 }
+    };
+    int i;
+    for (i = 0; k[i].n; i++) if (w_eq(prop, k[i].n)) return k[i].g;
+    return 0;
+}
+
 /* Lot 147: logical padding/margin and per-side border use existing
  * per-side bits (logical_side, horizontal-tb ltr: block = top+bottom,
  * inline = left+right). */
-static void wide_bits(const we_node_t *n, const char *prop, uint32_t *g, uint32_t *g2) {
+static void wide_bits(const we_node_t *n, const char *prop, uint32_t *g, uint32_t *g2, uint32_t *g3) {
     int ev, block, margin, s0, s1;
     static const uint32_t pad2[4] = { WE_WIDE2_PAD_T, WE_WIDE2_PAD_R, WE_WIDE2_PAD_B, WE_WIDE2_PAD_L };
     static const uint32_t mar2[4] = { WE_WIDE2_MAR_T, WE_WIDE2_MAR_R, WE_WIDE2_MAR_B, WE_WIDE2_MAR_L };
     static const uint32_t bor2[4] = { WE_WIDE2_BOR_T, WE_WIDE2_BOR_R, WE_WIDE2_BOR_B, WE_WIDE2_BOR_L };
     *g = wide_groups(prop);
     *g2 = wide_groups2(prop);
+    *g3 = wide_groups3(prop);
     if (w_eq(prop, "padding-block") || w_eq(prop, "padding-inline") ||
         w_eq(prop, "margin-block") || w_eq(prop, "margin-inline")) {
         block = w_eq(prop, "padding-block") || w_eq(prop, "margin-block");
@@ -5178,6 +5209,19 @@ static void wide_initial(we_node_t *t) {
     t->user_select = 0;
     t->text_overflow = 0;
     t->hyphens = WE_HYPHENS_MANUAL;
+    /* Lot 148: word-break initial is normal (break_all 0), tab-size
+     * initial is 8 spaces (8 * WE_CHAR_W), list-style-type initial
+     * is disc (CSS initial, not none), font-variant initial is
+     * normal (small_caps 0), overflow-wrap initial is normal.
+     * word-break:break-word also writes break_word; inherit of
+     * word-break copies break_all only, so it does not clobber an
+     * overflow-wrap value. The undeclared root default remains
+     * WE_LIST_NONE (pre-existing; not changed in this lot). */
+    t->break_all = 0;
+    t->tab_px = (uint8_t)(8 * WE_CHAR_W);
+    t->list_style = WE_LIST_DISC;
+    t->small_caps = 0;
+    t->break_word = WE_WRAP_NORMAL;
 }
 
 static int16_t wide_axis_gap(const we_node_t *n, const we_node_t *s, int value) {
@@ -5185,7 +5229,7 @@ static int16_t wide_axis_gap(const we_node_t *n, const we_node_t *s, int value) 
     return (int16_t)value;
 }
 
-static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g, uint32_t g2) {
+static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g, uint32_t g2, uint32_t g3) {
     static const uint8_t ovf[6] = { WE_OVF_JC, WE_OVF_AC, WE_OVF_AI, WE_OVF_AS, WE_OVF_JI, WE_OVF_JS };
     static const uint8_t slot[6] = { WE_LEN_WIDTH, WE_LEN_HEIGHT, WE_LEN_MIN_W, WE_LEN_MAX_W, WE_LEN_MIN_H, WE_LEN_MAX_H };
     int k;
@@ -5340,6 +5384,11 @@ static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g, uint32_t g2)
     if (g2 & WE_WIDE2_USER_SELECT) n->user_select = s->user_select;
     if (g2 & WE_WIDE2_TEXT_OVERFLOW) n->text_overflow = s->text_overflow;
     if (g2 & WE_WIDE2_HYPHENS) n->hyphens = s->hyphens;
+    if (g3 & WE_WIDE3_WORD_BREAK) n->break_all = s->break_all;
+    if (g3 & WE_WIDE3_TAB_SIZE) n->tab_px = s->tab_px;
+    if (g3 & WE_WIDE3_LIST_TYPE) n->list_style = s->list_style;
+    if (g3 & WE_WIDE3_FONT_VARIANT) n->small_caps = s->small_caps;
+    if (g3 & WE_WIDE3_OVERFLOW_WRAP) n->break_word = s->break_word;
 }
 
 static we_node_t wide_scratch;
@@ -5365,7 +5414,7 @@ static const we_node_t *revert_target = &layer_snap[0];
  * (imp_groups, marked by apply_decl while imp_mark) come from the state
  * just before the attribute's important declarations (slot
  * WE_LAYERS_MAX + 3), the others from the end of the normal rules */
-static uint32_t imp_groups, revert_keep, imp_groups2, revert_keep2;
+static uint32_t imp_groups, revert_keep, imp_groups2, revert_keep2, imp_groups3, revert_keep3;
 static int imp_mark;
 static int u_layer_kw;   /* the pool says revert-layer: we_style sets it, no save otherwise */
 
@@ -5379,12 +5428,12 @@ static we_node_t ua_snap;   /* Lot 135: user-agent origin for revert */
 
 /* 1 when the value is a CSS-wide keyword that was applied */
 static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char *v, int vl) {
-    uint32_t g, g2;
+    uint32_t g, g2, g3;
     int layer = value_is(v, vl, "revert-layer");
     if (!layer && !value_is(v, vl, "inherit") && !value_is(v, vl, "initial") &&
         !value_is(v, vl, "unset") && !value_is(v, vl, "revert")) return 0;
-    wide_bits(n, prop, &g, &g2);
-    if (!g && !g2) return 0;
+    wide_bits(n, prop, &g, &g2, &g3);
+    if (!g && !g2 && !g3) return 0;
     /* Lot 135/137: revert of a property the UA sheet may set takes ua_snap.
      * Width/flex stay on the initial path (the UA sets none of them except
      * the iframe default, which stays on the Lot 129 path). */
@@ -5402,18 +5451,25 @@ static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char 
      * Lot 146: user-select and hyphens are inherited; text-overflow
      * is not. Per-side padding and margin are not inherited.
      * Lot 147: logical padding/margin and per-side border are not
-     * inherited. */
+     * inherited.
+     * Lot 148: word-break, tab-size, list-style-type, font-variant
+     * and overflow-wrap are inherited; unset is inherit. revert
+     * takes ua_snap (list-style-type is set on ul and ol; the
+     * others are not, so ua_snap already holds the inherited
+     * value). */
     static const uint32_t inherited2 = WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER |
                                        WE_WIDE2_WORD | WE_WIDE2_INDENT | WE_WIDE2_TEXT_TRANSFORM |
                                        WE_WIDE2_POINTER | WE_WIDE2_USER_SELECT | WE_WIDE2_HYPHENS;
+    static const uint32_t ua3 = WE_WIDE3_ALL;
+    static const uint32_t inherited3 = WE_WIDE3_ALL;
     if (layer) {
-        wide_copy(n, revert_target, g & ~revert_keep, g2 & ~revert_keep2);
-        wide_copy(n, &layer_snap[WE_LAYERS_MAX + 3], g & revert_keep, g2 & revert_keep2);
+        wide_copy(n, revert_target, g & ~revert_keep, g2 & ~revert_keep2, g3 & ~revert_keep3);
+        wide_copy(n, &layer_snap[WE_LAYERS_MAX + 3], g & revert_keep, g2 & revert_keep2, g3 & revert_keep3);
     }
-    else if (value_is(v, vl, "revert") && ((g & ua) || (g2 & ua2))) wide_copy(n, &ua_snap, g, g2);
-    else if ((value_is(v, vl, "inherit") || (value_is(v, vl, "unset") && ((g & inherited) || (g2 & inherited2)))) && n->parent >= 0)
-        wide_copy(n, &d->nodes[n->parent], g, g2);
-    else { wide_initial(&wide_scratch); wide_copy(n, &wide_scratch, g, g2); }
+    else if (value_is(v, vl, "revert") && ((g & ua) || (g2 & ua2) || (g3 & ua3))) wide_copy(n, &ua_snap, g, g2, g3);
+    else if ((value_is(v, vl, "inherit") || (value_is(v, vl, "unset") && ((g & inherited) || (g2 & inherited2) || (g3 & inherited3)))) && n->parent >= 0)
+        wide_copy(n, &d->nodes[n->parent], g, g2, g3);
+    else { wide_initial(&wide_scratch); wide_copy(n, &wide_scratch, g, g2, g3); }
     return 1;
 }
 
@@ -5430,7 +5486,7 @@ static void apply_decl(we_doc_t* d, we_node_t* n, const char* p, int pl, const c
     { const char *mapped = logical_property(n, prop); if (mapped != prop) w_cpy(prop, sizeof(prop), mapped, w_len(mapped)); }
     while (vl > 0 && w_space(v[vl - 1])) vl--;
     d->perf.decls_applied++;
-    if (imp_mark) { uint32_t ig = 0, ig2 = 0; wide_bits(n, prop, &ig, &ig2); imp_groups |= ig; imp_groups2 |= ig2; }   /* Lot 134/138/147 */
+    if (imp_mark) { uint32_t ig = 0, ig2 = 0, ig3 = 0; wide_bits(n, prop, &ig, &ig2, &ig3); imp_groups |= ig; imp_groups2 |= ig2; imp_groups3 |= ig3; }   /* Lot 134/138/147/148 */
     if (wide_keyword(d, n, prop, v, vl)) return;   /* Lot 129 */
     if (w_eq(prop, "inset") || w_eq(prop, "inset-inline") || w_eq(prop, "inset-block") ||
         (math_slot(prop) >= WE_LEN_LEFT && math_slot(prop) <= WE_LEN_BOTTOM)) {
@@ -6364,7 +6420,7 @@ static void cascade_rules(we_doc_t *d, int idx, we_node_t *n, int pseudo, int im
     uint8_t used[WE_MAX_RULES];
     uint32_t k, r;
     int snap = u_layer_kw, last = 0;   /* Lot 134: layer_snap */
-    imp_groups = 0; imp_groups2 = 0; imp_mark = important;
+    imp_groups = 0; imp_groups2 = 0; imp_groups3 = 0; imp_mark = important;
     for (k = 0; k < d->nrules; k++)
         used[k] = (uint8_t)(d->rules[k].pseudo_el != pseudo || !match_rule(d, idx, &d->rules[k]) ||
                             (d->rules[k].cq && !cq_match(d, idx, d->rules[k].cq - 1, pseudo)));   /* Lot 119 */
@@ -6380,13 +6436,13 @@ static void cascade_rules(we_doc_t *d, int idx, we_node_t *n, int pseudo, int im
         if (best < 0) break;
         used[best] = 1;
         key = rule_layer_key(d, (uint32_t)best, important);
-        if (snap && !important && key != last) { wide_copy(&layer_snap[key], n, WE_WIDE_ALL, WE_WIDE2_ALL); last = key; }
+        if (snap && !important && key != last) { wide_copy(&layer_snap[key], n, WE_WIDE_ALL, WE_WIDE2_ALL, WE_WIDE3_ALL); last = key; }
         revert_target = &layer_snap[important ? WE_LAYERS_MAX + 1 - key : key];
         apply_decls(d, n, d->pool + d->rules[best].decl_off, d->rules[best].decl_len, important);
     }
     if (snap) {
-        wide_copy(&layer_snap[WE_LAYERS_MAX + 2 + important], n, WE_WIDE_ALL, WE_WIDE2_ALL);
-        revert_target = &layer_snap[WE_LAYERS_MAX + 2]; revert_keep = imp_groups; revert_keep2 = imp_groups2;
+        wide_copy(&layer_snap[WE_LAYERS_MAX + 2 + important], n, WE_WIDE_ALL, WE_WIDE2_ALL, WE_WIDE3_ALL);
+        revert_target = &layer_snap[WE_LAYERS_MAX + 2]; revert_keep = imp_groups; revert_keep2 = imp_groups2; revert_keep3 = imp_groups3;
     }
     if (n->style_len) apply_decls(d, n, d->pool + n->style_off, n->style_len, important);
 }
@@ -6613,7 +6669,7 @@ static void style_node(we_doc_t *d, we_node_t *n, int i, int match, int pseudo) 
         /* Lot 135: hints_ua is the rest of the user-agent sheet (dl, mark,
          * figure, ...). Presentational hints come after this snapshot. */
         if (!pseudo) hints_ua(d, n);
-        wide_copy(&ua_snap, n, WE_WIDE_COLOR | WE_WIDE_MARGIN | WE_WIDE_PADDING | WE_WIDE_BORDER | WE_WIDE_BG | WE_WIDE_WEIGHT | WE_WIDE_ALIGN | WE_WIDE_DISPLAY | WE_WIDE_FLOAT | WE_WIDE_VIS | WE_WIDE_WS, WE_WIDE2_ALL);
+        wide_copy(&ua_snap, n, WE_WIDE_COLOR | WE_WIDE_MARGIN | WE_WIDE_PADDING | WE_WIDE_BORDER | WE_WIDE_BG | WE_WIDE_WEIGHT | WE_WIDE_ALIGN | WE_WIDE_DISPLAY | WE_WIDE_FLOAT | WE_WIDE_VIS | WE_WIDE_WS, WE_WIDE2_ALL, WE_WIDE3_ALL);
         if (!pseudo && n->dir_attr) n->dir_rtl = (uint8_t)(n->dir_attr == 2);
         /* lot 64: writing-mode and direction first, so that the logical
          * properties of the same element map to the right sides */
@@ -12658,8 +12714,11 @@ static int collect_table_rows(we_doc_t *d, int idx, int *rows, int report) {
             if (n->display == WE_DISP_ROW) rows[count++] = c;
             else if (w_eq(n->tag, "tbody") || w_eq(n->tag, "thead") || w_eq(n->tag, "tfoot")) {
                 int r;
-                for (r = n->first; r >= 0; r = d->nodes[r].next)
+                for (r = n->first; r >= 0; r = d->nodes[r].next) {
                     if (d->nodes[r].display == WE_DISP_ROW) rows[count++] = r;
+                    else if (report && d->nodes[r].display != WE_DISP_NONE)
+                        diag(d, "table child refused", r);
+                }
             } else if (report && !table_column_tag(n) && !w_eq(n->tag, "caption")) diag(d, "table child refused", c);
         }
     return count;
@@ -15096,6 +15155,13 @@ void we_inspect(const we_doc_t* d, int node, we_out_fn out, void* ctx) {
     out_num(out, ctx, " us ", n->user_select);
     out_num(out, ctx, " to ", n->text_overflow);
     out_num(out, ctx, " hy ", n->hyphens);
+    /* Lot 148: word-break, tab-size, list-style-type, font-variant,
+     * overflow-wrap, before font100 so oracles that end at lh100 still hold. */
+    out_num(out, ctx, " wb ", n->break_all);
+    out_num(out, ctx, " ts ", n->tab_px);
+    out_num(out, ctx, " lst ", n->list_style);
+    out_num(out, ctx, " fv ", n->small_caps);
+    out_num(out, ctx, " ow ", n->break_word);
     out_num(out, ctx, " font100 ", node_font100(n));
     out_num(out, ctx, " lh100 ", lh100_of(n));
     /* Lot 120: the element whose background color paints the canvas */
