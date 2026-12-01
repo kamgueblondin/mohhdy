@@ -5010,11 +5010,17 @@ enum {
 enum {
     WE_WIDE3_WORD_BREAK = 1u << 0, WE_WIDE3_TAB_SIZE = 1u << 1,
     WE_WIDE3_LIST_TYPE = 1u << 2, WE_WIDE3_FONT_VARIANT = 1u << 3,
-    WE_WIDE3_OVERFLOW_WRAP = 1u << 4
+    WE_WIDE3_OVERFLOW_WRAP = 1u << 4,
+    WE_WIDE3_TEXT_ALIGN_LAST = 1u << 5, WE_WIDE3_TEXT_JUSTIFY = 1u << 6,
+    WE_WIDE3_LIST_POSITION = 1u << 7, WE_WIDE3_WS_COLLAPSE = 1u << 8,
+    WE_WIDE3_TEXT_WRAP = 1u << 9, WE_WIDE3_LINE_CLAMP = 1u << 10
 };
 #define WE_WIDE3_ALL (WE_WIDE3_WORD_BREAK | WE_WIDE3_TAB_SIZE | \
                       WE_WIDE3_LIST_TYPE | WE_WIDE3_FONT_VARIANT | \
-                      WE_WIDE3_OVERFLOW_WRAP)
+                      WE_WIDE3_OVERFLOW_WRAP | WE_WIDE3_TEXT_ALIGN_LAST | \
+                      WE_WIDE3_TEXT_JUSTIFY | WE_WIDE3_LIST_POSITION | \
+                      WE_WIDE3_WS_COLLAPSE | WE_WIDE3_TEXT_WRAP | \
+                      WE_WIDE3_LINE_CLAMP)
 
 static uint32_t wide_groups(const char *prop) {
     static const struct { const char *name; uint32_t groups; } table[] = {
@@ -5099,6 +5105,14 @@ static uint32_t wide_groups3(const char *prop) {
         { "font-variant", WE_WIDE3_FONT_VARIANT },
         { "font-variant-caps", WE_WIDE3_FONT_VARIANT },
         { "overflow-wrap", WE_WIDE3_OVERFLOW_WRAP },
+        { "text-align-last", WE_WIDE3_TEXT_ALIGN_LAST },
+        { "text-justify", WE_WIDE3_TEXT_JUSTIFY },
+        { "list-style-position", WE_WIDE3_LIST_POSITION },
+        { "white-space-collapse", WE_WIDE3_WS_COLLAPSE },
+        { "text-wrap", WE_WIDE3_TEXT_WRAP },
+        { "text-wrap-mode", WE_WIDE3_TEXT_WRAP },
+        { "line-clamp", WE_WIDE3_LINE_CLAMP },
+        { "-webkit-line-clamp", WE_WIDE3_LINE_CLAMP },
         { 0, 0 }
     };
     int i;
@@ -5215,13 +5229,22 @@ static void wide_initial(we_node_t *t) {
      * normal (small_caps 0), overflow-wrap initial is normal.
      * word-break:break-word also writes break_word; inherit of
      * word-break copies break_all only, so it does not clobber an
-     * overflow-wrap value. The undeclared root default remains
-     * WE_LIST_NONE (pre-existing; not changed in this lot). */
+     * overflow-wrap value. The undeclared root default of list-style-type is disc, matching CSS
+     * (lot 149). Lot 149: text-align-last initial is auto (align_last 0),
+     * text-justify initial is auto (justify_none 0), list-style-position
+     * initial is outside (list_inside 0), white-space-collapse initial
+     * is collapse (ws_mode already normal), text-wrap / text-wrap-mode
+     * initial is wrap (nowrap already 0), line-clamp initial is none
+     * (0). */
     t->break_all = 0;
     t->tab_px = (uint8_t)(8 * WE_CHAR_W);
     t->list_style = WE_LIST_DISC;
     t->small_caps = 0;
     t->break_word = WE_WRAP_NORMAL;
+    t->align_last = 0;
+    t->justify_none = 0;
+    t->list_inside = 0;
+    t->line_clamp = 0;
 }
 
 static int16_t wide_axis_gap(const we_node_t *n, const we_node_t *s, int value) {
@@ -5389,6 +5412,12 @@ static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g, uint32_t g2,
     if (g3 & WE_WIDE3_LIST_TYPE) n->list_style = s->list_style;
     if (g3 & WE_WIDE3_FONT_VARIANT) n->small_caps = s->small_caps;
     if (g3 & WE_WIDE3_OVERFLOW_WRAP) n->break_word = s->break_word;
+    if (g3 & WE_WIDE3_TEXT_ALIGN_LAST) n->align_last = s->align_last;
+    if (g3 & WE_WIDE3_TEXT_JUSTIFY) n->justify_none = s->justify_none;
+    if (g3 & WE_WIDE3_LIST_POSITION) n->list_inside = s->list_inside;
+    if (g3 & WE_WIDE3_WS_COLLAPSE) n->ws_mode = s->ws_mode;
+    if (g3 & WE_WIDE3_TEXT_WRAP) n->nowrap = s->nowrap;
+    if (g3 & WE_WIDE3_LINE_CLAMP) n->line_clamp = s->line_clamp;
 }
 
 static we_node_t wide_scratch;
@@ -5461,7 +5490,8 @@ static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char 
                                        WE_WIDE2_WORD | WE_WIDE2_INDENT | WE_WIDE2_TEXT_TRANSFORM |
                                        WE_WIDE2_POINTER | WE_WIDE2_USER_SELECT | WE_WIDE2_HYPHENS;
     static const uint32_t ua3 = WE_WIDE3_ALL;
-    static const uint32_t inherited3 = WE_WIDE3_ALL;
+    /* line-clamp is not inherited: unset equals initial. */
+    static const uint32_t inherited3 = WE_WIDE3_ALL & ~WE_WIDE3_LINE_CLAMP;
     if (layer) {
         wide_copy(n, revert_target, g & ~revert_keep, g2 & ~revert_keep2, g3 & ~revert_keep3);
         wide_copy(n, &layer_snap[WE_LAYERS_MAX + 3], g & revert_keep, g2 & revert_keep2, g3 & revert_keep3);
@@ -6645,7 +6675,9 @@ static void style_node(we_doc_t *d, we_node_t *n, int i, int match, int pseudo) 
             n->row_size[track] = WE_TRACK_AUTO;
             n->col_floor[track] = n->row_floor[track] = n->col_cap[track] = n->row_cap[track] = -1;
         } }
-        n->list_style = p ? p->list_style : WE_LIST_NONE;
+        /* Lot 149: CSS initial of list-style-type is disc. Markers
+         * still paint only for an li (see the li marker path). */
+        n->list_style = p ? p->list_style : WE_LIST_DISC;
         n->list_inside = p ? p->list_inside : 0;
         n->lsi_off = p ? p->lsi_off : 0; n->lsi_len = p ? p->lsi_len : 0;
         n->col_count = 0; n->col_width = -1; n->col_fill_auto = 0; n->col_span_all = 0; n->col_break = 0;
@@ -15162,6 +15194,14 @@ void we_inspect(const we_doc_t* d, int node, we_out_fn out, void* ctx) {
     out_num(out, ctx, " lst ", n->list_style);
     out_num(out, ctx, " fv ", n->small_caps);
     out_num(out, ctx, " ow ", n->break_word);
+    /* Lot 149: last-align, justify, list-style-position,
+     * white-space-collapse, text-wrap, line-clamp; before font100. */
+    out_num(out, ctx, " al ", n->align_last);
+    out_num(out, ctx, " tj ", n->justify_none);
+    out_num(out, ctx, " lp ", n->list_inside);
+    out_num(out, ctx, " wsc ", n->ws_mode);
+    out_num(out, ctx, " tw ", n->nowrap);
+    out_num(out, ctx, " lc ", n->line_clamp);
     out_num(out, ctx, " font100 ", node_font100(n));
     out_num(out, ctx, " lh100 ", lh100_of(n));
     /* Lot 120: the element whose background color paints the canvas */

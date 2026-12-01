@@ -7,6 +7,18 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
+### Lot 149 (2 December 2026, base 20f26ef, PR not opened)
+
+CSS-wide keywords on text-align-last, text-justify,
+list-style-position, white-space-collapse, text-wrap
+(and text-wrap-mode), and line-clamp (and
+-webkit-line-clamp), in WE_WIDE3. line-clamp is not
+inherited. The undeclared root default of list-style-type
+is disc. US-031 partial, phase3_complete=false.
+/web/lot149.html (`make qemu-lot149`, CI job
+lot149-engine-css-wide-last-align-clamp), host tests
+test_lot149_engine.c, docs/lot149_plan.md.
+
 ### Lot 148 (1 December 2026, base 9d2ec90, PR not opened)
 
 CSS-wide keywords on word-break, tab-size, list-style-type,
