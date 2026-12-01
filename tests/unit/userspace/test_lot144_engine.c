@@ -4,7 +4,7 @@
  * value is already initial equals initial. When the parent
  * authored a value, revert (no UA declaration) follows
  * inherit. The increment uses bit 12 of the existing second
- * wide mask. pointer-events and overflow-x stay off the map.
+ * wide mask. user-select and text-overflow stay off the map.
  * The oracle of most tests is the same page without the
  * declarations the keyword cancels. */
 #include "../../framework/unity.h"
@@ -177,15 +177,14 @@ static void test_l144_controls(void) {
     lays("<style>#a{overflow:hidden}#a{overflow:initial}</style><div id=a>a</div>");
     EQ_MSG(0, (int)el("a")->overflow_hidden, "overflow initial");
     EQ_MSG(0, (int)g_doc.ndiag, "no diagnostic");
-    /* pointer-events stays off the map */
-    lays("<style>#c{pointer-events:none}#c{pointer-events:initial}</style><div id=c>c</div>");
-    EQ_MSG(1, (int)el("c")->pointer_events, "pointer-events still refused");
-    TEST_ASSERT_TRUE(diag_count(&g_doc, "pointer-events refused") > 0);
-    /* overflow-x stays off the map */
-    lays("<style>#c{overflow-x:hidden}#c{overflow-x:initial}</style><div id=c>c</div>");
-    EQ_MSG(1, (int)el("c")->overflow_hidden, "overflow-x still refused");
-    EQ_MSG(1, (int)el("c")->overflow_axes, "overflow-x axis kept");
-    TEST_ASSERT_TRUE(diag_count(&g_doc, "overflow refused") > 0);
+    /* user-select stays off the map */
+    lays("<style>#c{user-select:none}#c{user-select:initial}</style><div id=c>c</div>");
+    EQ_MSG(1, (int)el("c")->user_select, "user-select still refused");
+    TEST_ASSERT_TRUE(diag_count(&g_doc, "user-select refused") > 0);
+    /* text-overflow stays off the map */
+    lays("<style>#c{text-overflow:ellipsis}#c{text-overflow:initial}</style><div id=c>c</div>");
+    EQ_MSG(1, (int)el("c")->text_overflow, "text-overflow still refused");
+    TEST_ASSERT_TRUE(diag_count(&g_doc, "text-overflow refused") > 0);
 }
 
 int main(void) {

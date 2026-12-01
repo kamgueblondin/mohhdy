@@ -7,7 +7,7 @@ extern void print_string_vga(const char* str, char color);
 
 // Variables globales
 initrd_t* current_initrd = 0;
-#define INITRD_FILE_MAX 168U  /* Lot 86/120/128 used a spare; Lot 136: lot136.html too; keep 8 */
+#define INITRD_FILE_MAX 192U  /* Lot 145: raise so after make all keeps 8 spare; keep 8 */
 static initrd_file_t files_array[INITRD_FILE_MAX]; /* up to INITRD_FILE_MAX files */
 static os_dirent_t initrd_page_entries[INITRD_FILE_MAX];
 

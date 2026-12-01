@@ -1893,6 +1893,12 @@ qemu-lot139: $(OS_IMAGE) pack-initrd disk
 qemu-lot140: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot140.py
 
+# Lot 145: CSS-wide keywords on valign, pointer-events, overflow-x/y, read with
+# web-inspect (tests/scripts/test_qemu_lot145.py)
+.PHONY: qemu-lot145
+qemu-lot145: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot145.py
+
 # Lot 144: CSS-wide keywords on text-transform, read with
 # web-inspect (tests/scripts/test_qemu_lot144.py)
 .PHONY: qemu-lot144
