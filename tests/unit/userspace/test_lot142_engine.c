@@ -180,10 +180,10 @@ static void test_l142_controls(void) {
     lays("<style>#a{word-spacing:4px}#a{word-spacing:initial}</style><div id=a>a</div>");
     EQ_MSG(0, (int)el("a")->word_spacing, "ws initial");
     EQ_MSG(0, (int)g_doc.ndiag, "no diagnostic");
-    /* user-select stays off the map */
-    lays("<style>#c{user-select:none}#c{user-select:initial}</style><div id=c>c</div>");
-    EQ_MSG(1, (int)el("c")->user_select, "user-select still refused");
-    TEST_ASSERT_TRUE(diag_count(&g_doc, "user-select refused") > 0);
+    /* Lot 146: user-select is now on the map; word-break stays off it. */
+    lays("<style>#c{word-break:break-all}#c{word-break:initial}</style><div id=c>c</div>");
+    EQ_MSG(1, (int)el("c")->break_all, "word-break still refused");
+    TEST_ASSERT_TRUE(diag_count(&g_doc, "word break refused") > 0);
 }
 
 int main(void) {

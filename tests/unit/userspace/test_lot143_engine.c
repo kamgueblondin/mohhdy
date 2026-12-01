@@ -206,14 +206,14 @@ static void test_l143_controls(void) {
     lays("<style>#a{clear:left}#a{clear:initial}</style><div id=a>a</div>");
     EQ_MSG(0, (int)el("a")->clear_side, "clear initial");
     EQ_MSG(0, (int)g_doc.ndiag, "no diagnostic");
-    /* user-select stays off the map */
-    lays("<style>#c{user-select:none}#c{user-select:initial}</style><div id=c>c</div>");
-    EQ_MSG(1, (int)el("c")->user_select, "user-select still refused");
-    TEST_ASSERT_TRUE(diag_count(&g_doc, "user-select refused") > 0);
-    /* text-overflow stays off the map */
-    lays("<style>#c{text-overflow:ellipsis}#c{text-overflow:initial}</style><div id=c>c</div>");
-    EQ_MSG(1, (int)el("c")->text_overflow, "text-overflow still refused");
-    TEST_ASSERT_TRUE(diag_count(&g_doc, "text-overflow refused") > 0);
+    /* Lot 146: user-select is now on the map; word-break stays off it. */
+    lays("<style>#c{word-break:break-all}#c{word-break:initial}</style><div id=c>c</div>");
+    EQ_MSG(1, (int)el("c")->break_all, "word-break still refused");
+    TEST_ASSERT_TRUE(diag_count(&g_doc, "word break refused") > 0);
+    /* Lot 146: text-overflow is now on the map; tab-size stays off it. */
+    lays("<style>#c{tab-size:16}#c{tab-size:initial}</style><div id=c>c</div>");
+    EQ_MSG(128, (int)el("c")->tab_px, "tab-size still refused");
+    TEST_ASSERT_TRUE(diag_count(&g_doc, "tab size refused") > 0);
 }
 
 int main(void) {

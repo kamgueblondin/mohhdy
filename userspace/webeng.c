@@ -4969,7 +4969,14 @@ enum {
     WE_WIDE2_CLEAR = 1u << 10, WE_WIDE2_OVERFLOW = 1u << 11,
     WE_WIDE2_TEXT_TRANSFORM = 1u << 12,
     WE_WIDE2_VALIGN = 1u << 13, WE_WIDE2_POINTER = 1u << 14,
-    WE_WIDE2_OVERFLOW_X = 1u << 15, WE_WIDE2_OVERFLOW_Y = 1u << 16
+    WE_WIDE2_OVERFLOW_X = 1u << 15, WE_WIDE2_OVERFLOW_Y = 1u << 16,
+    /* Lot 146: per-side physical longhands, then user-select, text-overflow, hyphens */
+    WE_WIDE2_PAD_T = 1u << 17, WE_WIDE2_PAD_R = 1u << 18,
+    WE_WIDE2_PAD_B = 1u << 19, WE_WIDE2_PAD_L = 1u << 20,
+    WE_WIDE2_MAR_T = 1u << 21, WE_WIDE2_MAR_R = 1u << 22,
+    WE_WIDE2_MAR_B = 1u << 23, WE_WIDE2_MAR_L = 1u << 24,
+    WE_WIDE2_USER_SELECT = 1u << 25, WE_WIDE2_TEXT_OVERFLOW = 1u << 26,
+    WE_WIDE2_HYPHENS = 1u << 27
 };
 #define WE_WIDE2_ALL (WE_WIDE2_OPACITY | WE_WIDE2_OUTLINE | WE_WIDE2_DECO | \
                       WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER | \
@@ -4977,7 +4984,10 @@ enum {
                       WE_WIDE2_WORD | WE_WIDE2_INDENT | WE_WIDE2_CLEAR | \
                       WE_WIDE2_OVERFLOW | WE_WIDE2_TEXT_TRANSFORM | \
                       WE_WIDE2_VALIGN | WE_WIDE2_POINTER | \
-                      WE_WIDE2_OVERFLOW_X | WE_WIDE2_OVERFLOW_Y)
+                      WE_WIDE2_OVERFLOW_X | WE_WIDE2_OVERFLOW_Y | \
+                      WE_WIDE2_PAD_T | WE_WIDE2_PAD_R | WE_WIDE2_PAD_B | WE_WIDE2_PAD_L | \
+                      WE_WIDE2_MAR_T | WE_WIDE2_MAR_R | WE_WIDE2_MAR_B | WE_WIDE2_MAR_L | \
+                      WE_WIDE2_USER_SELECT | WE_WIDE2_TEXT_OVERFLOW | WE_WIDE2_HYPHENS)
 
 static uint32_t wide_groups(const char *prop) {
     static const struct { const char *name; uint32_t groups; } table[] = {
@@ -4995,13 +5005,11 @@ static uint32_t wide_groups(const char *prop) {
         { "min-width", WE_WIDE_MIN_W }, { "max-width", WE_WIDE_MAX_W },
         { "min-height", WE_WIDE_MIN_H }, { "max-height", WE_WIDE_MAX_H },
         { "box-sizing", WE_WIDE_BOX }, { "color", WE_WIDE_COLOR },
-        { "margin", WE_WIDE_MARGIN }, { "margin-top", WE_WIDE_MARGIN },
-        { "margin-right", WE_WIDE_MARGIN }, { "margin-bottom", WE_WIDE_MARGIN },
-        { "margin-left", WE_WIDE_MARGIN }, { "margin-block", WE_WIDE_MARGIN },
+        { "margin", WE_WIDE_MARGIN },
+        { "margin-block", WE_WIDE_MARGIN },
         { "margin-inline", WE_WIDE_MARGIN },
-        { "padding", WE_WIDE_PADDING }, { "padding-top", WE_WIDE_PADDING },
-        { "padding-right", WE_WIDE_PADDING }, { "padding-bottom", WE_WIDE_PADDING },
-        { "padding-left", WE_WIDE_PADDING }, { "padding-block", WE_WIDE_PADDING },
+        { "padding", WE_WIDE_PADDING },
+        { "padding-block", WE_WIDE_PADDING },
         { "padding-inline", WE_WIDE_PADDING },
         { "border", WE_WIDE_BORDER }, { "border-width", WE_WIDE_BORDER },
         { "border-style", WE_WIDE_BORDER }, { "border-color", WE_WIDE_BORDER },
@@ -5042,6 +5050,13 @@ static uint32_t wide_groups2(const char *prop) {
         { "pointer-events", WE_WIDE2_POINTER },
         { "overflow-x", WE_WIDE2_OVERFLOW_X },
         { "overflow-y", WE_WIDE2_OVERFLOW_Y },
+        { "padding-top", WE_WIDE2_PAD_T }, { "padding-right", WE_WIDE2_PAD_R },
+        { "padding-bottom", WE_WIDE2_PAD_B }, { "padding-left", WE_WIDE2_PAD_L },
+        { "margin-top", WE_WIDE2_MAR_T }, { "margin-right", WE_WIDE2_MAR_R },
+        { "margin-bottom", WE_WIDE2_MAR_B }, { "margin-left", WE_WIDE2_MAR_L },
+        { "user-select", WE_WIDE2_USER_SELECT }, { "-webkit-user-select", WE_WIDE2_USER_SELECT },
+        { "text-overflow", WE_WIDE2_TEXT_OVERFLOW },
+        { "hyphens", WE_WIDE2_HYPHENS },
         { 0, 0 }
     };
     int i;
@@ -5109,6 +5124,12 @@ static void wide_initial(we_node_t *t) {
     t->valign = 0;
     t->vshift_own = 0;
     t->pointer_events = 0;
+    /* Lot 146: user-select initial is auto (0), text-overflow initial is
+     * clip (0), hyphens initial is manual (0). Per-side padding and
+     * margin initials are already zeroed with the shorthand groups. */
+    t->user_select = 0;
+    t->text_overflow = 0;
+    t->hyphens = WE_HYPHENS_MANUAL;
 }
 
 static int16_t wide_axis_gap(const we_node_t *n, const we_node_t *s, int value) {
@@ -5167,10 +5188,30 @@ static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g, uint32_t g2)
         for (k = 0; k < 4; k++) { n->margin[k] = s->margin[k]; n->spacing_value[k] = s->spacing_value[k]; }
         n->margin_auto = s->margin_auto;
         n->spacing_pct = (uint8_t)((n->spacing_pct & 0xf0) | (s->spacing_pct & 0x0f));
+    } else {
+        /* Lot 146: margin-left:inherit must not copy the other sides. */
+        static const uint32_t mar2[4] = { WE_WIDE2_MAR_T, WE_WIDE2_MAR_R, WE_WIDE2_MAR_B, WE_WIDE2_MAR_L };
+        static const uint8_t autob[4] = { WE_AUTO_TOP, WE_AUTO_RIGHT, WE_AUTO_BOTTOM, WE_AUTO_LEFT };
+        for (k = 0; k < 4; k++) if (g2 & mar2[k]) {
+            uint8_t bit = (uint8_t)(1u << k);
+            n->margin[k] = s->margin[k];
+            n->spacing_value[k] = s->spacing_value[k];
+            n->spacing_pct = (uint8_t)((n->spacing_pct & ~bit) | (s->spacing_pct & bit));
+            n->margin_auto = (uint8_t)((n->margin_auto & (uint8_t)~autob[k]) | (s->margin_auto & autob[k]));
+        }
     }
     if (g & WE_WIDE_PADDING) {
         for (k = 0; k < 4; k++) { n->padding[k] = s->padding[k]; n->spacing_value[k + 4] = s->spacing_value[k + 4]; }
         n->spacing_pct = (uint8_t)((n->spacing_pct & 0x0f) | (s->spacing_pct & 0xf0));
+    } else {
+        /* Lot 146: padding-left:inherit must not copy the other sides. */
+        static const uint32_t pad2[4] = { WE_WIDE2_PAD_T, WE_WIDE2_PAD_R, WE_WIDE2_PAD_B, WE_WIDE2_PAD_L };
+        for (k = 0; k < 4; k++) if (g2 & pad2[k]) {
+            uint8_t bit = (uint8_t)(1u << (4 + k));
+            n->padding[k] = s->padding[k];
+            n->spacing_value[k + 4] = s->spacing_value[k + 4];
+            n->spacing_pct = (uint8_t)((n->spacing_pct & ~bit) | (s->spacing_pct & bit));
+        }
     }
     if (g & WE_WIDE_BORDER) {
         n->border = s->border; n->border_style = s->border_style; n->border_color = s->border_color;
@@ -5236,6 +5277,9 @@ static void wide_copy(we_node_t *n, const we_node_t *s, uint32_t g, uint32_t g2)
     if (g2 & WE_WIDE2_TEXT_TRANSFORM) n->text_transform = s->text_transform;
     if (g2 & WE_WIDE2_VALIGN) { n->valign = s->valign; n->vshift_own = s->vshift_own; }
     if (g2 & WE_WIDE2_POINTER) n->pointer_events = s->pointer_events;
+    if (g2 & WE_WIDE2_USER_SELECT) n->user_select = s->user_select;
+    if (g2 & WE_WIDE2_TEXT_OVERFLOW) n->text_overflow = s->text_overflow;
+    if (g2 & WE_WIDE2_HYPHENS) n->hyphens = s->hyphens;
 }
 
 static we_node_t wide_scratch;
@@ -5295,10 +5339,12 @@ static int wide_keyword(we_doc_t *d, we_node_t *n, const char *prop, const char 
      * Lot 142: clear is not inherited; unset is initial.
      * Lot 143: overflow is not inherited; unset is initial.
      * Lot 145: pointer-events is inherited; valign, overflow-x and
-     * overflow-y are not. */
+     * overflow-y are not.
+     * Lot 146: user-select and hyphens are inherited; text-overflow
+     * is not. Per-side padding and margin are not inherited. */
     static const uint32_t inherited2 = WE_WIDE2_FONT_SIZE | WE_WIDE2_LINE_HEIGHT | WE_WIDE2_LETTER |
                                        WE_WIDE2_WORD | WE_WIDE2_INDENT | WE_WIDE2_TEXT_TRANSFORM |
-                                       WE_WIDE2_POINTER;
+                                       WE_WIDE2_POINTER | WE_WIDE2_USER_SELECT | WE_WIDE2_HYPHENS;
     if (layer) {
         wide_copy(n, revert_target, g & ~revert_keep, g2 & ~revert_keep2);
         wide_copy(n, &layer_snap[WE_LAYERS_MAX + 3], g & revert_keep, g2 & revert_keep2);
@@ -6441,6 +6487,7 @@ static void style_node(we_doc_t *d, we_node_t *n, int i, int match, int pseudo) 
         w_zero(n->rad_x, sizeof(n->rad_x)); w_zero(n->rad_y, sizeof(n->rad_y)); n->rad_pct = 0;
         n->text_transform = p ? p->text_transform : WE_TT_NONE;
         n->pointer_events = p ? p->pointer_events : 0;
+        n->user_select = p ? p->user_select : 0;
         n->small_caps = p ? p->small_caps : 0;
         n->underline_off = p ? p->underline_off : 0;
         n->letter_spacing = p ? p->letter_spacing : 0;
@@ -14984,6 +15031,10 @@ void we_inspect(const we_doc_t* d, int node, we_out_fn out, void* ctx) {
      * already show as ov/oa/os. */
     out_num(out, ctx, " va ", n->valign);
     out_num(out, ctx, " pe ", n->pointer_events);
+    /* Lot 146: user-select, text-overflow, hyphens, before font100. */
+    out_num(out, ctx, " us ", n->user_select);
+    out_num(out, ctx, " to ", n->text_overflow);
+    out_num(out, ctx, " hy ", n->hyphens);
     out_num(out, ctx, " font100 ", node_font100(n));
     out_num(out, ctx, " lh100 ", lh100_of(n));
     /* Lot 120: the element whose background color paints the canvas */
