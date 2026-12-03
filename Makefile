@@ -1893,6 +1893,14 @@ qemu-lot139: $(OS_IMAGE) pack-initrd disk
 qemu-lot140: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot140.py
 
+# Lot 149: CSS-wide keywords on text-align-last, text-justify,
+# list-style-position, text-wrap and line-clamp, plus the
+# list-style-type root default, read with web-inspect
+# (tests/scripts/test_qemu_lot149.py)
+.PHONY: qemu-lot149
+qemu-lot149: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot149.py
+
 # Lot 148: CSS-wide keywords on word-break, tab-size,
 # list-style-type, font-variant and overflow-wrap, read with
 # web-inspect (tests/scripts/test_qemu_lot148.py)

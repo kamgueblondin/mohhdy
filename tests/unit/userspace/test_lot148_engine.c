@@ -127,13 +127,12 @@ static int text_item_count(const we_doc_t *d, const char *s) {
 }
 
 static void test_l148_list_style_type(void) {
-    /* CSS initial of list-style-type is disc, not none. An undeclared
-     * div is still NONE because the pre-existing root default is
-     * WE_LIST_NONE; the oracle is therefore an authored disc, not a
-     * bare div. This corrects a wrong expectation from the first
-     * pass of this lot; it does not weaken the assertion. */
+    /* CSS initial of list-style-type is disc, not none. Lot 149
+     * sets the undeclared root default to disc as well, so initial
+     * on a div now matches a bare div. This is a correction of the
+     * pre-existing root default, not a weakening of the assertion. */
     same_style("<style>#c{list-style-type:decimal}#c{list-style-type:initial}</style><div id=c>c</div>",
-               "<style>#c{list-style-type:disc}</style><div id=c>c</div>", "c");
+               "<div id=c>c</div>", "c");
     /* initial on a ul is CSS initial (disc), which equals the UA disc */
     same_style("<style>#c{list-style-type:decimal}#c{list-style-type:initial}</style>"
                "<ul id=c><li>x</li></ul>",
@@ -157,8 +156,8 @@ static void test_l148_list_style_type(void) {
     EQ_MSG(WE_LIST_DISC, (int)el("l")->list_style, "li inherits ul disc");
     EQ_MSG(WE_LIST_DECIMAL, (int)el("o")->list_style, "UA ol is decimal");
     EQ_MSG(WE_LIST_DECIMAL, (int)el("m")->list_style, "li inherits ol decimal");
-    /* undeclared div: pre-existing root default is NONE, not CSS disc */
-    EQ_MSG(WE_LIST_NONE, (int)el("c")->list_style, "undeclared div follows pre-existing root NONE");
+    /* Lot 149: undeclared div follows CSS disc (root default fix) */
+    EQ_MSG(WE_LIST_DISC, (int)el("c")->list_style, "undeclared div follows CSS disc");
     lays("<style>#m{list-style-type:decimal}#m{list-style-type:initial}</style>"
          "<ol id=o><li id=m>x</li></ol>");
     EQ_MSG(WE_LIST_DECIMAL, (int)el("o")->list_style, "ol UA stays decimal");
