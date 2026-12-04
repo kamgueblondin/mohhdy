@@ -114,4 +114,9 @@ uint32_t js_mem_free(const js_vm_t *vm);
 int  js_run_jobs(js_vm_t *vm);
 int  js_jobs_pending(const js_vm_t *vm);
 
+/* Lot 150: the host's entropy for crypto.getRandomValues / randomUUID
+ * (wf_jscrypto.c); js_crypto_seeded() is 0 until some was given */
+void js_crypto_entropy(const uint8_t *seed, int n);
+int js_crypto_seeded(void);
+
 #endif

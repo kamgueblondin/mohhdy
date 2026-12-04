@@ -1893,6 +1893,13 @@ qemu-lot139: $(OS_IMAGE) pack-initrd disk
 qemu-lot140: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot140.py
 
+# Lot 150: nested tables laid out after the outer table (web-inspect),
+# MutationObserver, typed arrays, TextEncoder, Intl and crypto in a page
+# script and in the js REPL (tests/scripts/test_qemu_lot150.py)
+.PHONY: qemu-lot150
+qemu-lot150: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot150.py
+
 # Lot 149: CSS-wide keywords on text-align-last, text-justify,
 # list-style-position, text-wrap and line-clamp, plus the
 # list-style-type root default, read with web-inspect

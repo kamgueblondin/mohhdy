@@ -282,13 +282,17 @@ static void test_l133_foster_content_is_parented(void) {
     EQ_MSG(1, box_before("f", "t"), "form before the table");
     EQ_MSG(box_parent("t"), box_parent("f"), "form and table share a parent");
 
-    /* a table directly in a table: an HTML parser closes the first one;
-     * this lot does not take that rule, so the inner table stays refused */
+    /* a table directly in a table: an HTML parser closes the first one.
+     * Lots 133-149 left the inner table refused (0x0); Lot 150 takes the
+     * parser rule: the inner table follows the outer one in the box tree
+     * (no anonymous wrap) and lays out below it */
     lays("<table id=t><table id=i><tr><td id=a>a</td></tr></table></table>");
-    EQ_MSG(1, diag_count(&g_doc, "table child refused"), "a table in a table");
+    EQ_MSG(0, diag_count(&g_doc, "table child refused"), "a table in a table is no longer refused");
     EQ_MSG(0, anon_count(&g_doc, WE_DISP_CELL) + anon_count(&g_doc, WE_DISP_ROW), "no anonymous box either");
-    EQ_MSG(0, el("i")->w, "inner table still 0");
-    EQ_MSG(0, el("a")->w, "its cell still 0");
+    EQ_MSG(1, box_before("t", "i"), "the inner table follows the outer one");
+    EQ_MSG(box_parent("t"), box_parent("i"), "and shares its parent");
+    EQ_MSG(1, el("i")->w > 0 && el("i")->h > 0 ? 1 : 0, "inner table laid out");
+    EQ_MSG(1, el("a")->w > 0 && el("a")->y >= el("t")->y + el("t")->h ? 1 : 0, "its cell laid out below the outer table");
 
     /* the same table in a display: table div is wrapped */
     lays("<div id=t style='display:table'><table id=i><tr><td id=a>a</td></tr></table></div>");

@@ -94,6 +94,9 @@ static int g_rand(void* net, uint8_t* out, int n) {
     return 0;
 }
 
+/* Lot 150: n bytes of the same entropy (crypto.* of the page scripts) */
+int wf_guest_random(uint8_t* out, int n) { return g_rand(0, out, n); }
+
 const char* wf_guest_entropy(void) {
     if (g_rand_kind < 0) { g_rand_kind = cpu_has_rdrand(); pool_stir(); }
     return g_rand_kind == 1 ? "rdrand" : "weak-tsc";

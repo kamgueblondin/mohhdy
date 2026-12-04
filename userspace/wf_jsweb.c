@@ -48,6 +48,19 @@ static int word_is(const char *s, const char *w) {
 
 static const char *skip_ws(const char *s) { while (*s == ' ' || *s == '\t') s++; return s; }
 
+/* Lot 150: the host's entropy for crypto.getRandomValues / randomUUID
+ * (wf_jscrypto.c): 32 fresh bytes mixed in before each page pass and
+ * REPL line; without a source (host tests) the generator is unseeded */
+static int (*g_entropy)(uint8_t *out, int n);
+void wf_jsweb_set_entropy(int (*fn)(uint8_t *out, int n)) { g_entropy = fn; }
+static void stir_entropy(void) {
+    uint8_t b[32];
+    int i;
+    if (!g_entropy || g_entropy(b, 32) != 0) return;
+    js_crypto_entropy(b, 32);
+    for (i = 0; i < 32; i++) b[i] = 0;
+}
+
 int wf_jsweb_enabled(void) { return g_on; }
 void wf_jsweb_set(int on) { g_on = on ? 1 : 0; }
 
@@ -99,6 +112,7 @@ static void cmd_js(const char *code, char *out, int out_max) {
     const char *lg;
     int rc, ln;
     jv v;
+    stir_entropy();
     if (!*code) {
         ws_cat(out, out_max, "osui js usage: js CODE (a JavaScript subset, no DOM; web-js for pages)\n");
         if (g_repl) {
@@ -272,6 +286,7 @@ int wf_jsweb_page(char *body, int n, int max, const char *url) {
     }
     if (!g_page_mem || !g_page_out) return n;
     wf_jspage_close();
+    stir_entropy();
     r = wf_jspage_run(g_page_mem, WF_JSWEB_PAGE_ARENA, body, n, url, g_page_out, max, &g_last);
     g_last_rc = r;
     if (r == 0) { g_last_valid = 0; return n; }

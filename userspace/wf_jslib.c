@@ -2158,7 +2158,7 @@ int js_init(js_vm_t *vm, void *mem, uint32_t size) {
     if (js_lib_init(vm) != 0 || js_lib2_init(vm) != 0 || js_regexp_init(vm) != 0 || js_co_init(vm) != 0 ||
         js_sym_init(vm) != 0 || js_weak_init(vm) != 0 || js_proxy_init(vm) != 0 ||
         js_agen_init(vm) != 0 || js_typed_init(vm) != 0 || js_text_init(vm) != 0 ||
-        js_intl_init(vm) != 0) return -1;
+        js_intl_init(vm) != 0 || js_crypto_init(vm) != 0) return -1;
     return vm->ctl == CTL_ABORT ? -1 : 0;
 }
 

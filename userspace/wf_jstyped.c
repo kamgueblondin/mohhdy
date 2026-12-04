@@ -174,6 +174,8 @@ static uint32_t abuf_new(js_vm_t *vm, uint32_t n) {
 }
 
 static int ta_kind(js_vm_t *vm, uint32_t o) { return (int)(JOBJ(vm, o)->x2 >> TA_KIND_SHIFT); }
+int js_typed_kind(js_vm_t *vm, uint32_t o) { return ta_kind(vm, o); }
+uint32_t js_abuf_new(js_vm_t *vm, uint32_t n) { return abuf_new(vm, n); }
 uint32_t js_typed_len(js_vm_t *vm, uint32_t o) { return JOBJ(vm, o)->x2 & TA_LEN_MASK; }
 static uint8_t *ta_ptr(js_vm_t *vm, uint32_t o) {
     uint8_t *b = buf_bytes(vm, JOBJ(vm, o)->x0);

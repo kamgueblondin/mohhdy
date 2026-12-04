@@ -232,15 +232,20 @@ static void test_l148_table_section(void) {
     lays("<table id=o><tr><td id=c><table id=i><tr><td>x</td></tr></table></td></tr></table>");
     EQ_MSG(0, diag_count(&g_doc, "table child refused"), "table in td is allowed");
     TEST_ASSERT_TRUE(el("i")->w > 0);
+    /* Lots 148-149 refused these (0x0); Lot 150 closes the outer table
+     * as an HTML parser does: the inner one follows it */
     lays("<table id=o><table id=i><tr><td>x</td></tr></table></table>");
-    EQ_MSG(1, diag_count(&g_doc, "table child refused"), "direct table child is refused");
-    EQ_MSG(0, (int)el("i")->w, "direct table child is 0 wide");
+    EQ_MSG(0, diag_count(&g_doc, "table child refused"), "direct table child is no longer refused");
+    TEST_ASSERT_TRUE(el("i")->w > 0);
+    EQ_MSG(el("o")->parent, el("i")->parent, "direct table child follows the outer table");
     lays("<table id=o><tbody><table id=i><tr><td>x</td></tr></table></tbody></table>");
-    EQ_MSG(1, diag_count(&g_doc, "table child refused"), "table under tbody is refused");
-    EQ_MSG(0, (int)el("i")->w, "table under tbody is 0 wide");
+    EQ_MSG(0, diag_count(&g_doc, "table child refused"), "table under tbody is no longer refused");
+    TEST_ASSERT_TRUE(el("i")->w > 0);
+    EQ_MSG(el("o")->parent, el("i")->parent, "table under tbody follows the outer table");
     lays("<table id=o><thead><table id=i><tr><td>x</td></tr></table></thead></table>");
-    EQ_MSG(1, diag_count(&g_doc, "table child refused"), "table under thead is refused");
-    EQ_MSG(0, (int)el("i")->w, "table under thead is 0 wide");
+    EQ_MSG(0, diag_count(&g_doc, "table child refused"), "table under thead is no longer refused");
+    TEST_ASSERT_TRUE(el("i")->w > 0);
+    EQ_MSG(el("o")->parent, el("i")->parent, "table under thead follows the outer table");
 }
 
 static void test_l148_revert_layer(void) {

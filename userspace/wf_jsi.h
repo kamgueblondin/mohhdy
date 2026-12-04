@@ -27,7 +27,9 @@ enum {
     JS_CLASS_AGEN,                           /* Lot 115: an async generator (wf_jsco.c) */
     JS_CLASS_ABUF, JS_CLASS_TYPED, JS_CLASS_DVIEW,   /* Lot 150: wf_jstyped.c */
     JS_CLASS_TEXTENC, JS_CLASS_TEXTDEC,      /* Lot 150: wf_jstext.c */
-    JS_CLASS_INTL                            /* Lot 150: wf_jsintl.c (x0 kind, x1 options record) */
+    JS_CLASS_INTL,                           /* Lot 150: wf_jsintl.c (x0 kind, x1 options record) */
+    JS_CLASS_MUTOBS,                         /* Lot 150: wf_jsmo.c (x0 callback, x1 registrations, x2 queue) */
+    JS_CLASS_CRYPTO                          /* Lot 150: wf_jscrypto.c (x0 0 crypto / 1 subtle, x1 the subtle object) */
 };
 
 typedef struct { uint32_t len; uint32_t hash; uint32_t interned; char s[4]; } js_str_t;
@@ -282,6 +284,7 @@ struct js_vm {
     uint32_t p_abuf, p_dview, p_typed, p_ta[9];
     uint32_t p_textenc, p_textdec;
     uint32_t p_intl[8];
+    uint32_t p_mutobs, p_mutrec, mo_list;   /* Lot 150: wf_jsmo.c (the observers with registrations) */
     uint32_t p_agen;                      /* Lot 115: async generator objects (wf_jsco.c) */
     /* Lot 115: arena reclaim (wf_jsgc.c) */
     uint32_t gc_bits, gc_bitmap_bytes;    /* the payload start bitmap */
@@ -450,6 +453,7 @@ uint32_t js_promise_new(js_vm_t *vm);
 void js_promise_resolve(js_vm_t *vm, uint32_t p, jv x);
 void js_promise_reject(js_vm_t *vm, uint32_t p, jv reason);
 int js_jobs_drain(js_vm_t *vm);
+int js_queue_microtask(js_vm_t *vm, jv fn);   /* Lot 150: a callable as a microtask (wf_jsco.c) */
 /* wf_jsrun.c: the body of a function whose environment is ready */
 jv js_fn_body(js_vm_t *vm, uint32_t f, uint32_t env);
 
@@ -545,9 +549,18 @@ jv js_typed_get(js_vm_t *vm, uint32_t o, uint32_t idx);
 int js_typed_put(js_vm_t *vm, uint32_t o, uint32_t idx, jv v);
 int js_typed_key(js_vm_t *vm, uint32_t o, uint32_t key, uint32_t *idx);
 uint8_t *js_buffer_bytes(js_vm_t *vm, jv v, uint32_t *len);
+int js_typed_kind(js_vm_t *vm, uint32_t o);    /* 0 Int8 .. 6 Uint32, 7 Float32, 8 Float64 */
+uint32_t js_abuf_new(js_vm_t *vm, uint32_t n); /* a zero-filled ArrayBuffer; 0 after a RangeError */
 int js_is_buffer_source(js_vm_t *vm, jv v);
 int js_typed_disp(js_vm_t *vm, jv v, char *out, int max);
 #define JS_TA_UINT8 1
+/* ---- wf_jscrypto.c (Lot 150) ---- */
+int js_crypto_init(js_vm_t *vm);
+void js_crypto_entropy(const uint8_t *seed, int n);   /* the host's entropy: mixed into the key */
+int js_crypto_seeded(void);                           /* 0: unseeded, the values are predictable */
+void js_crypto_random(js_vm_t *vm, uint8_t *out, uint32_t n);
+int js_crypto_hash(int alg, const uint8_t *d, uint32_t n, uint8_t *out);   /* 1 SHA-1 .. 4 SHA-512 */
+void js_chacha20_block(const uint8_t key[32], uint32_t ctr, const uint8_t nonce[12], uint8_t out[64]);
 /* ---- wf_jstext.c (Lot 150) ---- */
 int js_text_init(js_vm_t *vm);
 /* ---- wf_jsintl.c (Lot 150) ---- */
