@@ -816,6 +816,9 @@ jv js_get_recv(js_vm_t *vm, jv objv, uint32_t key, jv recv) {
                 if (found) return r;
             }
             break;
+        case JS_CLASS_TYPED:      /* Lot 150: a numeric key is the element or undefined, never the chain */
+            if (js_typed_key(vm, o, key, &idx)) return idx == 0xFFFFFFFFu ? jv_undef() : js_typed_get(vm, o, idx);
+            break;
         default: break;
         }
         p = js_own_prop(vm, o, key);
@@ -851,6 +854,7 @@ jv js_get_v(js_vm_t *vm, jv obj, jv key) {
                 jv v = ((jv *)JPTR(vm, o->arr))[key.a];
                 if (v.t != JT_EMPTY) return v;
             }
+            if (o->cls == JS_CLASS_TYPED) return js_typed_get(vm, obj.a, key.a);   /* Lot 150 */
         } else if (obj.t == JT_STR) {
             if (key.a < js_str_units(vm, obj.a)) return jv_str(js_u16_sub(vm, obj.a, key.a, key.a + 1));
         }
@@ -899,6 +903,10 @@ int js_put(js_vm_t *vm, jv objv, uint32_t key, jv v) {
         if (vm->host_set(vm, objv, key, v)) return !vm->ctl;
         if (vm->ctl) return 0;
     }
+    if (ob->cls == JS_CLASS_TYPED && js_typed_key(vm, start, key, &idx)) {    /* Lot 150 */
+        if (idx == 0xFFFFFFFFu) { (void)js_to_number(vm, v); return !vm->ctl; }
+        return js_typed_put(vm, start, idx, v);
+    }
     if (ob->cls == JS_CLASS_ARRAY || ob->cls == JS_CLASS_ARGS) {
         if (key == vm->s_length) {
             jf64 n = js_to_number(vm, v);
@@ -942,6 +950,7 @@ int js_put_v(js_vm_t *vm, jv obj, jv key, jv v) {
     if (key.t == JT_INT && (int32_t)key.a >= 0 && obj.t == JT_OBJ) {
         js_obj_t *o = JOBJ(vm, obj.a);
         if (o->cls == JS_CLASS_ARRAY && !(o->oflags & O_FROZEN)) return js_array_set(vm, obj.a, key.a, v);
+        if (o->cls == JS_CLASS_TYPED) return js_typed_put(vm, obj.a, key.a, v);   /* Lot 150 */
     }
     k = js_to_key(vm, key);
     if (vm->ctl) return 0;
@@ -955,6 +964,7 @@ int js_has(js_vm_t *vm, uint32_t o, uint32_t key) {
         js_obj_t *ob = JOBJ(vm, o);
         uint32_t idx;
         if (ob->cls == JS_CLASS_PROXY) return js_proxy_has(vm, o, key);
+        if (ob->cls == JS_CLASS_TYPED && js_typed_key(vm, o, key, &idx)) return idx != 0xFFFFFFFFu;   /* Lot 150 */
         if (ob->cls == JS_CLASS_HOST && vm->host_get && !JS_KEY_IS_SYM(vm, key)) {
             jv out;
             if (vm->host_get(vm, jv_obj(o), key, &out)) return 1;
@@ -989,6 +999,7 @@ int js_delete(js_vm_t *vm, jv obj, jv key) {
     if (vm->ctl) return 0;
     o = JOBJ(vm, obj.a);
     if (o->cls == JS_CLASS_PROXY) return js_proxy_delete(vm, obj.a, k);
+    if (o->cls == JS_CLASS_TYPED && js_typed_key(vm, obj.a, k, &idx)) return idx == 0xFFFFFFFFu;   /* Lot 150 */
     if ((o->cls == JS_CLASS_ARRAY || o->cls == JS_CLASS_ARGS) && js_str_index_key(vm, k, &idx)) {
         if (o->oflags & O_FROZEN) return 0;
         if (idx < o->alen) ((jv *)JPTR(vm, o->arr))[idx] = jv_empty();
@@ -1018,6 +1029,11 @@ uint32_t js_own_keys(js_vm_t *vm, uint32_t obj, int only_enum) {
     if (o->cls == JS_CLASS_STRING && o->x0 == JT_STR) {
         uint32_t n = js_str_units(vm, o->x1);
         for (i = 0; i < n; i++) if (!js_array_push(vm, out, jv_str(js_key_of_index(vm, i)))) return out;
+    }
+    if (o->cls == JS_CLASS_TYPED) {          /* Lot 150: the element indexes first */
+        uint32_t n = js_typed_len(vm, obj);
+        for (i = 0; i < n; i++) if (!js_array_push(vm, out, jv_str(js_key_of_index(vm, i)))) return out;
+        o = JOBJ(vm, obj);
     }
     /* integer-like keys ascending first, then the others in creation order */
     for (pass = 0; pass < 2; pass++) {
@@ -1108,6 +1124,7 @@ jv js_length_of(js_vm_t *vm, jv obj, uint32_t *len) {
     if (obj.t == JT_OBJ) {
         js_obj_t *o = JOBJ(vm, obj.a);
         if (o->cls == JS_CLASS_ARRAY || o->cls == JS_CLASS_ARGS) { *len = o->alen; return jv_undef(); }
+        if (o->cls == JS_CLASS_TYPED) { *len = js_typed_len(vm, obj.a); return jv_undef(); }   /* Lot 150 */
     }
     l = js_get(vm, obj, vm->s_length);
     if (vm->ctl) return jv_undef();

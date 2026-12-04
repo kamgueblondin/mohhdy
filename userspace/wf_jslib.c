@@ -543,6 +543,16 @@ static jv desc_of(js_vm_t *vm, jv o, uint32_t key) {
                                      ((jv *)JPTR(vm, ob->arr))[idx].t != JT_EMPTY)))
             own = 1;
         if ((ob->cls == JS_CLASS_FUNC || ob->cls == JS_CLASS_NATIVE) && (key == vm->s_length || key == vm->s_name)) own = 1;
+        if (ob->cls == JS_CLASS_TYPED && js_typed_key(vm, o.a, key, &idx)) {
+            if (idx == 0xFFFFFFFFu) return jv_undef();     /* Lot 150: an integer-indexed element */
+            d = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
+            if (!d) return jv_undef();
+            desc_put(vm, d, vm->s_value, js_typed_get(vm, o.a, idx));
+            desc_put(vm, d, vm->s_writable, jv_bool(1));
+            desc_put(vm, d, vm->s_enumerable, jv_bool(1));
+            desc_put(vm, d, vm->s_configurable, jv_bool(1));
+            return jv_obj(d);
+        }
         if (!own) return jv_undef();
         d = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
         if (!d) return jv_undef();
@@ -631,6 +641,7 @@ static jv objp_has_own(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         if (k == vm->s_length) return jv_bool(1);
         if (js_str_index_key(vm, k, &idx)) return jv_bool(idx < ob->alen && ((jv *)JPTR(vm, ob->arr))[idx].t != JT_EMPTY);
     }
+    if (ob->cls == JS_CLASS_TYPED && js_typed_key(vm, o, k, &idx)) return jv_bool(idx != 0xFFFFFFFFu);   /* Lot 150 */
     if (ob->cls == JS_CLASS_STRING || ob->cls == JS_CLASS_HOST) {
         uint32_t pr = ob->proto;
         int r;
@@ -1800,6 +1811,12 @@ static void disp(js_vm_t *vm, dsp_t *d, jv v, int quote, int depth) {
         disp(vm, d, jv_obj(t), quote, depth);
         return;
     }
+    if (o->cls == JS_CLASS_TYPED || o->cls == JS_CLASS_ABUF || o->cls == JS_CLASS_DVIEW) {   /* Lot 150 */
+        char tb[1024];
+        int tn = js_typed_disp(vm, v, tb, (int)sizeof(tb));
+        dput(d, tb, tn);
+        return;
+    }
     switch (o->cls) {
     case JS_CLASS_FUNC: case JS_CLASS_NATIVE: case JS_CLASS_BOUND: {
         int is_class = o->cls == JS_CLASS_FUNC && (FN_FLAGS(o) & FN_CLASSCTOR);
@@ -2140,7 +2157,8 @@ int js_init(js_vm_t *vm, void *mem, uint32_t size) {
     JENV(vm, vm->genv)->thisv = jv_obj(vm->global);
     if (js_lib_init(vm) != 0 || js_lib2_init(vm) != 0 || js_regexp_init(vm) != 0 || js_co_init(vm) != 0 ||
         js_sym_init(vm) != 0 || js_weak_init(vm) != 0 || js_proxy_init(vm) != 0 ||
-        js_agen_init(vm) != 0) return -1;
+        js_agen_init(vm) != 0 || js_typed_init(vm) != 0 || js_text_init(vm) != 0 ||
+        js_intl_init(vm) != 0) return -1;
     return vm->ctl == CTL_ABORT ? -1 : 0;
 }
 

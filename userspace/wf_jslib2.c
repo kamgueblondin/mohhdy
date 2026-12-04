@@ -469,8 +469,9 @@ static jv strp_locale_cmp(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m)
         THIS_STR(s);
         o = js_to_string(vm, JARG(0));
         if (vm->ctl) return jv_undef();
-        c = js_str_cmp(vm, s, o);
-        return jv_int(c < 0 ? -1 : c > 0 ? 1 : 0);
+        (void)c;
+        /* Lot 150: the collator of wf_jsintl.c (letters, then accents, then case) */
+        return js_intl_locale_compare(vm, s, o, JARG(1), JARG(2));
     }
 }
 
@@ -804,6 +805,8 @@ static jv nump_fmt(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     case 4:
         return v;
     default: {
+        /* Lot 150: with locales or options, Intl.NumberFormat (wf_jsintl.c) */
+        if (argc > 0) return js_intl_number_locale(vm, x, JARG(0), JARG(1));
         /* en-US grouping, at most three fraction digits */
         char t[1200];
         int tn, i, ip = 0, start = 0, k = 0;
@@ -1656,7 +1659,6 @@ static jv datep_str(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     char b[96];
     int n = 0, k;
     int32_t f[8];
-    (void)argv; (void)argc;
     if (thisv.t != JT_OBJ || JOBJ(vm, thisv.a)->cls != JS_CLASS_DATE) {
         if (m == 8) {
             jv fn = js_get(vm, thisv, KEY(vm, "toISOString"));
@@ -1684,21 +1686,11 @@ static jv datep_str(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         b[n++] = '-'; put2(b, &n, f[1] + 1); b[n++] = '-'; put2(b, &n, f[2]);
         b[n++] = 'T'; put2(b, &n, f[3]); b[n++] = ':'; put2(b, &n, f[4]); b[n++] = ':'; put2(b, &n, f[5]);
         b[n++] = '.'; b[n++] = (char)('0' + f[6] / 100); put2(b, &n, f[6] % 100); b[n++] = 'Z';
-    } else if (m >= 5 && m <= 7) {     /* en-US: 1/15/2026, 10:05:00 AM */
-        if (m != 6) {
-            put_year(b, &n, f[1] + 1);
-            b[n++] = '/';
-            put_year(b, &n, f[2]);
-            b[n++] = '/';
-            put_year(b, &n, f[0]);
-        }
-        if (m == 7) { b[n++] = ','; b[n++] = ' '; }
-        if (m != 5) {
-            int32_t h12 = f[3] % 12 == 0 ? 12 : f[3] % 12;
-            put_year(b, &n, h12);
-            b[n++] = ':'; put2(b, &n, f[4]); b[n++] = ':'; put2(b, &n, f[5]);
-            b[n++] = ' '; b[n++] = f[3] < 12 ? 'A' : 'P'; b[n++] = 'M';
-        }
+    } else if (m >= 5 && m <= 7) {
+        /* Lot 150: Intl.DateTimeFormat (wf_jsintl.c), en-US and UTC by
+         * default: 1/15/2026, 10:05:00 AM (the old inline en-US form
+         * printed 0001/0015/2026, 0010:05:00 AM: put_year pads to four) */
+        return js_intl_date_locale(vm, date_tv(vm, thisv), m == 7 ? 0 : m == 5 ? 1 : 2, JARG(0), JARG(1));
     } else {
         if (m == 4) {
             for (k = 0; k < 3; k++) b[n++] = k_days[3 * f[7] + k];

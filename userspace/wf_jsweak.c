@@ -86,13 +86,27 @@ static uint32_t wk_live(js_vm_t *vm, uint32_t b) {
 }
 
 /* room for one more entry in the table of o (x0): drop the free slots,
- * double when more than half is live; 0 after a RangeError */
+ * double when more than half is live; 0 after a RangeError. Lot 150:
+ * when at most half is live the table is compacted in place: a session
+ * that keeps making temporary keys no longer leaves one dead table per
+ * run (and big tables no longer move around the heap) */
 static uint32_t wk_room(js_vm_t *vm, uint32_t o) {
     uint32_t b = JOBJ(vm, o)->x0, live, cap, nb, i, j = 0;
     js_weak_t *h = (js_weak_t *)JPTR(vm, b);
     if (h->used < h->cap) return b;
     live = wk_live(vm, b);
     cap = h->cap;
+    if (live * 2u < cap) {
+        for (i = 0; i < h->used; i++) {
+            js_weak_ent_t *e = JWEAK_ENT(vm, b) + i;
+            if (e->k.t == JT_EMPTY) continue;
+            if (j != i) JWEAK_ENT(vm, b)[j] = *e;
+            j++;
+        }
+        for (i = j; i < h->used; i++) JWEAK_ENT(vm, b)[i].k.t = JT_EMPTY;
+        h->used = j;
+        return b;
+    }
     if (live * 2u >= cap) cap *= 2u;
     if (live >= WK_MAX || cap > WK_MAX) cap = WK_MAX;
     if (live >= cap) { js_throw_err(vm, JE_RANGE, "weak collection full (the guest keeps 16384 entries)"); return 0; }

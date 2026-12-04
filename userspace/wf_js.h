@@ -23,7 +23,17 @@
  * arena but length and every index count UTF-16 code units
  * (wf_jsu16.c).
  *
- * What it is not: no async generators, for await, Proxy, typed arrays, getters on arbitrary built-ins, labels on
+ * Lot 115 also adds async generators, for await, Proxy and Reflect,
+ * WeakMap/WeakSet/WeakRef/FinalizationRegistry (wf_jsweak.c, wf_jsproxy.c).
+ *
+ * Lot 150 adds ArrayBuffer, the nine typed arrays and DataView
+ * (wf_jstyped.c; 1 MiB per buffer, no BigInt64 kinds, no resizable or
+ * detached buffers), TextEncoder/TextDecoder (wf_jstext.c: utf-8,
+ * utf-16le/be, windows-1252) and an Intl subset (wf_jsintl.c: five
+ * locales written out by hand, UTC only) behind Number.toLocaleString,
+ * String.localeCompare and Date.toLocale*String.
+ *
+ * What it is not: no getters on arbitrary built-ins, labels on
  * blocks, with, eval, or tail calls. String comparison (<, sort) orders
  * UTF-8 bytes, which differs from UTF-16 order only between astral
  * characters and U+E000..U+FFFF; case mapping covers ASCII and the
