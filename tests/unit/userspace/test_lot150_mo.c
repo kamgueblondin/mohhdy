@@ -11,8 +11,11 @@
  * replaceWith, outerHTML, a fragment insert), with previousSibling and
  * nextSibling of the changed range, attribute names and old values, the
  * option checks of observe(), takeRecords(), disconnect(), subtree, and
- * the microtask order against promises. The last test checks that the
- * crypto errors of a page (wf_jscrypto.c) are the realm's DOMException. */
+ * the microtask order against promises. The last tests check that the
+ * crypto errors of a page (wf_jscrypto.c) are the realm's DOMException
+ * and the page side of Blob (wf_jsblob.c): URL.createObjectURL and a
+ * fetch of the blob: URL, Response.blob/arrayBuffer/bytes, a Blob or a
+ * typed array as a fetch body (its type, or no Content-Type at all). */
 #include "../../framework/unity.h"
 #include <string.h>
 #include <stdio.h>
@@ -248,6 +251,53 @@ static void test_crypto_errors_are_dom_exceptions(void) {
            "true TypeMismatchError 17|true QuotaExceededError 22|true NotSupportedError");
 }
 
+/* the request hook of the blob tests: answers what it got */
+static int echo_fetch(void *ctx, wf_jsreq_t *r) {
+    (void)ctx;
+    r->len = snprintf(r->out, (size_t)r->out_max, "%s ct=%s n=%d", r->method, r->ctype ? r->ctype : "none", r->body ? r->body_len : -1);
+    r->status = 200;
+    r->truncated = 0;
+    snprintf(r->ctype_out, sizeof(r->ctype_out), "text/plain");
+    snprintf(r->final_url, sizeof(r->final_url), "%s", r->url);
+    return 0;
+}
+
+static void test_blob_urls_in_a_page(void) {
+    EXPECT("<script>"
+           "var b=new Blob(['{\"a\":1}'],{type:'application/json'}),u=URL.createObjectURL(b);"
+           "console.log(u.slice(0,26),u.length,/^blob:http:\\/\\/10\\.0\\.2\\.2:8067\\/[0-9a-f-]{36}$/.test(u));"
+           "fetch(u).then(function(r){console.log(r.status,r.ok,r.headers.get('content-type'));return r.json();})"
+           ".then(function(j){console.log(j.a);URL.revokeObjectURL(u);return fetch(u);})"
+           ".catch(function(e){console.log(e.name);});"
+           "try{URL.createObjectURL('x');}catch(e){console.log(e.name);}"
+           "</script>",
+           "blob:http://10.0.2.2:8067/ 62 true|TypeError|200 true application/json|1|TypeError");
+}
+
+static void test_response_bytes(void) {
+    EXPECT("<script>"
+           "var r=new Response(new Blob(['ab'],{type:'X/Y'}));console.log(r.headers.get('content-type'));"
+           "r.blob().then(function(b){console.log(b instanceof Blob,b.type,b.size);return r.arrayBuffer();})"
+           ".catch(function(e){console.log(e.name,e.message);});"
+           "var q=new Response(new Uint8Array([1,2,3]));console.log(q.headers.get('content-type'));"
+           "q.arrayBuffer().then(function(a){console.log(a instanceof ArrayBuffer,a.byteLength);});"
+           "new Response('\u00e9').bytes().then(function(y){console.log(y instanceof Uint8Array,y.join(','));});"
+           "</script>",
+           "x/y|null|true x/y 2|true 3|true 195,169|"
+           "TypeError Failed to execute 'arrayBuffer' on 'Response': body stream already read");
+}
+
+static void test_blob_and_typed_bodies(void) {
+    wf_jspage_set_fetch(echo_fetch, 0);
+    EXPECT("<script>"
+           "var o=[];function t(b){return fetch('/echo',{method:'POST',body:b}).then(function(r){return r.text();});}"
+           "Promise.all([t(new Blob(['abc'],{type:'text/csv'})),t(new Blob(['ab'])),t(new Uint8Array([1,2,3,4])),t('hi')])"
+           ".then(function(a){console.log(a.join('|'));});"
+           "</script>",
+           "POST ct=text/csv n=3|POST ct=none n=2|POST ct=none n=4|POST ct=text/plain;charset=UTF-8 n=2");
+    wf_jspage_set_fetch(0, 0);
+}
+
 /* the page the guest opens in tests/scripts/test_qemu_lot150.py
  * (tests/fixtures/lot150/app.html, served by scripts/lot67_web_server.py)
  * gives the same line on the host */
@@ -268,7 +318,7 @@ static void test_guest_fixture_page(void) {
     }
     TEST_ASSERT_TRUE(n > 0);
     EXPECT(g_page, "js150 mo childList+2 attributes:title typed 0,1 0.1000 258 2 text 5 h\303\251 intl 1.234,5 1,234.5 "
-                   "sha ba7816bf uuid 36 4 items 3");
+                   "sha ba7816bf uuid 36 4 blob 3 text/plain data:text/plain;base64,YWJj abc items 3");
 }
 
 int main(void) {
@@ -289,6 +339,9 @@ int main(void) {
     RUN_TEST(test_parser_and_unobserved_pages_are_quiet);
     RUN_TEST(test_queue_is_bounded);
     RUN_TEST(test_crypto_errors_are_dom_exceptions);
+    RUN_TEST(test_blob_urls_in_a_page);
+    RUN_TEST(test_response_bytes);
+    RUN_TEST(test_blob_and_typed_bodies);
     RUN_TEST(test_guest_fixture_page);
     unity_print_results();
     unity_cleanup();

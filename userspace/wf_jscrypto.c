@@ -343,20 +343,27 @@ void js_crypto_random(js_vm_t *vm, uint8_t *out, uint32_t n) {
 /* ---- errors ---- */
 
 /* a DOMException (the page realm has the constructor), else an Error
- * with the same name, message and code */
-static jv throw_dom(js_vm_t *vm, const char *msg, const char *name, int code) {
+ * with the same name, message and code (shared with wf_jsblob.c) */
+uint32_t js_dom_error(js_vm_t *vm, const char *msg, const char *name, int code) {
     jv ctor = js_get_c(vm, jv_obj(vm->global), "DOMException"), proto;
     uint32_t e;
     vm->ctl = 0;
     proto = ctor.t == JT_OBJ ? js_get_c(vm, ctor, "prototype") : jv_undef();
     vm->ctl = 0;
     e = js_obj_new(vm, JS_CLASS_ERROR, proto.t == JT_OBJ ? proto.a : vm->p_err[JE_ERROR]);
-    if (!e) return jv_undef();
+    if (!e) return 0;
     js_define(vm, e, vm->s_message, jv_str(js_str_c(vm, msg)), P_HIDDEN);
     js_define(vm, e, vm->s_name, jv_str(js_str_c(vm, name)), P_HIDDEN);
     js_define_c(vm, e, "code", jv_int(code), P_HIDDEN);
-    return js_throw(vm, jv_obj(e));
+    return e;
 }
+
+jv js_throw_dom(js_vm_t *vm, const char *msg, const char *name, int code) {
+    uint32_t e = js_dom_error(vm, msg, name, code);
+    return e ? js_throw(vm, jv_obj(e)) : jv_undef();
+}
+
+#define throw_dom js_throw_dom
 
 static int put_dec(char *b, int i, uint32_t v) {
     char t[12];

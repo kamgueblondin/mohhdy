@@ -380,6 +380,44 @@ static void getter(js_vm_t *vm, uint32_t proto, const char *name, js_native_fn f
     if (g) js_define_accessor(vm, proto, KEY(vm, name), g, 0, P_CONF);
 }
 
+/* ---- Lot 150: for Blob, File and FileReader (wf_jsblob.c) ---- */
+
+/* the UTF-8 bytes of string s as a USVString (a lone surrogate becomes
+ * U+FFFD): writes at most cap bytes to out (out may be 0) and returns
+ * the full length */
+uint32_t js_text_utf8(js_vm_t *vm, uint32_t s, uint8_t *out, uint32_t cap) {
+    const uint8_t *p = (const uint8_t *)JSTR(vm, s)->s;
+    uint32_t n = JSTR(vm, s)->len, i, total = 0;
+    uint8_t q[4];
+    int sl, un, w, k;
+    for (i = 0; i < n; i += (uint32_t)sl) {
+        w = enc_seq(p, n, i, q, &sl, &un);
+        for (k = 0; k < w; k++, total++) if (out && total < cap) out[total] = q[k];
+    }
+    return total;
+}
+
+/* the WHATWG "decode" of FileReader.readAsText: a BOM picks the
+ * encoding (and is dropped), else the label when it names one the guest
+ * has, else UTF-8; never fatal. 0 when out of memory. */
+uint32_t js_text_decode(js_vm_t *vm, const uint8_t *in, uint32_t n, const char *label, int ll) {
+    js_sb_t b;
+    uint8_t tail[4];
+    int nt, enc = ENC_UTF8;
+    if (label && ll > 0) {
+        int e = enc_of_label(label, ll);
+        if (e >= 0) enc = e;
+    }
+    if (n >= 3 && in[0] == 0xEF && in[1] == 0xBB && in[2] == 0xBF) { enc = ENC_UTF8; in += 3; n -= 3; }
+    else if (n >= 2 && in[0] == 0xFF && in[1] == 0xFE) { enc = ENC_UTF16LE; in += 2; n -= 2; }
+    else if (n >= 2 && in[0] == 0xFE && in[1] == 0xFF) { enc = ENC_UTF16BE; in += 2; n -= 2; }
+    js_sb_init(vm, &b);
+    if (enc == ENC_UTF8) dec_utf8(vm, &b, in, n, 0, 0, tail, &nt);
+    else if (enc == ENC_W1252) dec_w1252(vm, &b, in, n);
+    else dec_utf16(vm, &b, in, n, enc == ENC_UTF16BE, 0, 0, tail, &nt);
+    return js_sb_finish(vm, &b);
+}
+
 int js_text_init(js_vm_t *vm) {
     vm->p_textenc = text_class(vm, "TextEncoder", textenc_ctor, 0);
     vm->p_textdec = text_class(vm, "TextDecoder", textdec_ctor, 0);

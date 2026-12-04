@@ -19,6 +19,13 @@ web APIs of the lot, in one boot at scale 4 (1x).
    crypto.randomUUID().length, a typed-array reduce and
    TextEncoder().encode().length, and two randomUUID() draws differ
    (the guest seeds the generator from its entropy, wf_guest_random).
+4. The window chrome of the text editor app (/edit, an app slot that
+   the Lot 88 chrome test, which opens Fichiers, never reached):
+   through the USB tablet, the close button is where the guest's hit
+   test puts it, maximize toggles and restores the same rect, the grip
+   grows (clamped), shrinks by exactly 100 x 60 and comes back, and
+   close closes it; the chat window goes through the same checks first
+   (test_qemu_lot88_chrome.window_chrome, one shared chrome path).
 """
 from __future__ import print_function
 
@@ -39,6 +46,7 @@ os.environ.setdefault("OVERLAY_DISK", os.path.join(LOGS, "qemu-lot150-overlay.im
 import test_qemu_osui_gui as g  # noqa: E402
 import test_qemu_lot67_web as lw  # noqa: E402
 import test_qemu_lot88 as l88  # noqa: E402  (boot, stop, need, refuse, keep_log)
+import test_qemu_lot88_chrome as chrome  # noqa: E402
 
 ROOT = g.ROOT
 SRV_LOG = os.path.join(g.LOG_DIR, "lot150-web-server.log")
@@ -95,11 +103,11 @@ def step_page_js(mon, proc, u):
     lw.run(mon, proc, "web-open %s/lot150/app.html" % u, "osui web page sections", fail=["error="])
     read = lw.run(mon, proc, "web-read", "end150", 30)
     need(read, ["js150 mo childList+2 attributes:title typed 0,1 0.1000 258 2 text 5 ",
-                " intl 1.234,5 1,234.5 sha ba7816bf uuid 36 4 items 3"], "web-read of the Lot 150 page")
+                " intl 1.234,5 1,234.5 sha ba7816bf uuid 36 4 blob 3 text/plain data:text/plain;base64,YWJj abc items 3"], "web-read of the Lot 150 page")
     refuse(read, ["js150 wait"], "web-read of the Lot 150 page")
     out = lw.run(mon, proc, "web-js status", "osui web-js on", 20)
     need(out, [" failed 0"], "web-js status after the Lot 150 page")
-    say("MutationObserver, typed arrays, TextEncoder, Intl and crypto ran in the page script")
+    say("MutationObserver, typed arrays, TextEncoder, Intl, crypto and Blob ran in the page script")
 
 
 def js(mon, proc, code, want):
@@ -113,7 +121,23 @@ def step_repl(mon, proc):
     js(mon, proc, "new this['\\x55int8\\x41rray']([200,100,7]).reduce((a,b)=>a+b)", "307")
     js(mon, proc, "new this['\\x54ext\\x45ncoder']().encode('abc').length", "3")
     js(mon, proc, UUID + "()!=" + UUID + "()", "true")
-    say("the js REPL has crypto, typed arrays and TextEncoder")
+    js(mon, proc, "new this['\\x42lob'](['ab',new this['\\x55int8\\x41rray']([1])]).size", "3")
+    js(mon, proc, "typeof this['\\x46ile\\x52eader']=='function'", "true")
+    say("the js REPL has crypto, typed arrays, TextEncoder, Blob and FileReader")
+
+
+def step_gui(qmp, mon, proc):
+    g.send_command_until(mon, "gui", "osui gui live", proc, wait_prompt=False)
+    g.wait_for(proc, "OSUI-SNAP", g.CMD_TIMEOUT)
+    time.sleep(1.5)
+    chat = chrome.window_chrome(qmp, mon, proc, "chat")
+    g.send_command_until(mon, "/edit /hello.txt", "osui edit open file=/hello.txt", proc, mode="getc",
+                         wait_prompt=False)
+    time.sleep(2.0)
+    edit = chrome.window_chrome(qmp, mon, proc, "app")
+    if edit["q"] != chat["q"] or edit["q"] != 4:
+        raise RuntimeError("editor chrome scale q=%d, chat q=%d (want 4 at 1x)" % (edit["q"], chat["q"]))
+    say("the editor window has the shared chrome: maximize, grip resize and close at q=%d" % edit["q"])
 
 
 def boot(hp):
@@ -125,6 +149,7 @@ def boot(hp):
         step_tables(mon, proc)
         step_page_js(mon, proc, u)
         step_repl(mon, proc)
+        step_gui(qmp, mon, proc)
     finally:
         l88.stop(proc, mon, qmp)
         l88.keep_log("qemu-lot150-serial-1x.log")

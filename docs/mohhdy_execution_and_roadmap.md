@@ -12,7 +12,9 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 US-031 web compatibility and JavaScript bundle: typed arrays
 and DataView, TextEncoder/TextDecoder, Intl (five locales, UTC),
 MutationObserver, crypto.getRandomValues / randomUUID /
-subtle.digest (guest entropy), weak tables compacted in place,
+subtle.digest (guest entropy), Blob / File / FileReader and
+blob: URLs, Response.blob/arrayBuffer/bytes, the editor window
+in the shared chrome check, weak tables compacted in place,
 and a table directly inside a table, section or row laid out
 after the outer table (no more "table child refused"). US-031
 partial, phase3_complete=false. /web/lot150.html and

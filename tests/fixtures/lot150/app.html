@@ -30,9 +30,19 @@ var uuid = crypto.randomUUID();
 var sha = crypto.subtle.digest('SHA-256', new TextEncoder().encode('abc')).then(function (buf) {
   return Array.from(new Uint8Array(buf).slice(0, 4), function (x) { return x.toString(16).padStart(2, '0'); }).join('');
 });
-Promise.all([seen, sha]).then(function (r) {
+// Blob, FileReader and a fetch of a blob: URL
+var blobPart = new Promise(function (done) {
+  var bl = new Blob(['ab', new Uint8Array([99])], { type: 'Text/Plain' }), fr = new FileReader();
+  fr.onload = function () {
+    fetch(URL.createObjectURL(bl)).then(function (r) { return r.text(); }).then(function (t) {
+      done('blob ' + bl.size + ' ' + bl.type + ' ' + fr.result + ' ' + t);
+    });
+  };
+  fr.readAsDataURL(bl);
+});
+Promise.all([seen, sha, blobPart]).then(function (r) {
   var line = 'js150 mo ' + r[0] + ' ' + parts.join(' ') + ' sha ' + r[1] + ' uuid ' + uuid.length + ' ' + uuid.charAt(14) +
-    ' items ' + list.children.length;
+    ' ' + r[2] + ' items ' + list.children.length;
   out.textContent = line;
   console.log(line);
 });

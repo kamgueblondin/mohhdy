@@ -434,6 +434,19 @@ static uint32_t fd_multipart(js_vm_t *vm, uint32_t list) {
 int js_api_body(js_vm_t *vm, jv body, uint32_t *str, const char **ctype) {
     static char ct[96];
     jv l;
+    if (js_is_blob(vm, body) || js_is_buffer_source(vm, body)) {     /* Lot 150: the bytes as they are */
+        uint32_t n, t = 0;
+        uint8_t *d = js_is_blob(vm, body) ? js_blob_bytes(vm, body, &n, &t) : js_buffer_bytes(vm, body, &n);
+        *str = js_str_new(vm, d ? (const char *)d : "", d ? (int)n : 0);
+        *ctype = 0;
+        if (t && JSTR(vm, t)->len && JSTR(vm, t)->len < sizeof(ct)) {
+            uint32_t i;
+            for (i = 0; i < JSTR(vm, t)->len; i++) ct[i] = JSTR(vm, t)->s[i];
+            ct[i] = 0;
+            *ctype = ct;
+        }
+        return 1;
+    }
     if (is_of(vm, body, g_p_usp)) {
         l = hget(vm, body, "__l");
         if (!jv_is_obj(l)) return 0;
@@ -1101,6 +1114,7 @@ static char g_sp[WF_JSAPI_STORE_BYTES], g_sp_tmp[WF_JSAPI_STORE_BYTES];
 static char g_sorg[WF_JSAPI_STORE_ORIGINS][96];
 static uint32_t g_sage[WF_JSAPI_STORE_ORIGINS], g_sclock;
 static int g_slot = -1;     /* the origin slot of the page */
+static char g_origin[96];   /* Lot 150: the page origin ("" opaque: blob URLs say null) */
 
 void js_api_store_reset(void) {
     int i;
@@ -1390,6 +1404,22 @@ static int accessor(js_vm_t *vm, uint32_t proto, const char *name, js_native_fn 
     return js_define_accessor(vm, proto, akey(vm, name), g, s, P_CONF) ? 0 : -1;   /* 1 on success */
 }
 
+/* Lot 150: URL.createObjectURL(blob) (0) and revokeObjectURL(url) (1) */
+static jv url_object_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
+    uint32_t u;
+    (void)thisv;
+    if (argc < 1) return js_throw_err(vm, JE_TYPE, magic ? "Failed to execute 'revokeObjectURL' on 'URL': 1 argument required, but only 0 present."
+                                                         : "Failed to execute 'createObjectURL' on 'URL': 1 argument required, but only 0 present.");
+    if (magic) {
+        uint32_t s = js_to_string(vm, argv[0]);
+        JCK(vm);
+        js_blob_url_revoke(vm, jv_str(s));
+        return jv_undef();
+    }
+    u = js_blob_url_create(vm, argv[0], g_origin);
+    return u ? jv_str(u) : jv_undef();
+}
+
 int js_api_init(js_vm_t *vm, const char *page_url) {
     static const char *const pn[] = { "append", "delete", "get", "getAll", "has", "set", "sort", "toString", "forEach",
                                       "keys", "values", "entries", 0 };
@@ -1422,6 +1452,8 @@ int js_api_init(js_vm_t *vm, const char *page_url) {
     c = js_ctor_new(vm, "URL", url_ctor, 1, g_p_url);
     if (!c) return -1;
     js_def_native(vm, c, "canParse", url_ctor, 1, 1);
+    js_def_native(vm, c, "createObjectURL", url_object_fn, 1, 0);     /* Lot 150: blob: URLs (wf_jsblob.c) */
+    js_def_native(vm, c, "revokeObjectURL", url_object_fn, 1, 1);
     for (i = 0; sn[i]; i++) js_def_native(vm, g_p_storage, sn[i], storage_fn, sa[i], (uint32_t)i);
     if (accessor(vm, g_p_storage, "length", storage_fn, 0, 5) != 0) return -1;
     if (!js_ctor_new(vm, "Storage", illegal_ctor, 0, g_p_storage)) return -1;    /* new Storage() is refused */
@@ -1445,18 +1477,19 @@ int js_api_init(js_vm_t *vm, const char *page_url) {
     if (!js_ctor_new(vm, "DOMException", domexc_ctor, 0, g_p_domexc)) return -1;
     /* the storage origin: scheme, host and port of the page */
     g_slot = -1;
+    g_origin[0] = 0;
     if (page_url && url_parse(page_url, alen(page_url), 0, &g_u) == 0 && g_u.special && !s_same(g_u.scheme, "file")) {
-        static char o[96];
+        char *o = g_origin;
         o[0] = 0;
-        s_put(o, (int)sizeof(o), g_u.scheme, alen(g_u.scheme));
-        if (alen(o) + 3 + alen(g_u.host) + 7 < (int)sizeof(o)) {
+        s_put(o, (int)sizeof(g_origin), g_u.scheme, alen(g_u.scheme));
+        if (alen(o) + 3 + alen(g_u.host) + 7 < (int)sizeof(g_origin)) {
             int k = alen(o), j;
             o[k++] = ':'; o[k++] = '/'; o[k++] = '/';
             for (j = 0; g_u.host[j]; j++) o[k++] = g_u.host[j];
             if (g_u.port[0]) { o[k++] = ':'; for (j = 0; g_u.port[j]; j++) o[k++] = g_u.port[j]; }
             o[k] = 0;
             g_slot = store_slot(o);
-        }
+        } else o[0] = 0;
     }
     return vm->ctl ? -1 : 0;
 }

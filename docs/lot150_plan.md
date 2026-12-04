@@ -99,6 +99,31 @@ formed but predictable, and js_crypto_seeded() says so.
 Not done: the rest of SubtleCrypto (encrypt, sign, importKey,
 deriveBits), CryptoKey, the secure-context gate.
 
+### JavaScript: Blob, File, FileReader and blob: URLs (wf_jsblob.c)
+
+Blob (parts: strings as UTF-8 with lone surrogates as U+FFFD,
+BufferSources, blobs; type lowercased, dropped when not printable
+ASCII; size, slice with negative and swapped bounds, text,
+arrayBuffer, bytes), File (name, lastModified, Date.now when not
+given), FileReader (readAsArrayBuffer, readAsBinaryString,
+readAsText with BOM sniffing then the label then UTF-8,
+readAsDataURL with application/octet-stream for an untyped blob;
+readyState, result, error, abort; loadstart, progress, load,
+loadend in one microtask; abort and loadend at once from abort();
+InvalidStateError while busy; the on* handlers take their place
+among the addEventListener listeners as in HTML; once and
+handleEvent). One blob holds at most 1 MiB (the ArrayBuffer cap).
+In pages: URL.createObjectURL / revokeObjectURL
+(blob:<origin>/<uuid>, "null" for an opaque origin; at most 256
+live URLs), fetch of a blob: URL answers from memory (200, the
+blob type; a revoked URL is a network error), Response.blob,
+arrayBuffer and bytes, and a Blob or BufferSource as a fetch or
+Response body (the blob type, or no Content-Type).
+
+Not done: Blob.stream (no ReadableStream), Response.formData,
+FileReader on a blob larger than 1 MiB, blob: URLs in img or
+iframe src.
+
 ### JavaScript runtime fixes
 
 - Weak tables (WeakMap, WeakSet, WeakRef, FinalizationRegistry)
@@ -126,27 +151,37 @@ outer table and turn them into body text).
 ## Tests
 
 Host (make test-all): test_lot150_typed.c, test_lot150_text.c,
-test_lot150_intl.c and test_lot150_crypto.c compare console lines
-with what node v24 prints for the same source (expectations
-produced by node, TZ=UTC); test_lot150_mo.c runs pages through
-wf_jspage_run with expectations written from the WHATWG DOM
-record steps; test_lot150_engine.c covers the nested tables.
+test_lot150_intl.c, test_lot150_crypto.c and the Blob/File part
+of test_lot150_blob.c compare console lines with what node v24
+prints for the same source (expectations produced by node,
+TZ=UTC); the FileReader cases of test_lot150_blob.c are written
+from the File API (node has no FileReader); test_lot150_mo.c
+runs pages through wf_jspage_run with expectations written from
+the WHATWG DOM record steps, plus blob: URLs, Response bytes and
+Blob bodies through a request hook; test_lot150_engine.c covers
+the nested tables.
 
 QEMU (make qemu-lot150, CI job lot150-nested-tables-web-apis):
 one boot at scale 4. web-inspect of /web/lot150.html (the two
 inner tables are laid out below the outer one, in order, with no
 diagnostic); web-js on and /lot150/app.html
 (tests/fixtures/lot150/app.html) shows the MutationObserver,
-typed array, TextEncoder, Intl and crypto line that the host test
-also checks; the js REPL answers randomUUID, a typed-array reduce
-and TextEncoder, and two randomUUID draws differ.
+typed array, TextEncoder, Intl, crypto and Blob (FileReader data
+URL, fetch of a blob: URL) line that the host test also checks;
+the js REPL answers randomUUID, a typed-array reduce,
+TextEncoder, a Blob size and FileReader, and two randomUUID draws
+differ. GUI: the chat window and the editor window (/edit) pass
+the shared chrome check of Lot 88 (maximize, grip resize clamped
+to the screen, close) at text scale q=4, the same scale for
+both.
 
 ## Not in this lot
 
 US-068/US-073, US-076, US-080 and US-081 are unchanged and stay
 partial. US-078 and US-097 stay simule. The window chrome tests
 of Lot 88 (every window type at 1x and 2x) and the text scale
-test are unchanged.
+test are unchanged; Lot 150 adds the editor window to the chrome
+check at 1x only.
 
 ## First gap for Lot 151
 

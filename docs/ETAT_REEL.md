@@ -17,21 +17,26 @@
   es-ES; UTC only), crypto.getRandomValues, crypto.randomUUID and
   crypto.subtle.digest (SHA-1/256/384/512). Page scripts also have
   MutationObserver (records delivered in one microtask, one
-  childList record per compound change). The random bytes come
+  childList record per compound change), Blob, File and
+  FileReader (in pages also URL.createObjectURL, fetch of blob:
+  URLs, Response.blob/arrayBuffer/bytes, Blob and typed-array
+  bodies). The random bytes come
   from a ChaCha20 generator seeded with the guest entropy
   (RDRAND, else the TSC-jitter pool); the host unit tests run it
   unseeded.
 - The engine lays out a table directly inside a table, tbody,
   thead, tfoot or tr right after the outer table (HTML parser
   semantics) instead of a 0x0 "table child refused" box.
-- Proof: make test-all (test_lot150_typed, _text, _intl, _crypto
-  against node v24 output; _mo against the WHATWG record steps;
-  _engine), make qemu-lot150 (one boot, scale 4).
+- Proof: make test-all (test_lot150_typed, _text, _intl, _crypto,
+  _blob against node v24 output, FileReader from the File API;
+  _mo against the WHATWG record steps; _engine), make qemu-lot150
+  (one boot, scale 4; the editor window passes the shared chrome
+  check at q=4).
 - Not covered (honest): rows after a nested table stay in the
   outer table (first gap for Lot 151); MutationObserver transient
   registrations; BigInt typed arrays, Float16Array, resizable or
   detached buffers; the rest of SubtleCrypto and the secure
-  context gate; other Intl locales and time zones; garbage
+  context gate; Blob.stream and Response.formData; other Intl locales and time zones; garbage
   collection runs only between scripts. US-068/US-073, US-076,
   US-080 and US-081 unchanged (partial); US-078 and US-097 stay
   simule.

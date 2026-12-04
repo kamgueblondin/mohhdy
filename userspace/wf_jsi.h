@@ -29,7 +29,9 @@ enum {
     JS_CLASS_TEXTENC, JS_CLASS_TEXTDEC,      /* Lot 150: wf_jstext.c */
     JS_CLASS_INTL,                           /* Lot 150: wf_jsintl.c (x0 kind, x1 options record) */
     JS_CLASS_MUTOBS,                         /* Lot 150: wf_jsmo.c (x0 callback, x1 registrations, x2 queue) */
-    JS_CLASS_CRYPTO                          /* Lot 150: wf_jscrypto.c (x0 0 crypto / 1 subtle, x1 the subtle object) */
+    JS_CLASS_CRYPTO,                         /* Lot 150: wf_jscrypto.c (x0 0 crypto / 1 subtle, x1 the subtle object) */
+    JS_CLASS_BLOB,                           /* Lot 150: wf_jsblob.c (x0 bytes ArrayBuffer, x1 type, x2 File record or 0) */
+    JS_CLASS_FREADER                         /* Lot 150: wf_jsblob.c (x0 readyState, x1 read generation, x2 record) */
 };
 
 typedef struct { uint32_t len; uint32_t hash; uint32_t interned; char s[4]; } js_str_t;
@@ -285,6 +287,7 @@ struct js_vm {
     uint32_t p_textenc, p_textdec;
     uint32_t p_intl[8];
     uint32_t p_mutobs, p_mutrec, mo_list;   /* Lot 150: wf_jsmo.c (the observers with registrations) */
+    uint32_t p_blob, p_file, p_freader, p_progress, fr_pending, blob_urls;   /* Lot 150: wf_jsblob.c */
     uint32_t p_agen;                      /* Lot 115: async generator objects (wf_jsco.c) */
     /* Lot 115: arena reclaim (wf_jsgc.c) */
     uint32_t gc_bits, gc_bitmap_bytes;    /* the payload start bitmap */
@@ -560,9 +563,21 @@ void js_crypto_entropy(const uint8_t *seed, int n);   /* the host's entropy: mix
 int js_crypto_seeded(void);                           /* 0: unseeded, the values are predictable */
 void js_crypto_random(js_vm_t *vm, uint8_t *out, uint32_t n);
 int js_crypto_hash(int alg, const uint8_t *d, uint32_t n, uint8_t *out);   /* 1 SHA-1 .. 4 SHA-512 */
+uint32_t js_dom_error(js_vm_t *vm, const char *msg, const char *name, int code);   /* DOMException or Error */
+jv js_throw_dom(js_vm_t *vm, const char *msg, const char *name, int code);
 void js_chacha20_block(const uint8_t key[32], uint32_t ctr, const uint8_t nonce[12], uint8_t out[64]);
 /* ---- wf_jstext.c (Lot 150) ---- */
 int js_text_init(js_vm_t *vm);
+uint32_t js_text_utf8(js_vm_t *vm, uint32_t s, uint8_t *out, uint32_t cap);   /* USVString UTF-8, full length */
+uint32_t js_text_decode(js_vm_t *vm, const uint8_t *in, uint32_t n, const char *label, int ll);   /* BOM sniffing */
+/* ---- wf_jsblob.c (Lot 150) ---- */
+int js_blob_init(js_vm_t *vm);
+int js_is_blob(js_vm_t *vm, jv v);
+uint8_t *js_blob_bytes(js_vm_t *vm, jv v, uint32_t *len, uint32_t *type);    /* type: string ref */
+uint32_t js_blob_new(js_vm_t *vm, const uint8_t *d, uint32_t n, const char *type, int tl);   /* 0 after a throw */
+uint32_t js_blob_url_create(js_vm_t *vm, jv blob, const char *origin);       /* "blob:origin/uuid" */
+void js_blob_url_revoke(js_vm_t *vm, jv url);
+int js_blob_url_lookup(js_vm_t *vm, uint32_t url, jv *blob);                 /* 1 when registered */
 /* ---- wf_jsintl.c (Lot 150) ---- */
 int js_intl_init(js_vm_t *vm);
 /* Number.prototype.toLocaleString(locales, options) through Intl.NumberFormat */
