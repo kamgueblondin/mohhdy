@@ -7,6 +7,22 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
+### Lot 151 (5 December 2026, base d95afe7, PR 310)
+
+US-031 web compatibility and JavaScript bundle: the outer table
+ends at a nested table (the later rows become body content after
+the inner table), WHATWG Streams (ReadableStream, WritableStream,
+TransformStream, queuing strategies, TextEncoderStream and
+TextDecoderStream), Blob.stream and Response.body, a stream as a
+Response body, Response.formData and FormData File values,
+SubtleCrypto secret-key algorithms (HMAC, AES-GCM/CBC/CTR/KW,
+PBKDF2, HKDF, CryptoKey), Intl time zones (about 80 IANA zones,
+current rule for every year), and the editor window chrome
+checked at 2x. US-031 partial, phase3_complete=false.
+/web/lot151.html and /lot151/app.html (`make qemu-lot151`, CI
+job lot151-table-close-streams-chrome2x), host tests
+test_lot151_*.c, docs/lot151_plan.md.
+
 ### Lot 150 (4 December 2026, base 96af4a5, PR 309)
 
 US-031 web compatibility and JavaScript bundle: typed arrays
