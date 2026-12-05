@@ -15,13 +15,15 @@ action with the shared window chrome, in one boot at scale 8 (2x).
    the host.
 2. The shell (the same dispatch as the desktop terminal): gzip, gzip -l,
    gzip -t, zcat and gunzip on a file of the kernel VFS
-   (userspace/shell_gzip.c over the DEFLATE codec of the pages).
+   (userspace/shell_gzip.c over the DEFLATE codec of the pages), then
+   tar -czf / -tf / -xvf on a tree (userspace/shell_tar.c, ustar).
 3. The js REPL answers CompressionStream, Iterator.from and
    ArrayBuffer.prototype.transfer.
 4. The desktop at 2x (q=8): the chat window's shared chrome (maximize
    and back, grip resize, minimize and dock restore, close), then the
-   file explorer opened on /z153 compresses and decompresses the file
-   with z (the shell's gzip / gunzip), then the same chrome on the
+   file explorer opened on /z153 archives a directory with z (the
+   shell's tar -czf), compresses and decompresses a file (gzip /
+   gunzip), refuses to extract over existing files, then the same chrome on the
    explorer (test_qemu_lot88_chrome.window_chrome, the one chrome path).
 """
 from __future__ import print_function
@@ -90,6 +92,21 @@ def step_shell(mon, proc):
     lw.run(mon, proc, "cat /z153/a.txt", TEXT, 20)
     lw.run(mon, proc, "zcat /z153/a.txt", "pas au format gzip", 20)
     say("gzip, gzip -l, gzip -t, zcat and gunzip round-trip a %d-byte file of the VFS" % n)
+    # (the harness types lower case only, so -C is spelled --directory)
+    # tar: a gzip-compressed ustar archive of the tree, listed, extracted
+    # elsewhere, and a second extraction that refuses to overwrite
+    lw.run(mon, proc, "mkdir /z153/dd", "mkdir ok", 20)
+    lw.run(mon, proc, "write /z153/dd/b.txt beta lot153", "write ok", 20)
+    lw.run(mon, proc, "mkdir /t153", "mkdir ok", 20)
+    out = lw.run(mon, proc, "tar -czf /t153/z.tgz /z153", "tar ok z.tgz 4 entrees ", 30, fail=["[ERROR]"])
+    out = lw.run(mon, proc, "tar -tf /t153/z.tgz", "tar ok 4 entrees (gzip)", 30, fail=["[ERROR]"])
+    need(out, ["z153/", "z153/dd/b.txt 12", "z153/a.txt %d" % n], "tar -tf")
+    out = lw.run(mon, proc, "tar -xvf /t153/z.tgz --directory=/t153", "tar ok 4 entrees extraites dans /t153", 30,
+                 fail=["[ERROR]"])
+    need(out, ["x z153/dd/b.txt"], "tar -xvf")
+    lw.run(mon, proc, "cat /t153/z153/dd/b.txt", "beta lot153", 20)
+    lw.run(mon, proc, "tar -xf /t153/z.tgz --directory /t153", "existe deja", 20)
+    say("tar -czf, -tf and -xvf moved a tree through a gzip ustar archive; re-extraction refused to overwrite")
 
 
 def js(mon, proc, code, want):
@@ -121,6 +138,16 @@ def gui_key(mon, proc, name, marker, label):
     say("%s -> %s" % (label, marker))
 
 
+def move_to(mon, proc, name, path):
+    """One arrow key, then i (info) logs the selected path."""
+    start = len(g.log_text())
+    g.send_key(mon, name)
+    time.sleep(0.3)
+    g.send_key(mon, "i")
+    g.wait_for(proc, "osui files info %s  fichier" % path, g.CMD_TIMEOUT, start)
+    say("explorer %s -> %s" % (name, path))
+
+
 def step_gui(qmp, mon, proc):
     g.send_command_until(mon, "gui", "osui gui live", proc, wait_prompt=False)
     g.wait_for(proc, "OSUI-SNAP", g.CMD_TIMEOUT)
@@ -131,16 +158,22 @@ def step_gui(qmp, mon, proc):
     chat = chrome.window_chrome(qmp, mon, proc, "chat", dock=docks[CHAT_DOCK])
     g.send_command_until(mon, "/files /z153", "osui files open dir=/z153", proc, mode="getc", wait_prompt=False)
     time.sleep(1.5)
-    # a.txt is the only entry: z compresses it, z again restores it
+    # entries: dd/ (selected), a.txt. z on dd: dd.tar.gz (tar -czf);
+    # up to a.txt: z compresses it, z again restores it; then z on the
+    # archive refuses to overwrite dd/b.txt (tar -xf checks every name first)
+    gui_key(mon, proc, "z", "osui files tar ok dd.tar.gz 2 entrees", "explorer [Zip] on the dd directory")
+    move_to(mon, proc, "up", "/z153/a.txt")
     gui_key(mon, proc, "z", "osui files gzip ok a.txt.gz", "explorer [Zip] on a.txt")
     gui_key(mon, proc, "z", "osui files gunzip ok a.txt", "explorer [Zip] on a.txt.gz")
+    move_to(mon, proc, "down", "/z153/dd.tar.gz")
+    gui_key(mon, proc, "z", "osui files tar: dd/b.txt: existe deja", "explorer [Zip] on dd.tar.gz")
     files = chrome.window_chrome(qmp, mon, proc, "app", dock=docks[FILES_DOCK])
     if files["q"] != 8 or chat["q"] != 8:
         raise RuntimeError("explorer chrome scale q=%d, chat q=%d (want 8 at 2x)" % (files["q"], chat["q"]))
     if files["btn"] != chrome.py_btn(files["title"], files["q"]) or files["btn"] <= chrome.BTN:
         raise RuntimeError("explorer button side %d at 2x (gfx_wm_btn %d, 1x %d)"
                            % (files["btn"], chrome.py_btn(files["title"], files["q"]), chrome.BTN))
-    say("the explorer zipped and unzipped through the shell's gzip; chat and explorer chrome at q=%d, btn %d"
+    say("the explorer archived, zipped and unzipped through the shell commands; chat and explorer chrome at q=%d, btn %d"
         % (files["q"], files["btn"]))
 
 

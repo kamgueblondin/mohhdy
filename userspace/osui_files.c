@@ -2,6 +2,7 @@
 #include "osui_files.h"
 #include "os_syscalls.h"
 #include "shell_gzip.h"
+#include "shell_tar.h"
 
 #define K_UP 30
 #define K_DOWN 31
@@ -165,26 +166,54 @@ static void z_out(const char *s) {
     g_zmsg[n] = 0;
 }
 
+static int ends_with(const char *s, const char *suf) {
+    int a = s_len(s), b = s_len(suf), i;
+    if (a < b) return 0;
+    for (i = 0; i < b; i++) if (s[a - b + i] != suf[i]) return 0;
+    return 1;
+}
+
+/* [Zip] / z: the shell's own commands on the selection (shell_gzip.c,
+ * shell_tar.c): a directory D becomes D.tar.gz (tar -czf), a D.tar.gz or
+ * D.tgz is extracted here (tar -xf), another .gz is gunzipped and any
+ * other file gzipped. The new name is selected after the refresh. */
 static void zip(osui_files_t *f) {
-    char path[FSOPS_PATH_MAX], args[1][128], name[OS_NAME_MAX + 4];
-    int n, rc, gz, k;
+    char path[FSOPS_PATH_MAX], args[3][128], name[OS_NAME_MAX + 8];
+    int n, rc, k, kind;   /* 0 gzip, 1 gunzip, 2 tar -czf, 3 tar -xf */
     if (!osui_files_selected(f, path, (int)sizeof(path))) { set_status(f, "rien de selectionne", 0); return; }
-    if (f->ent[f->sel].flags == OS_DIRENT_DIR) { set_status(f, "un dossier ne se compresse pas", 0); return; }
-    n = s_len(path);
-    gz = n > 3 && path[n - 3] == '.' && path[n - 2] == 'g' && path[n - 1] == 'z';
-    s_cpy(args[0], (int)sizeof(args[0]), fsops_basename(path));   /* relative to cwd */
+    s_cpy(name, (int)sizeof(name), fsops_basename(path));   /* relative to cwd */
+    n = s_len(name);
+    if (f->ent[f->sel].flags == OS_DIRENT_DIR) kind = 2;
+    else if (ends_with(name, ".tar.gz") || ends_with(name, ".tgz")) kind = 3;
+    else if (n > 3 && ends_with(name, ".gz")) kind = 1;
+    else kind = 0;
     g_zmsg[0] = 0;
-    rc = shz_run(f->io, f->cwd, gz ? SHZ_GUNZIP : SHZ_GZIP, args, 1, z_out, z_out);
+    if (kind == 2) {
+        s_cpy(args[0], (int)sizeof(args[0]), "-czf");
+        s_cpy(args[1], (int)sizeof(args[1]), name);
+        s_cat(args[1], (int)sizeof(args[1]), ".tar.gz");
+        s_cpy(args[2], (int)sizeof(args[2]), name);
+        rc = sht_run(f->io, f->cwd, args, 3, z_out, z_out);
+    } else if (kind == 3) {
+        s_cpy(args[0], (int)sizeof(args[0]), "-xf");
+        s_cpy(args[1], (int)sizeof(args[1]), name);
+        rc = sht_run(f->io, f->cwd, args, 2, z_out, z_out);
+    } else {
+        s_cpy(args[0], (int)sizeof(args[0]), name);
+        rc = shz_run(f->io, f->cwd, kind ? SHZ_GUNZIP : SHZ_GZIP, args, 1, z_out, z_out);
+    }
     s_cpy(f->status, (int)sizeof(f->status), g_zmsg);
     s_cpy(f->log, (int)sizeof(f->log), "osui files ");
     s_cat(f->log, (int)sizeof(f->log), g_zmsg);
     (void)osui_files_refresh(f);
     if (rc != 0) return;
-    /* select the new file: name.gz, or the name without .gz */
-    s_cpy(name, (int)sizeof(name), fsops_basename(path));
+    /* select the new entry: name.gz, name.tar.gz, or the name without
+     * its suffix (the extracted directory when the archive held one) */
     k = s_len(name);
-    if (gz) name[k - 3] = 0;
-    else s_cat(name, (int)sizeof(name), ".gz");
+    if (kind == 0) s_cat(name, (int)sizeof(name), ".gz");
+    else if (kind == 1) name[k - 3] = 0;
+    else if (kind == 2) s_cat(name, (int)sizeof(name), ".tar.gz");
+    else name[k - (ends_with(name, ".tgz") ? 4 : 7)] = 0;
     select_name(f, name);
 }
 

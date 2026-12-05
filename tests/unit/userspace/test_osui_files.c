@@ -180,8 +180,6 @@ static void test_zip_errors(void) {
     mfs_add("/home/bad.gz", 0, "nope", 4);
     osui_files_open(&F, &mfs_io, "/home");
     TEST_ASSERT_EQUAL_STRING("sub", F.ent[F.sel].name);
-    osui_files_key(&F, 'z');
-    TEST_ASSERT_EQUAL_STRING("un dossier ne se compresse pas", F.status);
     osui_files_key(&F, 31);                         /* down: bad.gz */
     TEST_ASSERT_EQUAL_STRING("bad.gz", F.ent[F.sel].name);
     osui_files_key(&F, 'z');
@@ -192,6 +190,53 @@ static void test_zip_errors(void) {
     osui_files_key(&F, 'z');
     TEST_ASSERT_EQUAL_STRING("gzip: readme.txt.gz: protege (initrd)", F.status);
     TEST_ASSERT_EQUAL(OSUI_FT_ZIP, osui_app_tool_hit(osui_files_toolbar, (int)(strstr(osui_files_toolbar, "Zip") - osui_files_toolbar)));
+    /* a directory archive that exists already */
+    mfs_reset();
+    mfs_add("/home/sub", 1, 0, 0);
+    mfs_add("/home/sub.tar.gz", 0, "x", 1);
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL_STRING("sub", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("tar: sub.tar.gz: existe deja", F.status);
+    TEST_ASSERT_EQUAL_STRING("sub", F.ent[F.sel].name);
+}
+
+/* z on a directory: D.tar.gz (the shell's tar -czf); z on the archive
+ * after D is gone: D comes back (tar -xf) and is selected */
+static void test_zip_directory_with_tar(void) {
+    char back[64];
+    mfs_reset();
+    mfs_add("/home/sub", 1, 0, 0);
+    mfs_add("/home/sub/a.txt", 0, "alpha\n", 6);
+    mfs_add("/home/sub/deep", 1, 0, 0);
+    mfs_add("/home/sub/deep/b.txt", 0, "beta\n", 5);
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL_STRING("sub", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL(0, strncmp(F.status, "tar ok sub.tar.gz 4 entrees ", 28));
+    TEST_ASSERT_NOT_NULL(strstr(F.status, "(tar 4096)"));
+    TEST_ASSERT_EQUAL(0, strncmp(F.log, "osui files tar ok sub.tar.gz 4 entrees ", 39));
+    TEST_ASSERT_EQUAL_STRING("sub.tar.gz", F.ent[F.sel].name);
+    TEST_ASSERT(mfs_find("/home/sub/deep/b.txt") >= 0);   /* the source stays */
+    /* remove the directory, then extract it again from the archive */
+    TEST_ASSERT_EQUAL(0, fsops_rm(&mfs_io, "/home/sub/deep/b.txt"));
+    TEST_ASSERT_EQUAL(0, fsops_rmdir(&mfs_io, "/home/sub/deep"));
+    TEST_ASSERT_EQUAL(0, fsops_rm(&mfs_io, "/home/sub/a.txt"));
+    TEST_ASSERT_EQUAL(0, fsops_rmdir(&mfs_io, "/home/sub"));
+    (void)osui_files_refresh(&F);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("tar ok 4 entrees extraites dans /home", F.status);
+    TEST_ASSERT_EQUAL_STRING("osui files tar ok 4 entrees extraites dans /home", F.log);
+    TEST_ASSERT_EQUAL_STRING("sub", F.ent[F.sel].name);
+    TEST_ASSERT_EQUAL(5, fsops_read(&mfs_io, "/home/sub/deep/b.txt", back, 64));
+    TEST_ASSERT(memcmp(back, "beta\n", 5) == 0);
+    /* a second extraction refuses to overwrite (down twice: notes.txt,
+     * then the archive) */
+    osui_files_key(&F, 31);
+    osui_files_key(&F, 31);
+    TEST_ASSERT_EQUAL_STRING("sub.tar.gz", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("tar: sub/deep/b.txt: existe deja", F.status);
 }
 
 int main(void) {
@@ -204,6 +249,7 @@ int main(void) {
     RUN_TEST(test_columns_follow_window_width);
     RUN_TEST(test_zip_and_unzip);
     RUN_TEST(test_zip_errors);
+    RUN_TEST(test_zip_directory_with_tar);
     unity_print_results();
     unity_cleanup();
     return (unity_stats.tests_failed == 0) ? 0 : 1;
