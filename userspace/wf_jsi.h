@@ -300,6 +300,7 @@ struct js_vm {
     uint32_t p_rstream, p_rreader, p_rctrl, p_wstream, p_wwriter, p_wctrl, p_tstream, p_tctrl;   /* Lot 151: wf_jsstream.c */
     uint32_t p_riter, p_cqs, p_bqs, p_textencs, p_textdecs;
     uint32_t p_rbctrl, p_byobreader, p_byobreq;   /* Lot 152: wf_jsstream.c byte streams */
+    uint32_t p_zcomp, p_zdecomp;          /* Lot 153: CompressionStream, DecompressionStream */
     uint32_t p_formdata;                  /* Lot 151: wf_jsform.c */
     uint32_t p_asignal, p_actrl, p_domexc, p_etarget, p_event, p_cevent; /* Lot 153: wf_jsabort.c */
     uint32_t p_iterproto, p_mapiter, p_setiter, p_striter, p_ithelper, p_itwrap, c_iterator; /* Lot 153: wf_jsiter.c */

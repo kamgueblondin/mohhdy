@@ -18,6 +18,11 @@
  * caller passes limit = distance (see wf_decode_body_inplace). */
 int wf_inflate(const uint8_t* in, int in_len, int* in_used, uint8_t* out, int out_cap, int* truncated);
 
+/* Lot 153: raw DEFLATE like wf_inflate, *status 0 done, 1 corrupt,
+ * 2 output full, 3 input ended before the last block; *in_used is set
+ * in every case (a partly used last byte counts as used). */
+int wf_inflate_ex(const uint8_t* in, int in_len, int* in_used, uint8_t* out, int out_cap, int* status);
+
 /* Decodes buf[0..len) (gzip or zlib/deflate) in place inside buf[0..cap).
  * Returns the decoded length or -1 (corrupt). *truncated is set when the
  * output did not fit or the input was itself cut short. */

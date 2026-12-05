@@ -199,6 +199,18 @@ int wf_inflate(const uint8_t* in, int in_len, int* in_used, uint8_t* out, int ou
     return inflate_core(in, in_len, in_used, out, out_cap, 0, truncated);
 }
 
+/* Lot 153: the same decoder with the reason of a stop kept apart, for
+ * DecompressionStream and the shell gunzip (wf_deflate.c): a corrupt
+ * stream, a full output and an input cut short are different errors. */
+int wf_inflate_ex(const uint8_t* in, int in_len, int* in_used, uint8_t* out, int out_cap, int* status) {
+    st_t s;
+    s.in = in; s.in_len = in_len; s.pos = 0; s.bitbuf = 0; s.bitcnt = 0;
+    s.out = out; s.out_len = 0; s.out_cap = out_cap; s.inplace = 0; s.err = 0;
+    *status = run(&s) != 0 ? (s.err ? s.err : 1) : 0;
+    if (in_used) *in_used = s.pos;
+    return s.out_len;
+}
+
 int wf_decode_body_inplace(int enc, uint8_t* buf, int len, int cap, int* truncated) {
     int i, p = 0, src, n;
     if (len <= 0 || len > cap) return len <= 0 ? 0 : -1;

@@ -57,6 +57,7 @@
  * Bounds: a queue holds at most 16384 chunks (a RangeError errors the
  * stream past that). Freestanding C, no libc. */
 #include "wf_jsi.h"
+#include "wf_deflate.h"
 
 #define QMAX 16384u
 
@@ -155,7 +156,7 @@ enum {
 enum { NA_TEE_PULL, NA_TEE_CANCEL1, NA_TEE_CANCEL2, NA_TS_START, NA_TS_SINK_WRITE, NA_TS_SINK_CLOSE, NA_TS_SINK_ABORT,
        NA_TS_SRC_PULL, NA_TS_SRC_CANCEL, NA_FROM_PULL, NA_FROM_CANCEL, NA_BYTES_PULL, NA_TENC_TRANSFORM, NA_TENC_FLUSH,
        NA_TDEC_TRANSFORM, NA_TDEC_FLUSH, NA_CQS_SIZE, NA_BQS_SIZE, NA_BTEE_PULL1, NA_BTEE_PULL2, NA_BTEE_CANCEL1,
-       NA_BTEE_CANCEL2 };
+       NA_BTEE_CANCEL2, NA_Z_TRANSFORM, NA_Z_FLUSH };
 
 /* a step record: [id, a, b, c] */
 static uint32_t rec4(js_vm_t *vm, int id, jv a, jv b, jv c) {
@@ -2609,6 +2610,190 @@ static jv tdec_transform(js_vm_t *vm, uint32_t t, jv chunk, uint32_t tc, int flu
     return jv_obj(presolved(vm, jv_undef()));
 }
 
+
+/* ================= compression streams (Lot 153) ================= */
+
+/* CompressionStream and DecompressionStream over wf_deflate.c. The state
+ * (TS_EXTRA) is an array: [kind, input, used, emitted, done] where kind
+ * is the format plus 8 for a decompressor, input a Uint8Array that grows
+ * by doubling, used its filled length, emitted the decompressed bytes
+ * already enqueued, done 1 once the compressed stream has ended and out
+ * the decoder's output buffer.
+ *
+ * A compressor keeps its input and writes the whole stream at close
+ * (one chunk). A decompressor decodes the input it has after every
+ * chunk and enqueues the new bytes, so a page reads a download while it
+ * arrives; a broken stream errors at the chunk that shows it. The input
+ * is bounded (Z_IN_MAX) and so is the output (Z_OUT_MAX): a larger
+ * stream errors with a TypeError naming the bound. The errors of a
+ * broken stream follow node v24: a TypeError with an empty message and
+ * code Z_DATA_ERROR, Z_BUF_ERROR or ERR_TRAILING_JUNK_AFTER_STREAM_END. */
+#define Z_IN_MAX (512u * 1024u)
+#define Z_OUT_MAX (1024u * 1024u)
+enum { ZS_KIND, ZS_INPUT, ZS_USED, ZS_EMITTED, ZS_DONE, ZS_OUT, ZS_N };
+
+static jv z_error(js_vm_t *vm, const char *code, const char *msg) {
+    jv e = type_error(vm, msg);
+    if (e.t == JT_OBJ) js_define(vm, e.a, KEY(vm, "code"), jv_str(KEY(vm, code)), P_DEFAULT);
+    return e;
+}
+
+static jv z_reject(js_vm_t *vm, jv e) { return jv_obj(prejected(vm, e)); }
+
+static int zs_int(js_vm_t *vm, uint32_t st, int i) { return js_to_int32(vm, js_array_get(vm, st, (uint32_t)i)); }
+
+/* appends n bytes to the input; 0 when the bound is passed */
+static int zs_append(js_vm_t *vm, uint32_t st, const uint8_t *p, uint32_t n) {
+    jv in = js_array_get(vm, st, ZS_INPUT);
+    uint32_t used = (uint32_t)zs_int(vm, st, ZS_USED), cap = 0, k;
+    uint8_t *dst;
+    if (in.t == JT_OBJ) (void)js_buffer_bytes(vm, in, &cap);
+    if (n > Z_IN_MAX || used + n > Z_IN_MAX) return 0;
+    if (used + n > cap) {
+        uint32_t ncap = cap ? cap * 2 : 1024, o;
+        uint8_t *old, *q;
+        while (ncap < used + n) ncap *= 2;
+        if (ncap > Z_IN_MAX) ncap = Z_IN_MAX;
+        o = js_typed_new(vm, JS_TA_UINT8, ncap);
+        if (!o) return -1;
+        q = js_buffer_bytes(vm, jv_obj(o), &k);
+        old = in.t == JT_OBJ ? js_buffer_bytes(vm, in, &k) : 0;
+        for (k = 0; k < used; k++) q[k] = old[k];
+        js_array_set(vm, st, ZS_INPUT, jv_obj(o));
+        in = jv_obj(o);
+    }
+    dst = js_buffer_bytes(vm, in, &cap);
+    for (k = 0; k < n; k++) dst[used + k] = p[k];
+    js_array_set(vm, st, ZS_USED, jv_int((int32_t)(used + n)));
+    return 1;
+}
+
+/* enqueues a copy of p[0..n) as a Uint8Array */
+static int z_enqueue(js_vm_t *vm, uint32_t tc, const uint8_t *p, uint32_t n) {
+    uint32_t o = js_typed_new(vm, JS_TA_UINT8, n), cap, k;
+    uint8_t *q;
+    if (!o) return -1;
+    q = js_buffer_bytes(vm, jv_obj(o), &cap);
+    for (k = 0; k < n; k++) q[k] = p[k];
+    return tc_enqueue(vm, tc, jv_obj(o));
+}
+
+/* decodes the input so far; enqueues the new output. Returns 0, or an
+ * error value in *err */
+static int z_decode_step(js_vm_t *vm, uint32_t st, uint32_t tc, int fmt, int final, jv *err) {
+    jv in = js_array_get(vm, st, ZS_INPUT);
+    uint32_t used = (uint32_t)zs_int(vm, st, ZS_USED), emitted = (uint32_t)zs_int(vm, st, ZS_EMITTED), cap, k;
+    uint32_t want = used * 4u < 16384u ? 16384u : used * 4u, o;
+    int rc, got = 0;
+    uint8_t *src, *dst;
+    if (zs_int(vm, st, ZS_DONE)) {
+        if (used) { *err = z_error(vm, "ERR_TRAILING_JUNK_AFTER_STREAM_END", "Trailing junk found after the end of the compressed stream"); return -1; }
+        return 0;
+    }
+    if (!used && !final) return 0;
+    /* one output buffer per stream, kept in the state and doubled when
+     * it is full: the guest collects garbage only between tasks, so a
+     * fresh buffer per chunk would fill the realm during one long read */
+    {
+        jv ob = js_array_get(vm, st, ZS_OUT);
+        cap = 0;
+        if (ob.t == JT_OBJ) (void)js_buffer_bytes(vm, ob, &cap);
+        if (cap > want) want = cap;
+        for (;;) {
+            if (want > Z_OUT_MAX) want = Z_OUT_MAX;
+            if (ob.t != JT_OBJ || cap < want) {
+                o = js_typed_new(vm, JS_TA_UINT8, want);
+                if (!o) { *err = take_exc(vm); return -1; }
+                ob = jv_obj(o);
+                js_array_set(vm, st, ZS_OUT, ob);
+            }
+            src = in.t == JT_OBJ ? js_buffer_bytes(vm, in, &k) : 0;
+            dst = js_buffer_bytes(vm, ob, &cap);
+            rc = wf_z_decompress(fmt, src, (int)used, dst, (int)cap, &got);
+            if (rc != WF_Z_FULL || want >= Z_OUT_MAX) break;
+            want *= 2;
+        }
+    }
+    if (rc == WF_Z_FULL) {
+        *err = type_error(vm, "DecompressionStream: the output passes the 1 MiB bound of this browser");
+        return -1;
+    }
+    if (rc == WF_Z_DATA) { *err = z_error(vm, "Z_DATA_ERROR", ""); return -1; }
+    if (rc == WF_Z_JUNK) { *err = z_error(vm, "ERR_TRAILING_JUNK_AFTER_STREAM_END", "Trailing junk found after the end of the compressed stream"); return -1; }
+    if ((uint32_t)got > emitted) {
+        if (z_enqueue(vm, tc, dst + emitted, (uint32_t)got - emitted) < 0) { *err = take_exc(vm); return -1; }
+        js_array_set(vm, st, ZS_EMITTED, jv_int(got));
+    }
+    if (rc == WF_Z_OK) {
+        /* the stream ended: later bytes are junk */
+        js_array_set(vm, st, ZS_DONE, jv_int(1));
+        js_array_set(vm, st, ZS_USED, jv_int(0));
+        js_array_set(vm, st, ZS_INPUT, jv_undef());
+        js_array_set(vm, st, ZS_OUT, jv_undef());
+        return 0;
+    }
+    if (final) { *err = z_error(vm, "Z_BUF_ERROR", ""); return -1; }
+    return 0;
+}
+
+static jv z_transform(js_vm_t *vm, uint32_t t, jv chunk, uint32_t tc, int flush) {
+    uint32_t st = GO(vm, t, TS_EXTRA), n = 0;
+    int kind = zs_int(vm, st, ZS_KIND), fmt = kind & 7, dec = kind >> 3, r;
+    const uint8_t *p = 0;
+    jv err = jv_undef();
+    if (!flush) {
+        if (chunk.t == JT_STR) {
+            /* node takes a string as its UTF-8 bytes */
+            uint32_t len = js_text_utf8(vm, chunk.a, 0, 0), o = js_typed_new(vm, JS_TA_UINT8, len), cap;
+            if (!o) return z_reject(vm, take_exc(vm));
+            js_text_utf8(vm, chunk.a, js_buffer_bytes(vm, jv_obj(o), &cap), len);
+            chunk = jv_obj(o);
+        } else if (chunk.t == JT_NULL) {
+            /* node's zlib stream refuses null before the type check */
+            return z_reject(vm, z_error(vm, "ERR_STREAM_NULL_VALUES", "May not write null values to stream"));
+        } else if (!js_is_buffer_source(vm, chunk)) {
+            js_throw_received(vm, "The \"chunk\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received ", chunk);
+            return z_reject(vm, take_exc(vm));
+        }
+        p = js_buffer_bytes(vm, chunk, &n);
+        if (dec && zs_int(vm, st, ZS_DONE)) {
+            /* as node: the write itself succeeds, the stream errors */
+            if (n) ts_error(vm, t, z_error(vm, "ERR_TRAILING_JUNK_AFTER_STREAM_END", "Trailing junk found after the end of the compressed stream"));
+            return jv_obj(presolved(vm, jv_undef()));
+        }
+        r = zs_append(vm, st, p, n);
+        if (r < 0) return z_reject(vm, take_exc(vm));
+        if (!r) return z_reject(vm, type_error(vm, dec ? "DecompressionStream: the input passes the 512 KiB bound of this browser"
+                                                      : "CompressionStream: the input passes the 512 KiB bound of this browser"));
+        if (dec && z_decode_step(vm, st, tc, fmt, 0, &err) < 0) {
+            /* a broken stream: node resolves the write and errors the
+             * stream, so the reader sees the error */
+            if (vm->ctl) return jv_undef();
+            ts_error(vm, t, err);
+        }
+        return jv_obj(presolved(vm, jv_undef()));
+    }
+    if (dec) {
+        if (z_decode_step(vm, st, tc, fmt, 1, &err) < 0) return z_reject(vm, err);
+        return jv_obj(presolved(vm, jv_undef()));
+    }
+    {
+        jv in = js_array_get(vm, st, ZS_INPUT);
+        uint32_t used = (uint32_t)zs_int(vm, st, ZS_USED), cap, k, o;
+        int bound = wf_z_bound((int)used), got;
+        uint8_t *src, *dst;
+        o = js_typed_new(vm, JS_TA_UINT8, (uint32_t)bound);
+        if (!o) return z_reject(vm, take_exc(vm));
+        src = in.t == JT_OBJ ? js_buffer_bytes(vm, in, &k) : 0;
+        dst = js_buffer_bytes(vm, jv_obj(o), &cap);
+        got = wf_z_compress(fmt, src, (int)used, dst, (int)cap);
+        if (got < 0) return z_reject(vm, type_error(vm, "CompressionStream: the output does not fit"));
+        js_array_set(vm, st, ZS_INPUT, jv_undef());
+        if (z_enqueue(vm, tc, dst, (uint32_t)got) < 0) return z_reject(vm, take_exc(vm));
+    }
+    return jv_obj(presolved(vm, jv_undef()));
+}
+
 /* ================= dispatch ================= */
 
 static void rr_handle(js_vm_t *vm, uint32_t req, int what, jv v) {
@@ -2656,6 +2841,8 @@ static jv native_alg(js_vm_t *vm, int kind, jv ctx, jv extra, jv *argv, int argc
     case NA_TENC_FLUSH: return tenc_transform(vm, x, jv_undef(), JARG(0).a, 1);
     case NA_TDEC_TRANSFORM: return tdec_transform(vm, x, JARG(0), JARG(1).a, 0);
     case NA_TDEC_FLUSH: return tdec_transform(vm, x, jv_undef(), JARG(0).a, 1);
+    case NA_Z_TRANSFORM: return z_transform(vm, x, JARG(0), JARG(1).a, 0);
+    case NA_Z_FLUSH: return z_transform(vm, x, jv_undef(), JARG(0).a, 1);
     }
     return jv_undef();
 }
@@ -3463,6 +3650,56 @@ static jv textstream_get(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) 
     return js_get_c(vm, G(vm, thisv.a, TS_EXTRA), m == 0 ? "encoding" : m == 1 ? "fatal" : "ignoreBOM");
 }
 
+/* CompressionStream (m 0) and DecompressionStream (m 1), Lot 153 */
+static jv zstream_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
+    const char *name = m ? "DecompressionStream" : "CompressionStream";
+    uint32_t t, st, s;
+    int fmt;
+    jv tr, fl;
+    (void)thisv;
+    if (!vm->in_new && !vm->super_this) return need_new(vm, name);
+    s = js_to_string(vm, JARG(0));
+    JCK(vm);
+    fmt = wf_z_format((const char *)JSTR(vm, s)->s, (int)JSTR(vm, s)->len);
+    if (fmt < 0) {
+        js_sb_t b;
+        js_sb_init(vm, &b);
+        static const char *const part[3] = { "Failed to construct '", "': 1st argument '", "' is not a valid enum value of type CompressionFormat." };
+        js_sb_put(vm, &b, part[0], cslen(part[0]));
+        js_sb_put(vm, &b, name, cslen(name));
+        js_sb_put(vm, &b, part[1], cslen(part[1]));
+        js_sb_str(vm, &b, s);
+        js_sb_put(vm, &b, part[2], cslen(part[2]));
+        return js_throw(vm, jv_obj(js_error_new(vm, JE_TYPE, js_sb_finish(vm, &b))));
+    }
+    t = slots_new(vm, JS_CLASS_TSTREAM, new_proto(vm, m ? vm->p_zdecomp : vm->p_zcomp), TS_N);
+    if (!t) return jv_undef();
+    st = js_array_new(vm, ZS_N);
+    if (!st) return jv_undef();
+    js_array_set(vm, st, ZS_KIND, jv_int(fmt | (int)(m << 3)));
+    js_array_set(vm, st, ZS_INPUT, jv_undef());
+    js_array_set(vm, st, ZS_USED, jv_int(0));
+    js_array_set(vm, st, ZS_EMITTED, jv_int(0));
+    js_array_set(vm, st, ZS_DONE, jv_int(0));
+    js_array_set(vm, st, ZS_OUT, jv_undef());
+    S(vm, t, TS_EXTRA, jv_obj(st));
+    tr = nalg(vm, NA_Z_TRANSFORM, jv_obj(t), jv_undef());
+    fl = nalg(vm, NA_Z_FLUSH, jv_obj(t), jv_undef());
+    if (!ts_build(vm, t, jv_undef(), jv_undef(), tr, fl, jv_undef(), jf_from_i32(1), jv_undef(), jf_from_i32(0), jv_undef()))
+        return jv_undef();
+    return jv_obj(t);
+}
+
+/* readable 0, writable 1 of a (de)compression stream (m bit 1: decompress) */
+static jv zstream_get(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
+    (void)argv; (void)argc;
+    if (!is_cls(vm, thisv, JS_CLASS_TSTREAM) || G(vm, thisv.a, TS_EXTRA).t != JT_OBJ ||
+        JOBJ(vm, G(vm, thisv.a, TS_EXTRA).a)->cls != JS_CLASS_ARRAY ||
+        (zs_int(vm, G(vm, thisv.a, TS_EXTRA).a, ZS_KIND) >> 3) != (int)(m >> 1))
+        return js_throw_err(vm, JE_TYPE, "Cannot read private member #transform from an object whose class did not declare it");
+    return G(vm, thisv.a, (m & 1u) ? TS_WRITABLE : TS_READABLE);
+}
+
 /* ---- setup ---- */
 
 static jv illegal(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
@@ -3498,7 +3735,8 @@ int js_stream_init(js_vm_t *vm) {
     vm->p_tstream = proto_new(vm); vm->p_tctrl = proto_new(vm); vm->p_riter = proto_new(vm);
     vm->p_cqs = proto_new(vm); vm->p_bqs = proto_new(vm); vm->p_textencs = proto_new(vm); vm->p_textdecs = proto_new(vm);
     vm->p_rbctrl = proto_new(vm); vm->p_byobreader = proto_new(vm); vm->p_byobreq = proto_new(vm);
-    if (!vm->p_textdecs || !vm->p_byobreq) return -1;
+    vm->p_zcomp = proto_new(vm); vm->p_zdecomp = proto_new(vm);
+    if (!vm->p_textdecs || !vm->p_byobreq || !vm->p_zdecomp) return -1;
     /* ReadableStream */
     c = cls_ctor(vm, "ReadableStream", rs_ctor, 0, 0, vm->p_rstream);
     if (!c) return -1;
@@ -3571,5 +3809,9 @@ int js_stream_init(js_vm_t *vm) {
     if (getter(vm, vm->p_textdecs, "encoding", textstream_get, 0) || getter(vm, vm->p_textdecs, "fatal", textstream_get, 1) ||
         getter(vm, vm->p_textdecs, "ignoreBOM", textstream_get, 2) || getter(vm, vm->p_textdecs, "readable", ts_get, 0) ||
         getter(vm, vm->p_textdecs, "writable", ts_get, 1)) return -1;
+    if (!cls_ctor(vm, "CompressionStream", zstream_ctor, 1, 0, vm->p_zcomp) ||
+        !cls_ctor(vm, "DecompressionStream", zstream_ctor, 1, 1, vm->p_zdecomp)) return -1;
+    if (getter(vm, vm->p_zcomp, "readable", zstream_get, 0) || getter(vm, vm->p_zcomp, "writable", zstream_get, 1) ||
+        getter(vm, vm->p_zdecomp, "readable", zstream_get, 2) || getter(vm, vm->p_zdecomp, "writable", zstream_get, 3)) return -1;
     return 0;
 }
