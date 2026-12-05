@@ -43,15 +43,16 @@
  * sees every reference. Internal read requests (tee, pipeTo, the async
  * iterator) are step records [id, a, b] next to the promises of read().
  *
- * Not done (docs/lot152_plan.md): the signal option of pipeTo and
- * WritableStreamDefaultController.signal, transferring streams. pipeTo
- * writes a chunk as soon as the destination is ready (the standard
- * leaves that order to the engine). No ArrayBuffer detach in the guest:
- * a byte stream copies an enqueued chunk and a BYOB read fills the
- * caller's view; the tee of a byte stream is the default tee (both
- * branches get the same chunk object, the standard clones it for the
- * second branch); a Response keeps its body as one string, so
- * Response(blob).body is one chunk.
+ * Lot 153 (docs/lot153_plan.md): pipeTo(dest, {signal}) and
+ * WritableStreamDefaultController.signal (wf_jsabort.c signals); pipeTo
+ * queues each write in a microtask as node does. ArrayBuffer detach is
+ * in the guest now (wf_jstyped.c): enqueue() transfers the chunk's
+ * buffer, a BYOB read transfers the view's buffer (the views given are
+ * detached, as in node), and the tee of a byte stream is the standard
+ * ReadableByteStreamTee (the second branch gets a copy, a BYOB request
+ * of a branch reads through a BYOB reader on the source). Not done:
+ * transferring streams (postMessage). The byte source of Blob.stream
+ * copies (the blob keeps its bytes).
  *
  * Bounds: a queue holds at most 16384 chunks (a RangeError errors the
  * stream past that). Freestanding C, no libc. */
@@ -145,15 +146,16 @@ enum {
     SP_COLLECT,
     SP_NATIVE_ALG, SP_REJECT_B,
     SP_BC_START_OK, SP_BC_START_ERR, SP_BC_PULL_OK, SP_BC_PULL_ERR,
-    SP_PIPE_ABORT, SP_PIPE_ALL_OK, SP_PIPE_ALL_ERR, SP_PIPE_FORWARD,
+    SP_PIPE_ABORT, SP_PIPE_ALL_OK, SP_PIPE_ALL_ERR, SP_PIPE_FORWARD, SP_BT_CHUNK, SP_BT_READER_ERR,
     SP_COUNT,
-    RQ_TEE, RQ_ITER, RQ_PIPE, RQ_COLLECT, RQ_BYOB
+    RQ_TEE, RQ_ITER, RQ_PIPE, RQ_COLLECT, RQ_BYOB, RQ_BTEE
 };
 
 /* native algorithms (SP_NATIVE_ALG records: [SP_NATIVE_ALG, kind, ctx, extra]) */
 enum { NA_TEE_PULL, NA_TEE_CANCEL1, NA_TEE_CANCEL2, NA_TS_START, NA_TS_SINK_WRITE, NA_TS_SINK_CLOSE, NA_TS_SINK_ABORT,
        NA_TS_SRC_PULL, NA_TS_SRC_CANCEL, NA_FROM_PULL, NA_FROM_CANCEL, NA_BYTES_PULL, NA_TENC_TRANSFORM, NA_TENC_FLUSH,
-       NA_TDEC_TRANSFORM, NA_TDEC_FLUSH, NA_CQS_SIZE, NA_BQS_SIZE };
+       NA_TDEC_TRANSFORM, NA_TDEC_FLUSH, NA_CQS_SIZE, NA_BQS_SIZE, NA_BTEE_PULL1, NA_BTEE_PULL2, NA_BTEE_CANCEL1,
+       NA_BTEE_CANCEL2 };
 
 /* a step record: [id, a, b, c] */
 static uint32_t rec4(js_vm_t *vm, int id, jv a, jv b, jv c) {
@@ -1766,37 +1768,52 @@ static int bc_enqueue_detached(js_vm_t *vm, uint32_t c, uint32_t d) {
     return 0;
 }
 
-/* ReadableByteStreamControllerEnqueue (after the checks): -1 after a throw */
-static int bc_enqueue(js_vm_t *vm, uint32_t c, uint32_t vbuf, uint32_t voff, uint32_t vlen) {
+/* ReadableByteStreamControllerEnqueue (after the checks): -1 after a
+ * throw. Lot 153: the chunk's buffer is transferred (the producer's view
+ * is detached, the queue keeps [new buffer, offset, length]); the first
+ * pending descriptor's buffer is transferred too (the BYOB request's view
+ * is detached). An internal source (blob bytes) passes transfer 0 and
+ * the bytes are copied, the blob keeps its buffer. */
+static int bc_enqueue(js_vm_t *vm, uint32_t c, uint32_t vbuf, uint32_t voff, uint32_t vlen, int transfer) {
     uint32_t s = GO(vm, c, BC_STREAM), buf;
-    uint8_t *d, *src;
     uint32_t i;
     if (GI(vm, c, BC_CLOSEREQ) || GI(vm, s, RS_STATE) != ST_READABLE) return 0;
-    /* the transfer of the standard: here a copy */
-    buf = js_abuf_new(vm, vlen);
-    if (!buf) return -1;
-    d = abuf_bytes(vm, buf);
-    src = abuf_bytes(vm, vbuf);
-    for (i = 0; i < vlen; i++) d[i] = src[voff + i];
+    if (transfer) {
+        buf = js_abuf_transfer(vm, vbuf);
+        if (!buf) return -1;
+    } else {
+        uint8_t *d, *src;
+        buf = js_abuf_new(vm, vlen);
+        if (!buf) return -1;
+        d = abuf_bytes(vm, buf);
+        src = abuf_bytes(vm, vbuf);
+        for (i = 0; i < vlen; i++) d[i] = src[voff + i];
+        voff = 0;
+    }
     if (pend_len(vm, c) > 0) {
-        uint32_t first = pend_first(vm, c);
+        uint32_t first = pend_first(vm, c), fb = js_array_get(vm, first, D_BUF).a;
+        if (!js_abuf_detached(vm, fb)) {
+            uint32_t nb = js_abuf_transfer(vm, fb);
+            if (!nb) return -1;
+            js_array_set(vm, first, D_BUF, jv_obj(nb));
+        }
         bc_invalidate_req(vm, c);
         if (DG(vm, first, D_RTYPE) == RT_NONE && bc_enqueue_detached(vm, c, first) < 0) return -1;
     }
     if (GO(vm, s, RS_READER) && !is_byob_reader(vm, GO(vm, s, RS_READER))) {
         bc_process_read_requests(vm, c);
         if (stream_reqs(vm, s, 0) == 0) {
-            if (bc_queue_push(vm, c, buf, 0, vlen) < 0) return -1;
+            if (bc_queue_push(vm, c, buf, voff, vlen) < 0) return -1;
         } else {
             uint32_t view;
             if (pend_len(vm, c) > 0) pend_shift(vm, c);
-            view = js_view_make(vm, JS_TA_UINT8, buf, 0, vlen);
+            view = js_view_make(vm, JS_TA_UINT8, buf, voff, vlen);
             if (view) rr_handle(vm, reqs_shift(vm, s), 0, jv_obj(view));
         }
     } else if (GO(vm, s, RS_READER)) {
-        if (bc_queue_push(vm, c, buf, 0, vlen) < 0) return -1;
+        if (bc_queue_push(vm, c, buf, voff, vlen) < 0) return -1;
         bc_process_pull_intos(vm, c);
-    } else if (bc_queue_push(vm, c, buf, 0, vlen) < 0) return -1;
+    } else if (bc_queue_push(vm, c, buf, voff, vlen) < 0) return -1;
     bc_pull_if_needed(vm, c);
     return 0;
 }
@@ -1856,6 +1873,12 @@ static void bc_pull_into(js_vm_t *vm, uint32_t c, jv view, uint32_t min, uint32_
     int kind, es;
     js_view_parts(vm, view, &buf, &off, &len, &kind);
     es = js_view_esize(kind);
+    /* Lot 153: the view's buffer is transferred to the descriptor */
+    buf = js_abuf_transfer(vm, buf);
+    if (!buf) {
+        rr_handle(vm, req, 2, take_exc(vm));
+        return;
+    }
     d = desc_new(vm, buf, off, len, min * (uint32_t)es, es, kind, RT_BYOB);
     if (!d) return;
     if (pend_len(vm, c) > 0) {
@@ -2009,7 +2032,7 @@ static jv bytes_pull(js_vm_t *vm, uint32_t st, uint32_t c) {
         if (n > BYTES_CHUNK) n = BYTES_CHUNK;
         js_array_set(vm, st, 1, jv_int((int32_t)(off + n)));
         js_array_set(vm, st, 3, jv_int((int32_t)(idx + 1)));
-        if (bc_enqueue(vm, c, buf.a, off, n) < 0) return jv_obj(prejected(vm, take_exc(vm)));
+        if (bc_enqueue(vm, c, buf.a, off, n, 0) < 0) return jv_obj(prejected(vm, take_exc(vm)));
         off += n;
     }
     if (off >= len && bc_close(vm, c) < 0) return jv_obj(prejected(vm, take_exc(vm)));
@@ -2197,7 +2220,7 @@ static jv bctrl_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     if (len == 0 || abuf_len(vm, buf) == 0) return js_throw_err(vm, JE_TYPE, "Invalid state: chunk ArrayBuffer is zero-length or detached");
     if (GI(vm, c, BC_CLOSEREQ) || GI(vm, s, RS_STATE) != ST_READABLE)
         return js_throw_err(vm, JE_TYPE, "Invalid state: ReadableStream is already closed");
-    bc_enqueue(vm, c, buf, off, len);
+    bc_enqueue(vm, c, buf, off, len, 1);
     return jv_undef();
 }
 
@@ -2226,8 +2249,10 @@ static jv byobreq_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) 
     first = pend_first(vm, c);
     if (m == 1) {
         jf64 f = js_to_number(vm, JARG(0));
-        uint32_t w;
+        uint32_t w, fb;
         JCK(vm);
+        fb = js_array_get(vm, first, D_BUF).a;
+        if (js_abuf_detached(vm, fb)) return js_throw_err(vm, JE_TYPE, "Invalid state: Viewed ArrayBuffer is detached");
         if (jf_isnan(f) || jf_signbit(f) || jf_isinf(f)) return bad_arg(vm, JE_RANGE, "bytesWritten", JARG(0));
         w = js_to_uint32(vm, jv_num(f));
         if (GI(vm, s, RS_STATE) == ST_CLOSED) {
@@ -2236,6 +2261,9 @@ static jv byobreq_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) 
             if (w == 0) return bad_arg(vm, JE_TYPE, "bytesWritten", JARG(0));
             if ((uint32_t)DG(vm, first, D_FILLED) + w > (uint32_t)DG(vm, first, D_LEN)) return bad_arg(vm, JE_RANGE, "bytesWritten", JARG(0));
         }
+        fb = js_abuf_transfer(vm, fb);      /* Lot 153: the request's view is detached */
+        if (!fb) return jv_undef();
+        js_array_set(vm, first, D_BUF, jv_obj(fb));
         bc_respond_internal(vm, c, w);
         return jv_undef();
     }
@@ -2243,6 +2271,7 @@ static jv byobreq_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) 
         uint32_t buf, off, len;
         int kind;
         if (!js_view_parts(vm, JARG(0), &buf, &off, &len, &kind)) return not_view(vm, "view", JARG(0));
+        if (js_abuf_detached(vm, buf)) return js_throw_err(vm, JE_TYPE, "Invalid state: Viewed ArrayBuffer is detached");
         if (GI(vm, s, RS_STATE) == ST_CLOSED) {
             if (len != 0) return js_throw_err(vm, JE_TYPE, "The view's length must be 0 when calling respondWithNewView() on a closed stream");
         } else if (len == 0) return js_throw_err(vm, JE_TYPE, "The view's length must be greater than 0 when calling respondWithNewView() on a readable stream");
@@ -2250,10 +2279,242 @@ static jv byobreq_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) 
             abuf_len(vm, buf) != abuf_len(vm, js_array_get(vm, first, D_BUF).a) ||
             (uint32_t)DG(vm, first, D_FILLED) + len > (uint32_t)DG(vm, first, D_LEN))
             return js_throw_err(vm, JE_RANGE, "The argument 'view' is invalid.");
+        buf = js_abuf_transfer(vm, buf);    /* Lot 153 */
+        if (!buf) return jv_undef();
         js_array_set(vm, first, D_BUF, jv_obj(buf));
         bc_respond_internal(vm, c, len);
         return jv_undef();
     }
+}
+
+
+/* ================= Lot 153: the tee of a byte stream =================
+ *
+ * ReadableByteStreamTee (Streams Standard 4.9.2): two byte streams; a
+ * branch with a BYOB request pulls with a BYOB reader on the source (its
+ * view is filled in place and handed back with respondWithNewView, the
+ * other branch gets a copy), else with a default reader (the second
+ * branch gets a copy of each chunk: CloneAsUint8Array). The source's
+ * reader is swapped between the two kinds as the branches ask. */
+
+enum { BT_STREAM, BT_READER, BT_READING, BT_AGAIN1, BT_AGAIN2, BT_C1, BT_C2, BT_R1, BT_R2, BT_B1, BT_B2, BT_CANCELP, BT_N };
+
+static uint32_t clone_u8(js_vm_t *vm, jv chunk) {
+    uint32_t buf, off, len, b, i, v;
+    int kind;
+    uint8_t *s, *d;
+    if (!js_view_parts(vm, chunk, &buf, &off, &len, &kind)) return 0;
+    b = js_abuf_new(vm, len);
+    if (!b) return 0;
+    s = abuf_bytes(vm, buf);
+    d = abuf_bytes(vm, b);
+    for (i = 0; i < len; i++) d[i] = s[off + i];
+    v = js_view_make(vm, JS_TA_UINT8, b, 0, len);
+    return v;
+}
+
+static uint32_t bt_ctrl(js_vm_t *vm, uint32_t bt, int which) { return rs_ctrl(vm, GO(vm, bt, which == 1 ? BT_B1 : BT_B2)); }
+
+/* ReadableByteStreamControllerEnqueue of a view (the checks of enqueue()) */
+static void bt_enqueue(js_vm_t *vm, uint32_t c, jv view) {
+    uint32_t buf, off, len;
+    int kind;
+    if (!js_view_parts(vm, view, &buf, &off, &len, &kind) || len == 0) return;
+    if (bc_enqueue(vm, c, buf, off, len, 1) < 0) take_exc(vm);
+}
+
+/* ReadableByteStreamControllerRespond(c, 0) after a close, when a pull-into waits */
+static void bt_respond_zero(js_vm_t *vm, uint32_t c) {
+    uint32_t first, fb;
+    if (pend_len(vm, c) == 0) return;
+    first = pend_first(vm, c);
+    fb = js_array_get(vm, first, D_BUF).a;
+    if (!js_abuf_detached(vm, fb)) {
+        uint32_t nb = js_abuf_transfer(vm, fb);
+        if (!nb) { take_exc(vm); return; }
+        js_array_set(vm, first, D_BUF, jv_obj(nb));
+    }
+    bc_respond_internal(vm, c, 0);
+}
+
+/* ReadableByteStreamControllerRespondWithNewView(c, view) */
+static void bt_respond_view(js_vm_t *vm, uint32_t c, jv view) {
+    uint32_t buf, off, len, first;
+    int kind;
+    if (pend_len(vm, c) == 0 || !js_view_parts(vm, view, &buf, &off, &len, &kind)) return;
+    first = pend_first(vm, c);
+    buf = js_abuf_transfer(vm, buf);
+    if (!buf) { take_exc(vm); return; }
+    js_array_set(vm, first, D_BUF, jv_obj(buf));
+    bc_respond_internal(vm, c, len);
+}
+
+static void bt_error_both(js_vm_t *vm, uint32_t bt, jv e) {
+    bc_error(vm, bt_ctrl(vm, bt, 1), e);
+    bc_error(vm, bt_ctrl(vm, bt, 2), e);
+    js_promise_resolve(vm, GO(vm, bt, BT_CANCELP), jv_obj(rs_cancel(vm, GO(vm, bt, BT_STREAM), e)));
+}
+
+static jv bt_pull(js_vm_t *vm, uint32_t bt, int which);
+
+static void bt_after_chunk(js_vm_t *vm, uint32_t bt) {
+    S(vm, bt, BT_READING, jv_bool(0));
+    if (GI(vm, bt, BT_AGAIN1)) (void)bt_pull(vm, bt, 1);
+    else if (GI(vm, bt, BT_AGAIN2)) (void)bt_pull(vm, bt, 2);
+}
+
+/* the chunk steps (in a microtask): which 0 for the default reader, 1 or
+ * 2 the branch whose BYOB request was used */
+static void bt_chunk(js_vm_t *vm, uint32_t bt, int which, jv chunk) {
+    int c1 = GI(vm, bt, BT_C1), c2 = GI(vm, bt, BT_C2);
+    S(vm, bt, BT_AGAIN1, jv_bool(0));
+    S(vm, bt, BT_AGAIN2, jv_bool(0));
+    if (which == 0) {
+        jv chunk2 = chunk;
+        if (!c1 && !c2) {
+            uint32_t cl = clone_u8(vm, chunk);
+            if (!cl) { bt_error_both(vm, bt, take_exc(vm)); return; }
+            chunk2 = jv_obj(cl);
+        }
+        if (!c1) bt_enqueue(vm, bt_ctrl(vm, bt, 1), chunk);
+        if (!c2) bt_enqueue(vm, bt_ctrl(vm, bt, 2), chunk2);
+    } else {
+        int other = which == 1 ? 2 : 1, bc = which == 1 ? c1 : c2, oc = which == 1 ? c2 : c1;
+        if (!oc) {
+            uint32_t cl = clone_u8(vm, chunk);
+            if (!cl) { bt_error_both(vm, bt, take_exc(vm)); return; }
+            if (!bc) bt_respond_view(vm, bt_ctrl(vm, bt, which), chunk);
+            bt_enqueue(vm, bt_ctrl(vm, bt, other), jv_obj(cl));
+        } else if (!bc) bt_respond_view(vm, bt_ctrl(vm, bt, which), chunk);
+    }
+    bt_after_chunk(vm, bt);
+}
+
+static void bt_close(js_vm_t *vm, uint32_t bt, int which, jv chunk) {
+    int c1 = GI(vm, bt, BT_C1), c2 = GI(vm, bt, BT_C2);
+    S(vm, bt, BT_READING, jv_bool(0));
+    if (which == 0) {
+        if (!c1) { if (bc_close(vm, bt_ctrl(vm, bt, 1)) < 0) take_exc(vm); }
+        if (!c2) { if (bc_close(vm, bt_ctrl(vm, bt, 2)) < 0) take_exc(vm); }
+        if (!c1) bt_respond_zero(vm, bt_ctrl(vm, bt, 1));
+        if (!c2) bt_respond_zero(vm, bt_ctrl(vm, bt, 2));
+        if (!c1 || !c2) pres(vm, GO(vm, bt, BT_CANCELP), jv_undef());
+        return;
+    }
+    {
+        int other = which == 1 ? 2 : 1, bc = which == 1 ? c1 : c2, oc = which == 1 ? c2 : c1;
+        if (!bc) { if (bc_close(vm, bt_ctrl(vm, bt, which)) < 0) take_exc(vm); }
+        if (!oc) { if (bc_close(vm, bt_ctrl(vm, bt, other)) < 0) take_exc(vm); }
+        if (chunk.t != JT_UNDEF) {
+            if (!bc) bt_respond_view(vm, bt_ctrl(vm, bt, which), chunk);
+            if (!oc) bt_respond_zero(vm, bt_ctrl(vm, bt, other));
+        }
+        if (!bc || !oc) pres(vm, GO(vm, bt, BT_CANCELP), jv_undef());
+    }
+}
+
+/* the read results: RQ_BTEE records [RQ_BTEE, tee, which] */
+static void bt_read_result(js_vm_t *vm, uint32_t bt, int which, int what, jv v) {
+    if (what == 0) {
+        react(vm, presolved(vm, jv_undef()), SP_BT_CHUNK, -1, jv_obj(bt), v, jv_int(which));
+        return;
+    }
+    if (what == 1) { bt_close(vm, bt, which, v); return; }
+    S(vm, bt, BT_READING, jv_bool(0));
+}
+
+/* forwardReaderError: the reader's closed promise rejected while it is current */
+static void bt_forward_error(js_vm_t *vm, uint32_t bt) {
+    uint32_t r = GO(vm, bt, BT_READER);
+    react(vm, GO(vm, r, RR_CLOSED), -1, SP_BT_READER_ERR, jv_obj(bt), jv_obj(r), jv_undef());
+}
+
+static void bt_reader_error(js_vm_t *vm, uint32_t bt, uint32_t r, jv e) {
+    if (r != GO(vm, bt, BT_READER)) return;
+    bc_error(vm, bt_ctrl(vm, bt, 1), e);
+    bc_error(vm, bt_ctrl(vm, bt, 2), e);
+    if (!GI(vm, bt, BT_C1) || !GI(vm, bt, BT_C2)) pres(vm, GO(vm, bt, BT_CANCELP), jv_undef());
+}
+
+static jv bt_pull(js_vm_t *vm, uint32_t bt, int which) {
+    uint32_t s = GO(vm, bt, BT_STREAM), r = GO(vm, bt, BT_READER), req;
+    jv q;
+    if (GI(vm, bt, BT_READING)) {
+        S(vm, bt, which == 1 ? BT_AGAIN1 : BT_AGAIN2, jv_bool(1));
+        return jv_obj(presolved(vm, jv_undef()));
+    }
+    S(vm, bt, BT_READING, jv_bool(1));
+    q = bc_byob_request(vm, bt_ctrl(vm, bt, which));
+    if (q.t != JT_OBJ) {
+        /* pullWithDefaultReader */
+        if (is_byob_reader(vm, r)) {
+            reader_release(vm, r);
+            r = reader_new(vm, s, 0);
+            if (!r) return jv_obj(prejected(vm, take_exc(vm)));
+            S(vm, bt, BT_READER, jv_obj(r));
+            bt_forward_error(vm, bt);
+        }
+        req = rec4(vm, RQ_BTEE, jv_obj(bt), jv_int(0), jv_undef());
+        if (req) reader_read(vm, r, req);
+    } else {
+        /* pullWithBYOBReader */
+        jv view = G(vm, q.a, BQ_VIEW);
+        if (!is_byob_reader(vm, r)) {
+            reader_release(vm, r);
+            r = byob_reader_new(vm, s, 0);
+            if (!r) return jv_obj(prejected(vm, take_exc(vm)));
+            S(vm, bt, BT_READER, jv_obj(r));
+            bt_forward_error(vm, bt);
+        }
+        req = rec4(vm, RQ_BTEE, jv_obj(bt), jv_int(which), jv_undef());
+        if (req) {
+            S(vm, s, RS_DIST, jv_bool(1));
+            if (GI(vm, s, RS_STATE) == ST_ERRORED) rr_handle(vm, req, 2, G(vm, s, RS_ERR));
+            else bc_pull_into(vm, rs_ctrl(vm, s), view, 1, req);
+        }
+    }
+    return jv_obj(presolved(vm, jv_undef()));
+}
+
+static jv bt_cancel(js_vm_t *vm, uint32_t bt, int which, jv reason) {
+    S(vm, bt, which == 1 ? BT_C1 : BT_C2, jv_bool(1));
+    S(vm, bt, which == 1 ? BT_R1 : BT_R2, reason);
+    if (GI(vm, bt, which == 1 ? BT_C2 : BT_C1)) {
+        uint32_t comp = js_array_new(vm, 2), res;
+        if (!comp) return jv_undef();
+        js_array_push(vm, comp, G(vm, bt, BT_R1));
+        js_array_push(vm, comp, G(vm, bt, BT_R2));
+        res = rs_cancel(vm, GO(vm, bt, BT_STREAM), jv_obj(comp));
+        js_promise_resolve(vm, GO(vm, bt, BT_CANCELP), jv_obj(res));
+    }
+    return G(vm, bt, BT_CANCELP);
+}
+
+static uint32_t rs_byte_tee(js_vm_t *vm, uint32_t s) {
+    uint32_t bt = slots_new(vm, JS_CLASS_OBJECT, 0, BT_N), r, b1, b2, out;
+    int i;
+    if (!bt) return 0;
+    r = reader_new(vm, s, 0);
+    if (!r) return 0;
+    S(vm, bt, BT_STREAM, jv_obj(s));
+    S(vm, bt, BT_READER, jv_obj(r));
+    for (i = BT_READING; i <= BT_C2; i++) S(vm, bt, i, jv_bool(0));
+    S(vm, bt, BT_CANCELP, jv_obj(pnew(vm)));
+    b1 = rs_alloc(vm, 0);
+    b2 = rs_alloc(vm, 0);
+    if (!b1 || !b2) return 0;
+    S(vm, bt, BT_B1, jv_obj(b1));
+    S(vm, bt, BT_B2, jv_obj(b2));
+    if (bc_setup(vm, b1, jv_undef(), jv_undef(), nalg(vm, NA_BTEE_PULL1, jv_obj(bt), jv_undef()),
+                 nalg(vm, NA_BTEE_CANCEL1, jv_obj(bt), jv_undef()), jf_from_i32(0), 0) < 0) return 0;
+    if (bc_setup(vm, b2, jv_undef(), jv_undef(), nalg(vm, NA_BTEE_PULL2, jv_obj(bt), jv_undef()),
+                 nalg(vm, NA_BTEE_CANCEL2, jv_obj(bt), jv_undef()), jf_from_i32(0), 0) < 0) return 0;
+    bt_forward_error(vm, bt);
+    out = js_array_new(vm, 2);
+    if (!out) return 0;
+    js_array_push(vm, out, jv_obj(b1));
+    js_array_push(vm, out, jv_obj(b2));
+    return out;
 }
 
 /* ================= text streams ================= */
@@ -2343,6 +2604,7 @@ static void rr_handle(js_vm_t *vm, uint32_t req, int what, jv v) {
     else if (id == RQ_ITER) iter_read_result(vm, a.a, b.a, what, v);
     else if (id == RQ_PIPE) pipe_read_result(vm, a.a, what, v);
     else if (id == RQ_COLLECT) collect_read_result(vm, a.a, what, v);
+    else if (id == RQ_BTEE) bt_read_result(vm, a.a, js_to_int32(vm, b), what, v);
     else if (id == RQ_BYOB) {
         /* a read(view): the chunk steps and the close steps carry a view */
         if (what == 2) prej(vm, a.a, v);
@@ -2357,6 +2619,10 @@ static jv native_alg(js_vm_t *vm, int kind, jv ctx, jv extra, jv *argv, int argc
     case NA_TEE_PULL: return tee_pull(vm, x);
     case NA_TEE_CANCEL1: return tee_cancel(vm, x, 1, JARG(0));
     case NA_TEE_CANCEL2: return tee_cancel(vm, x, 2, JARG(0));
+    case NA_BTEE_PULL1: return bt_pull(vm, x, 1);
+    case NA_BTEE_PULL2: return bt_pull(vm, x, 2);
+    case NA_BTEE_CANCEL1: return bt_cancel(vm, x, 1, JARG(0));
+    case NA_BTEE_CANCEL2: return bt_cancel(vm, x, 2, JARG(0));
     case NA_TS_SINK_WRITE: case NA_TS_SINK_CLOSE: case NA_TS_SINK_ABORT: case NA_TS_SRC_PULL: case NA_TS_SRC_CANCEL:
         return ts_alg(vm, kind, x, argv, argc);
     case NA_FROM_PULL: return from_pull(vm, x);
@@ -2572,6 +2838,12 @@ static jv step_native(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         pipe_shutdown(vm, x, PA_SIGNAL, 1, why);
         break;
     }
+    case SP_BT_CHUNK:
+        bt_chunk(vm, x, js_to_int32(vm, c), b);
+        break;
+    case SP_BT_READER_ERR:
+        bt_reader_error(vm, x, b.a, v);
+        break;
     case SP_PIPE_FORWARD:
         pipe_forward(vm, x, b);
         break;
@@ -2806,7 +3078,7 @@ static jv rs_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     case 3: {
         uint32_t out;
         if (GO(vm, s, RS_READER)) return js_throw_err(vm, JE_TYPE, "Invalid state: ReadableStream is locked");
-        out = rs_tee(vm, s);
+        out = is_bctrl(vm, rs_ctrl(vm, s)) ? rs_byte_tee(vm, s) : rs_tee(vm, s);    /* Lot 153: the byte tee */
         return out ? jv_obj(out) : jv_undef();
     }
     case 4: case 5: {
