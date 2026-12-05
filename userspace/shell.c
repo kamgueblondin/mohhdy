@@ -37,6 +37,7 @@ int shell_collab_line(const char* line);
 #include "osui_tools.h"
 #include "osui_ide.h"
 #include "fsops.h"
+#include "shell_gzip.h"
 #include "promptmessage.h"
 #include "grpcwire.h"
 #include "csig.h"
@@ -3691,7 +3692,7 @@ static int is_builtin(const char* cmd) {
         "cd", "pwd", "cat", "stat", "test", "[", "mkdir", "rmdir", "cp", "mv", "rm",
         "kill", "spawn", "yield", "ipc-send", "ipc-recv", "service-publish", "service-grant", "service-find", "service-status", "service-watch", "service-event-pull", "cap-token", "id-key", "spill-drops", "right-token", "mount-journal", "mount-journal-add", "vfs-backend-probe", "vfs-backend-write-probe", "vfs-backend-remove-probe", "vfs-backend-rename-probe", "vfs-grant", "vfs-read", "vfs-stat", "vfs-stats", "vfs-mount-add", "vfs-mount-remove", "vfs-write", "vfs-remove", "vfs-rename", "vfs-mkdir", "vfs-rmdir", "jobs", "top", "getpid", "uptime", "date", "rtc-check", "whoami",
         "alias", "unalias", "export", "which", "rc",
-        "grep", "wc", "sort", "head", "tail",
+        "grep", "wc", "sort", "head", "tail", "gzip", "gunzip", "zcat",
         "logout", "reboot", "shutdown",
         "aistats", "aimode", "aihelp", "aitest",
         "session-new", "session-use", "session-status", "session-list", "session-end",
@@ -5857,6 +5858,14 @@ static void cmd_wc(shell_context_t* ctx, char args[][128], int arg_count) {
     print_string("\n");
 }
 
+/* Lot 153: gzip, gunzip and zcat over the kernel VFS (shell_gzip.c,
+ * the DEFLATE codec of the pages' CompressionStream) */
+static void shz_print_err(const char* s) { print_error(s); }
+
+static void cmd_gz(shell_context_t* ctx, int prog, char args[][128], int arg_count) {
+    ctx->last_rc = shz_run(&shell_fs_io, ctx->current_dir, prog, args, arg_count, print_string, shz_print_err);
+}
+
 static void cmd_sort(shell_context_t* ctx, char args[][128], int arg_count) {
     char lines[32][128];
     int n;
@@ -7593,6 +7602,15 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         return 1;
     } else if (strcmp(command, "wc") == 0) {
         cmd_wc(ctx, args, arg_count);
+        return 1;
+    } else if (strcmp(command, "gzip") == 0) {
+        cmd_gz(ctx, SHZ_GZIP, args, arg_count);
+        return 1;
+    } else if (strcmp(command, "gunzip") == 0) {
+        cmd_gz(ctx, SHZ_GUNZIP, args, arg_count);
+        return 1;
+    } else if (strcmp(command, "zcat") == 0) {
+        cmd_gz(ctx, SHZ_ZCAT, args, arg_count);
         return 1;
     } else if (strcmp(command, "sort") == 0) {
         cmd_sort(ctx, args, arg_count);

@@ -186,6 +186,8 @@
     "gui-help",
     "gui-move",
     "gui-status",
+    "gunzip",
+    "gzip",
     "hal-info",
     "hal-port",
     "head",
@@ -507,7 +509,8 @@
     "which",
     "whoami",
     "write",
-    "yield"
+    "yield",
+    "zcat"
   ],
   "builtin": [
     "help",
@@ -763,6 +766,9 @@
     "sort",
     "head",
     "tail",
+    "gzip",
+    "gunzip",
+    "zcat",
     "logout",
     "reboot",
     "shutdown",

@@ -154,6 +154,46 @@ static void test_toolbar_hit(void) {
     TEST_ASSERT_EQUAL(OSUI_FT_INFO, osui_app_tool_hit(osui_files_toolbar, (int)(strstr(osui_files_toolbar, "Infos") - osui_files_toolbar)));
 }
 
+/* Lot 153: [Zip] / z runs the shell's gzip, then gunzip on the .gz */
+static void test_zip_and_unzip(void) {
+    char back[64];
+    mfs_reset();
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL_STRING("notes.txt", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("gzip ok notes.txt.gz 16 -> 41 octets (-156%)", F.status);
+    TEST_ASSERT_EQUAL_STRING("osui files gzip ok notes.txt.gz 16 -> 41 octets (-156%)", F.log);
+    TEST_ASSERT_EQUAL(1, F.n);
+    TEST_ASSERT_EQUAL_STRING("notes.txt.gz", F.ent[F.sel].name);
+    TEST_ASSERT(row_has("notes.txt.gz") >= 2);
+    /* the toolbar button does the same: back to the text */
+    TEST_ASSERT_EQUAL(OSUI_FILES_NONE, osui_files_tool(&F, OSUI_FT_ZIP));
+    TEST_ASSERT_EQUAL_STRING("gunzip ok notes.txt 16 octets", F.status);
+    TEST_ASSERT_EQUAL_STRING("notes.txt", F.ent[F.sel].name);
+    TEST_ASSERT_EQUAL(16, fsops_read(&mfs_io, "/home/notes.txt", back, 64));
+    TEST_ASSERT(memcmp(back, "ligne 1\nligne 2\n", 16) == 0);
+}
+
+static void test_zip_errors(void) {
+    mfs_reset();
+    mfs_add("/home/sub", 1, 0, 0);
+    mfs_add("/home/bad.gz", 0, "nope", 4);
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL_STRING("sub", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("un dossier ne se compresse pas", F.status);
+    osui_files_key(&F, 31);                         /* down: bad.gz */
+    TEST_ASSERT_EQUAL_STRING("bad.gz", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("gunzip: bad.gz: pas au format gzip", F.status);
+    TEST_ASSERT(mfs_find("/home/bad.gz") >= 0);
+    /* the read only initrd */
+    osui_files_open(&F, &mfs_io, "/ro");
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("gzip: readme.txt.gz: protege (initrd)", F.status);
+    TEST_ASSERT_EQUAL(OSUI_FT_ZIP, osui_app_tool_hit(osui_files_toolbar, (int)(strstr(osui_files_toolbar, "Zip") - osui_files_toolbar)));
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_browse_and_breadcrumbs);
@@ -162,6 +202,8 @@ int main(void) {
     RUN_TEST(test_read_only_and_info);
     RUN_TEST(test_toolbar_hit);
     RUN_TEST(test_columns_follow_window_width);
+    RUN_TEST(test_zip_and_unzip);
+    RUN_TEST(test_zip_errors);
     unity_print_results();
     unity_cleanup();
     return (unity_stats.tests_failed == 0) ? 0 : 1;

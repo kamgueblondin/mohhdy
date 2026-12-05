@@ -17,7 +17,7 @@ enum { OSUI_FOP_NEWFILE = 1, OSUI_FOP_NEWDIR, OSUI_FOP_RENAME, OSUI_FOP_COPY, OS
 
 /* toolbar buttons, in osui_files_toolbar order */
 enum { OSUI_FT_PARENT = 0, OSUI_FT_OPEN, OSUI_FT_NEWFILE, OSUI_FT_NEWDIR, OSUI_FT_RENAME,
-       OSUI_FT_DELETE, OSUI_FT_COPY, OSUI_FT_MOVE, OSUI_FT_INFO };
+       OSUI_FT_DELETE, OSUI_FT_COPY, OSUI_FT_MOVE, OSUI_FT_INFO, OSUI_FT_ZIP };
 
 typedef struct {
     int active;

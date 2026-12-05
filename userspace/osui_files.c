@@ -1,6 +1,7 @@
 /* osui_files.c - see osui_files.h. Freestanding: no libc. */
 #include "osui_files.h"
 #include "os_syscalls.h"
+#include "shell_gzip.h"
 
 #define K_UP 30
 #define K_DOWN 31
@@ -12,7 +13,7 @@
 #define K_ESC 27
 
 const char osui_files_toolbar[] =
-    "[Haut] [Ouvrir] [+Fich] [+Doss] [Renom] [Suppr] [Copier] [Depl] [Infos]";
+    "[Haut] [Ouvrir] [+Fich] [+Doss] [Renom] [Suppr] [Copier] [Depl] [Infos] [Zip]";
 
 static int s_len(const char *s) { int n = 0; while (s && s[n]) n++; return n; }
 static void s_cpy(char *d, int max, const char *s) {
@@ -94,7 +95,7 @@ int osui_files_cd(osui_files_t *f, const char *dir) {
         set_status(f, "dossier inaccessible: ", dir);
         return rc;
     }
-    set_status(f, f->n ? "Entree ouvre, Retour arriere remonte, n r Suppr c m i" : "dossier vide", 0);
+    set_status(f, f->n ? "Entree ouvre, Retour arriere remonte, n r Suppr c m i z" : "dossier vide", 0);
     s_cpy(f->log, (int)sizeof(f->log), "osui files cd ");
     s_cat(f->log, (int)sizeof(f->log), f->cwd);
     return 0;
@@ -153,6 +154,38 @@ static void info(osui_files_t *f) {
     if (st.flags != OS_DIRENT_DIR) { s_cat_u(f->status, (int)sizeof(f->status), st.size); s_cat(f->status, (int)sizeof(f->status), " octets"); }
     s_cpy(f->log, (int)sizeof(f->log), "osui files info ");
     s_cat(f->log, (int)sizeof(f->log), f->status);
+}
+
+/* Lot 153: the shell's gzip / gunzip on the selected file. Their one
+ * line of output (or of error) becomes the status line. */
+static char g_zmsg[OSUI_APP_COLS];
+static void z_out(const char *s) {
+    int n = s_len(g_zmsg), i = 0;
+    while (s[i] && s[i] != '\n' && n < (int)sizeof(g_zmsg) - 1) g_zmsg[n++] = s[i++];
+    g_zmsg[n] = 0;
+}
+
+static void zip(osui_files_t *f) {
+    char path[FSOPS_PATH_MAX], args[1][128], name[OS_NAME_MAX + 4];
+    int n, rc, gz, k;
+    if (!osui_files_selected(f, path, (int)sizeof(path))) { set_status(f, "rien de selectionne", 0); return; }
+    if (f->ent[f->sel].flags == OS_DIRENT_DIR) { set_status(f, "un dossier ne se compresse pas", 0); return; }
+    n = s_len(path);
+    gz = n > 3 && path[n - 3] == '.' && path[n - 2] == 'g' && path[n - 1] == 'z';
+    s_cpy(args[0], (int)sizeof(args[0]), fsops_basename(path));   /* relative to cwd */
+    g_zmsg[0] = 0;
+    rc = shz_run(f->io, f->cwd, gz ? SHZ_GUNZIP : SHZ_GZIP, args, 1, z_out, z_out);
+    s_cpy(f->status, (int)sizeof(f->status), g_zmsg);
+    s_cpy(f->log, (int)sizeof(f->log), "osui files ");
+    s_cat(f->log, (int)sizeof(f->log), g_zmsg);
+    (void)osui_files_refresh(f);
+    if (rc != 0) return;
+    /* select the new file: name.gz, or the name without .gz */
+    s_cpy(name, (int)sizeof(name), fsops_basename(path));
+    k = s_len(name);
+    if (gz) name[k - 3] = 0;
+    else s_cat(name, (int)sizeof(name), ".gz");
+    select_name(f, name);
 }
 
 static void finish_prompt(osui_files_t *f) {
@@ -219,6 +252,7 @@ int osui_files_tool(osui_files_t *f, int b) {
         if (f->n) { char d[FSOPS_PATH_MAX]; fsops_join(d, (int)sizeof(d), f->cwd, ""); start_prompt(f, b == OSUI_FT_COPY ? OSUI_FOP_COPY : OSUI_FOP_MOVE, d); }
         return OSUI_FILES_NONE;
     case OSUI_FT_INFO: info(f); return OSUI_FILES_NONE;
+    case OSUI_FT_ZIP: zip(f); return OSUI_FILES_NONE;
     default: return OSUI_FILES_NONE;
     }
 }
@@ -251,6 +285,7 @@ int osui_files_key(osui_files_t *f, int key) {
     case 'c': return osui_files_tool(f, OSUI_FT_COPY);
     case 'm': return osui_files_tool(f, OSUI_FT_MOVE);
     case 'i': return osui_files_tool(f, OSUI_FT_INFO);
+    case 'z': return osui_files_tool(f, OSUI_FT_ZIP);
     case 'u': (void)osui_files_refresh(f); set_status(f, "actualise", 0); break;
     case K_ESC: f->active = 0; return OSUI_FILES_CLOSE;
     default: return OSUI_FILES_NONE;
