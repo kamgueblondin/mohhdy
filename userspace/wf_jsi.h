@@ -38,7 +38,8 @@ enum {
     JS_CLASS_FORMDATA,                       /* Lot 151: wf_jsform.c (x0 entries array) */
     JS_CLASS_RCTRL, JS_CLASS_WCTRL, JS_CLASS_TSTREAM, JS_CLASS_TCTRL, JS_CLASS_RITER,   /* Lot 151: wf_jsstream.c (x0 slots) */
     JS_CLASS_QSTRAT,                         /* Lot 151: wf_jsstream.c (x0 0 count / 1 byte length) */
-    JS_CLASS_RBCTRL, JS_CLASS_BYOBREADER, JS_CLASS_BYOBREQ   /* Lot 152: wf_jsstream.c byte streams (x0 slots) */
+    JS_CLASS_RBCTRL, JS_CLASS_BYOBREADER, JS_CLASS_BYOBREQ,  /* Lot 152: wf_jsstream.c byte streams (x0 slots) */
+    JS_CLASS_ASIGNAL, JS_CLASS_ACTRL, JS_CLASS_ETARGET   /* Lot 153: wf_jsabort.c (signal: x0 slots; controller: x0 the signal) */
 };
 
 typedef struct { uint32_t len; uint32_t hash; uint32_t interned; char s[4]; } js_str_t;
@@ -300,6 +301,7 @@ struct js_vm {
     uint32_t p_riter, p_cqs, p_bqs, p_textencs, p_textdecs;
     uint32_t p_rbctrl, p_byobreader, p_byobreq;   /* Lot 152: wf_jsstream.c byte streams */
     uint32_t p_formdata;                  /* Lot 151: wf_jsform.c */
+    uint32_t p_asignal, p_actrl, p_domexc, p_etarget, p_event, p_cevent; /* Lot 153: wf_jsabort.c */
     uint32_t p_agen;                      /* Lot 115: async generator objects (wf_jsco.c) */
     /* Lot 115: arena reclaim (wf_jsgc.c) */
     uint32_t gc_bits, gc_bitmap_bytes;    /* the payload start bitmap */
@@ -318,6 +320,9 @@ struct js_vm {
     uint32_t gc_weak_cleared;             /* entries dropped in the last run */
     js_gc_roots_fn gc_roots;
     void *gc_roots_ctx;
+    /* Lot 153: a timer of the host (the page runtime): fn(arg) after ms;
+     * 0 when there is none (AbortSignal.timeout then never fires) */
+    int (*timer_hook)(js_vm_t *vm, jv fn, jv arg, uint32_t ms);
 };
 
 #define JPTR(vm, r) ((void *)((vm)->mem + (r)))
@@ -609,6 +614,17 @@ void js_blob_url_revoke(js_vm_t *vm, jv url);
 int js_blob_url_lookup(js_vm_t *vm, uint32_t url, jv *blob);                 /* 1 when registered */
 /* ---- wf_jsstream.c (Lot 151) ---- */
 int js_stream_init(js_vm_t *vm);
+/* ---- wf_jsabort.c (Lot 153) ---- */
+int js_abort_init(js_vm_t *vm);
+int js_domexc_code(js_vm_t *vm, uint32_t name);
+uint32_t js_domexc_new(js_vm_t *vm, uint32_t msg, uint32_t name);
+uint32_t js_domexc_c(js_vm_t *vm, const char *msg, const char *name);
+int js_signal_is(js_vm_t *vm, jv v);
+uint32_t js_signal_new(js_vm_t *vm);
+int js_signal_aborted(js_vm_t *vm, jv sig, jv *reason);
+int js_signal_add(js_vm_t *vm, uint32_t s, jv fn);
+void js_signal_remove(js_vm_t *vm, uint32_t s, jv fn);
+void js_signal_abort(js_vm_t *vm, uint32_t s, jv reason);
 int js_is_rstream(js_vm_t *vm, jv v);
 int js_rstream_locked(js_vm_t *vm, jv v);
 int js_rstream_disturbed(js_vm_t *vm, jv v);
