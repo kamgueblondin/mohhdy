@@ -103,7 +103,8 @@ int rsa_pkcs1_sign(const pk_rsa *k, int hash, const uint8_t *dig, uint8_t *sig);
 int rsa_pkcs1_verify(const pk_rsa *k, int hash, const uint8_t *dig, const uint8_t *sig, uint32_t sl);
 int rsa_pss_sign(const pk_rsa *k, int hash, const uint8_t *dig, uint32_t salt, uint8_t *sig, pk_rnd_fn rnd, void *ctx);
 int rsa_pss_verify(const pk_rsa *k, int hash, const uint8_t *dig, uint32_t salt, const uint8_t *sig, uint32_t sl);
-/* OAEP: out is k bytes; the decryption gives the message length, or -1 */
+/* OAEP: out is k bytes; the encryption gives k (0 when the message is too
+ * long), the decryption the message length, or -1 */
 int rsa_oaep_encrypt(const pk_rsa *k, int hash, const uint8_t *label, uint32_t ll, const uint8_t *m, uint32_t ml,
                      uint8_t *out, pk_rnd_fn rnd, void *ctx);
 int rsa_oaep_decrypt(const pk_rsa *k, int hash, const uint8_t *label, uint32_t ll, const uint8_t *c, uint32_t cl,

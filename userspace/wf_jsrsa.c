@@ -253,7 +253,7 @@ int rsa_oaep_encrypt(const pk_rsa *k, int hash, const uint8_t *label, uint32_t l
     mgf1_xor(hash, g_em + 1 + hl, dbl, g_em + 1, hl);
     bn_from_be(&m, g_em, kl);
     rsa_public_op(k, &c, &m);
-    return bn_to_be(&c, out, kl);
+    return bn_to_be(&c, out, kl) ? (int)kl : 0;
 }
 
 int rsa_oaep_decrypt(const pk_rsa *k, int hash, const uint8_t *label, uint32_t ll, const uint8_t *ct, uint32_t cl,

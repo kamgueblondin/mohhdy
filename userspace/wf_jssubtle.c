@@ -1,4 +1,4 @@
-/* wf_jssubtle.c - Lot 151 (US-031): the secret-key part of SubtleCrypto
+/* wf_jssubtle.c - Lots 151-152 (US-031): SubtleCrypto (secret and public keys)
  * for the JavaScript subset, next to digest() (wf_jscrypto.c).
  *
  * Why: pages sign API requests (HMAC), keep local data encrypted
@@ -28,10 +28,22 @@
  * duplicates. Its key bytes live in an ArrayBuffer of the arena (x0) that
  * no script can reach.
  *
- * Not done (docs/lot151_plan.md): the public-key algorithms (RSA, ECDSA,
- * ECDH, Ed25519, X25519), the spki and pkcs8 formats, the secure-context
- * gate. The operations run at once (a browser runs them on a worker: a
- * promise that settles here in the same job can settle later there).
+ * Lot 152: the public-key algorithms RSASSA-PKCS1-v1_5, RSA-PSS and
+ * RSA-OAEP (SHA-1 to SHA-512, 512 to 4096 bits), ECDSA and ECDH (P-256,
+ * P-384, P-521), Ed25519 and X25519, with generateKey (a CryptoKeyPair),
+ * importKey and exportKey in raw (public EC and OKP keys, compressed
+ * points accepted), spki, pkcs8 and jwk, sign/verify, encrypt/decrypt
+ * (OAEP with a label), deriveBits/deriveKey (ECDH, X25519) and
+ * wrapKey/unwrapKey of any of these keys. CryptoKey type is "public" or
+ * "private" for them. The arithmetic is in wf_jsbn.c, wf_jsec.c,
+ * wf_jsed.c, wf_jsrsa.c, the DER in wf_jsasn1.c.
+ *
+ * Not done: the secure-context gate, Ed448 and X448, RSA keys with more
+ * than two primes, the ECDSA and RSA private operations are not
+ * constant-time (a guest page has no timer fine enough to see them, but
+ * they are not hardened). The operations run at once (a browser runs
+ * them on a worker: a promise that settles here in the same job can
+ * settle later there).
  *
  * Bounds: data up to the ArrayBuffer cap (1 MiB), PBKDF2 iterations up
  * to 10^6 per derived block (OperationError beyond, a guest bound), HKDF
@@ -654,7 +666,25 @@ static uint8_t *key_bytes(js_vm_t *vm, jv key, uint32_t *len) { return js_buffer
 static int key_ok(js_vm_t *vm, jv key, int alg, int usage) {
     uint32_t x = JOBJ(vm, key.a)->x2;
     if (K_ALG(x) != alg) { dom(vm, "InvalidAccessError", "Key algorithm mismatch"); return 0; }
-    if (!(K_USAGES(x) & usage)) { dom(vm, "InvalidAccessError", "Key usages mismatch"); return 0; }
+    if (!(K_USAGES(x) & usage)) {
+        /* node's messages: "Unable to use this key to <usage>", and
+         * "baseKey does not have <usage> usage" for the derivations */
+        char m[64];
+        int k = 0, i;
+        const char *t, *u = "";
+        for (i = 0; i < 8; i++) if (usage == (1 << i)) u = k_usage_names[i];
+        if (usage == U_DERIVEBITS || usage == U_DERIVEKEY) {
+            for (t = "baseKey does not have "; *t; t++) m[k++] = *t;
+            for (t = u; *t; t++) m[k++] = *t;
+            for (t = " usage"; *t; t++) m[k++] = *t;
+        } else {
+            for (t = "Unable to use this key to "; *t; t++) m[k++] = *t;
+            for (t = u; *t; t++) m[k++] = *t;
+        }
+        m[k] = 0;
+        dom(vm, "InvalidAccessError", m);
+        return 0;
+    }
     return 1;
 }
 
