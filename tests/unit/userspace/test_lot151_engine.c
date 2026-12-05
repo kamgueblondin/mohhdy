@@ -299,6 +299,40 @@ static void test_l151_many_rows_bounded(void) {
     EQ_MSG(1, below("r0", "i") && below("r39", "i") ? 1 : 0, "every later row below the inner table");
 }
 
+/* the page the guest inspects in tests/scripts/test_qemu_lot151.py
+ * (initrd_content/web/lot151.html): the outer table holds the first row
+ * only; the inner table follows it, then the content of the two rows that
+ * came after the inner table (body text now), then the div after. */
+static char g_page[8 * 1024];
+static void test_l151_initrd_page(void) {
+    static const char *const pre[] = { "initrd_content/web/", "../initrd_content/web/", "../../initrd_content/web/",
+                                       "../../../initrd_content/web/", 0 };
+    char path[256];
+    int i, n = -1;
+    const char *order[] = { "o151", "i151", "t151", "u151", "f151" };
+    for (i = 0; pre[i] && n < 0; i++) {
+        FILE *f;
+        snprintf(path, sizeof(path), "%slot151.html", pre[i]);
+        f = fopen(path, "rb");
+        if (!f) continue;
+        n = (int)fread(g_page, 1, sizeof(g_page) - 1, f);
+        fclose(f);
+        g_page[n] = 0;
+    }
+    TEST_ASSERT_TRUE(n > 0);
+    lays(g_page);
+    EQ_MSG(0, refused(&g_doc), "nothing refused on the initrd page");
+    EQ_MSG(1, tree_ok(&g_doc, "initrd page"), "tree consistent");
+    for (i = 0; i < 5; i++) EQ_MSG(1, el(order[i])->w > 0 && el(order[i])->h > 0 ? 1 : 0, order[i]);
+    for (i = 0; i + 1 < 5; i++)
+        EQ_MSG(1, el(order[i + 1])->y >= el(order[i])->y + el(order[i])->h ? 1 : 0, order[i + 1]);
+    /* one 10 px row: the rows after the inner table left the outer table */
+    EQ_MSG(10, el("o151")->h, "outer table height is its first row");
+    EQ_MSG(10, el("i151")->h, "inner table height");
+    EQ_MSG(12, el("t151")->h, "first later row content");
+    EQ_MSG(el("i151")->y + 10, el("t151")->y, "the later rows start under the inner table");
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_l151_rows_after_inner);
@@ -311,6 +345,7 @@ int main(void) {
     RUN_TEST(test_l151_cell_inner_unchanged);
     RUN_TEST(test_l151_restyle_same);
     RUN_TEST(test_l151_many_rows_bounded);
+    RUN_TEST(test_l151_initrd_page);
     unity_print_results();
     unity_cleanup();
     return unity_stats.tests_failed == 0 ? 0 : 1;

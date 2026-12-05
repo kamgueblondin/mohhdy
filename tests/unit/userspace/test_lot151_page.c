@@ -217,6 +217,30 @@ static void test_form_part_bound(void) {
            "RangeError|256");
 }
 
+/* the page the guest opens in tests/scripts/test_qemu_lot151.py
+ * (tests/fixtures/lot151/app.html, served by scripts/lot67_web_server.py)
+ * gives the same line on the host; node prints the same line for the
+ * script (with a stub document) */
+static char g_page[16 * 1024];
+static void test_guest_fixture_page(void) {
+    static const char *const pre[] = { "tests/fixtures/lot151/", "fixtures/lot151/", "../fixtures/lot151/",
+                                       "../../fixtures/lot151/", "../../../tests/fixtures/lot151/", 0 };
+    char path[256];
+    int i, n = -1;
+    for (i = 0; pre[i] && n < 0; i++) {
+        FILE *f;
+        snprintf(path, sizeof(path), "%sapp.html", pre[i]);
+        f = fopen(path, "rb");
+        if (!f) continue;
+        n = (int)fread(g_page, 1, sizeof(g_page) - 1, f);
+        fclose(f);
+        g_page[n] = 0;
+    }
+    TEST_ASSERT_TRUE(n > 0);
+    EXPECT(g_page, "js151 stream A%2B%C3%89B blob xyz true false form v1 a.txt 2 x y hmac f7bc83f4 gcm 22 mohhdy "
+                   "tz 8 AM EDT 14:00 17:30");
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_against_node);
@@ -224,6 +248,7 @@ int main(void) {
     RUN_TEST(test_fetch_form_round_trip);
     RUN_TEST(test_fetched_body_stream);
     RUN_TEST(test_form_part_bound);
+    RUN_TEST(test_guest_fixture_page);
     unity_print_results();
     unity_cleanup();
     return unity_stats.tests_failed == 0 ? 0 : 1;
