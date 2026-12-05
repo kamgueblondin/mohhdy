@@ -1359,6 +1359,7 @@ static void collect_read_result(js_vm_t *vm, uint32_t k, int what, jv v) {
         js_buffer_bytes(vm, v, &len);
         if ((uint32_t)GI(vm, k, K_TOTAL) + len > (1u << 20)) {
             jv e = jv_obj(js_error_new(vm, JE_RANGE, js_str_c(vm, "the body is larger than the guest keeps (1 MiB)")));
+            rs_cancel(vm, GO(vm, GO(vm, k, K_READER), RR_STREAM), e);
             prej(vm, GO(vm, k, K_PROMISE), e);
             return;
         }

@@ -597,6 +597,8 @@ int js_blob_init(js_vm_t *vm);
 int js_is_blob(js_vm_t *vm, jv v);
 uint8_t *js_blob_bytes(js_vm_t *vm, jv v, uint32_t *len, uint32_t *type);    /* type: string ref */
 uint32_t js_blob_new(js_vm_t *vm, const uint8_t *d, uint32_t n, const char *type, int tl);   /* 0 after a throw */
+uint32_t js_file_new(js_vm_t *vm, jv blob, uint32_t name, uint32_t type);        /* Lot 151: a File sharing the bytes */
+uint32_t js_file_name(js_vm_t *vm, jv v);                                       /* Lot 151: 0 unless a File */
 uint32_t js_blob_url_create(js_vm_t *vm, jv blob, const char *origin);       /* "blob:origin/uuid" */
 void js_blob_url_revoke(js_vm_t *vm, jv url);
 int js_blob_url_lookup(js_vm_t *vm, uint32_t url, jv *blob);                 /* 1 when registered */

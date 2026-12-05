@@ -116,6 +116,32 @@ uint32_t js_blob_new(js_vm_t *vm, const uint8_t *d, uint32_t n, const char *type
     return o;
 }
 
+/* Lot 151: a File of the bytes of a blob (shared: blobs are immutable)
+ * with a name and a type string ref (FormData entries, multipart
+ * parts); lastModified is now; 0 after a throw */
+uint32_t js_file_new(js_vm_t *vm, jv blob, uint32_t name, uint32_t type) {
+    uint32_t o, rec;
+    if (!js_is_blob(vm, blob)) return 0;
+    rec = js_obj_new(vm, JS_CLASS_OBJECT, 0);
+    if (!rec) return 0;
+    js_define(vm, rec, KEY(vm, "name"), jv_str(name), P_DEFAULT);
+    js_define(vm, rec, KEY(vm, "lastModified"), jv_num(jf_from_u64(((uint64_t)vm->date_now_hi << 32) | vm->date_now_lo)), P_DEFAULT);
+    o = js_obj_new(vm, JS_CLASS_BLOB, vm->p_file);
+    if (!o) return 0;
+    JOBJ(vm, o)->x0 = JOBJ(vm, blob.a)->x0;
+    JOBJ(vm, o)->x1 = type ? type : vm->s_empty;
+    JOBJ(vm, o)->x2 = rec;
+    return o;
+}
+
+/* Lot 151: the name of a File, 0 for a plain Blob */
+uint32_t js_file_name(js_vm_t *vm, jv v) {
+    jv n;
+    if (!js_is_blob(vm, v) || !JOBJ(vm, v.a)->x2) return 0;
+    n = js_get_c(vm, jv_obj(JOBJ(vm, v.a)->x2), "name");
+    return n.t == JT_STR ? n.a : 0;
+}
+
 /* the bytes of the parts (strings as UTF-8, BufferSources, blobs) into
  * a new ArrayBuffer; 0 after a throw */
 static uint32_t gather(js_vm_t *vm, jv parts, const char *who) {

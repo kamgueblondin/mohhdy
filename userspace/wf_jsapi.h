@@ -16,10 +16,13 @@
  *   a new one): they last across pages until the shell ends, never on
  *   disk. Items are read with getItem/setItem/removeItem/key/clear and
  *   length (no named properties). A full store throws QuotaExceededError.
- * - FormData holds strings (no Blob or File); a FormData body is sent as
- *   multipart/form-data, a URLSearchParams body as urlencoded.
- * - entries(), keys() and values() return arrays (the guest has no
- *   iterator objects), which for-of and spread take. */
+ * - FormData holds strings and (Lot 151) File values (a Blob becomes a
+ *   File named "blob" or the filename); a FormData body is sent as
+ *   multipart/form-data with a fixed boundary, a URLSearchParams body
+ *   as urlencoded. Response.formData() parses both (at most
+ *   WF_JSAPI_FORM_PARTS parts).
+ * - entries(), keys() and values() return (Lot 151) array iterators of
+ *   a snapshot of the list, not live "URLSearchParams Iterator" objects. */
 #ifndef WF_JSAPI_H
 #define WF_JSAPI_H
 
@@ -30,6 +33,7 @@
 #define WF_JSAPI_STORE_ITEMS 256
 #define WF_JSAPI_STORE_ORIGINS 8
 #define WF_JSAPI_BOUNDARY "----mohhdyFormBoundary114"
+#define WF_JSAPI_FORM_PARTS 256
 
 /* the constructors and localStorage/sessionStorage on the global object;
  * page_url gives the storage origin. 0 or -1. */
@@ -41,6 +45,12 @@ void js_api_gc_roots(js_vm_t *vm);
  * FormData (multipart) as its string and content type; 1 when body was
  * one of them, 0 otherwise (the caller converts it to a string) */
 int js_api_body(js_vm_t *vm, jv body, uint32_t *str, const char **ctype);
+
+/* Lot 151: body bytes as a new FormData by their content type
+ * (multipart/form-data with a boundary, or urlencoded); a TypeError
+ * (jv_undef with vm->ctl set) when the type is neither or the body does
+ * not parse */
+jv js_api_formdata(js_vm_t *vm, const char *body, int n, const char *ctype, int cl);
 
 /* an AbortSignal: 1 when it is aborted (*reason set), 0 when not or not
  * a signal */
