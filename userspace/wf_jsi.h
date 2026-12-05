@@ -302,6 +302,7 @@ struct js_vm {
     uint32_t p_rbctrl, p_byobreader, p_byobreq;   /* Lot 152: wf_jsstream.c byte streams */
     uint32_t p_formdata;                  /* Lot 151: wf_jsform.c */
     uint32_t p_asignal, p_actrl, p_domexc, p_etarget, p_event, p_cevent; /* Lot 153: wf_jsabort.c */
+    uint32_t p_iterproto, p_mapiter, p_setiter, p_striter, p_ithelper, p_itwrap, c_iterator; /* Lot 153: wf_jsiter.c */
     uint32_t p_agen;                      /* Lot 115: async generator objects (wf_jsco.c) */
     /* Lot 115: arena reclaim (wf_jsgc.c) */
     uint32_t gc_bits, gc_bitmap_bytes;    /* the payload start bitmap */
@@ -639,6 +640,8 @@ int js_rstream_locked(js_vm_t *vm, jv v);
 int js_rstream_disturbed(js_vm_t *vm, jv v);
 uint32_t js_rstream_of_bytes(js_vm_t *vm, jv buffer);        /* a stream of Uint8Array chunks (1 MiB) of an ArrayBuffer */
 uint32_t js_rstream_collect(js_vm_t *vm, jv stream);          /* a promise of an ArrayBuffer of every chunk */
+/* ---- wf_jsiter.c (Lot 153): %IteratorPrototype%, Iterator, the iterator helpers ---- */
+int js_iterh_init(js_vm_t *vm);
 /* ---- wf_jsintl.c (Lot 150) ---- */
 int js_intl_init(js_vm_t *vm);
 /* Number.prototype.toLocaleString(locales, options) through Intl.NumberFormat */

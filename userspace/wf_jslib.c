@@ -2156,7 +2156,7 @@ int js_init(js_vm_t *vm, void *mem, uint32_t size) {
     JENV(vm, vm->genv)->kind |= E_CAPTURED;
     JENV(vm, vm->genv)->thisv = jv_obj(vm->global);
     if (js_lib_init(vm) != 0 || js_lib2_init(vm) != 0 || js_regexp_init(vm) != 0 || js_co_init(vm) != 0 ||
-        js_sym_init(vm) != 0 || js_weak_init(vm) != 0 || js_proxy_init(vm) != 0 ||
+        js_sym_init(vm) != 0 || js_iterh_init(vm) != 0 || js_weak_init(vm) != 0 || js_proxy_init(vm) != 0 ||
         js_agen_init(vm) != 0 || js_typed_init(vm) != 0 || js_text_init(vm) != 0 ||
         js_intl_init(vm) != 0 || js_crypto_init(vm) != 0 ||
         js_blob_init(vm) != 0 || js_abort_init(vm) != 0 || js_stream_init(vm) != 0) return -1;

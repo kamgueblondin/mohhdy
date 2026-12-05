@@ -3,7 +3,7 @@
  * page realm (see wf_jsapi.h for the bounds and what is not there). */
 #include "wf_jsapi.h"
 
-static uint32_t g_p_usp, g_p_fd, g_p_url, g_p_storage;
+static uint32_t g_p_usp, g_p_fd, g_p_url, g_p_storage, g_p_uspit, g_p_fdit;
 
 static int alen(const char *s) { int n = 0; while (s[n]) n++; return n; }
 static uint32_t akey(js_vm_t *vm, const char *s) { return js_intern(vm, s, alen(s)); }
@@ -54,14 +54,6 @@ static uint32_t pair_value(js_vm_t *vm, uint32_t list, uint32_t i) {
 /* Lot 151: a FormData value is a string or a File */
 static jv pair_valuev(js_vm_t *vm, uint32_t list, uint32_t i) {
     return js_array_get(vm, js_array_get(vm, list, i).a, 1);
-}
-
-/* Lot 151: an array's own iterator (Array.prototype.values), for keys(),
- * values() and entries() */
-static jv array_iter(js_vm_t *vm, uint32_t a) {
-    jv f = js_get_c(vm, jv_obj(a), "values");
-    if (vm->ctl) return jv_undef();
-    return js_call(vm, f, jv_obj(a), 0, 0);
 }
 
 /* drop pairs [i] (keeps the order) */
@@ -260,6 +252,57 @@ static jv fd_value(js_vm_t *vm, jv v, int has_name, jv fname, const char *op) {
 /* magic & 0xff: 0 append, 1 delete, 2 get, 3 getAll, 4 has, 5 set,
  * 6 sort, 7 toString, 8 forEach, 9 keys, 10 values, 11 entries;
  * magic & 0x100: FormData */
+/* ---- Lot 153: the live iterators of URLSearchParams and FormData ----
+ * WebIDL pair iterators: [target, kind (0 keys, 1 values, 2 entries),
+ * index] in the hidden "__it"; next() reads the target's list at the
+ * index as it is now, so pairs added or removed during the iteration
+ * are seen (node's results: not sticky, a pair appended after the end
+ * was reached is still given). */
+
+static jv pair_iter_new(js_vm_t *vm, jv target, int fd, int kind) {
+    uint32_t it = js_obj_new(vm, JS_CLASS_OBJECT, fd ? g_p_fdit : g_p_uspit), st = js_array_new(vm, 3);
+    if (!it || !st) return jv_undef();
+    js_array_push(vm, st, target);
+    js_array_push(vm, st, jv_int(kind));
+    js_array_push(vm, st, jv_int(0));
+    hset(vm, it, "__it", jv_obj(st));
+    return jv_obj(it);
+}
+
+static jv iter_res(js_vm_t *vm, jv v, int done) {
+    uint32_t o = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
+    if (!o) return jv_undef();
+    js_define_c(vm, o, "value", v, P_DEFAULT);
+    js_define_c(vm, o, "done", jv_bool(done), P_DEFAULT);
+    return jv_obj(o);
+}
+
+/* next(); magic 1 for the FormData iterator */
+static jv pair_iter_next(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
+    jv st = jv_undef();
+    uint32_t list, idx, n;
+    int kind;
+    (void)argv; (void)argc;
+    if (is_of(vm, thisv, magic ? g_p_fdit : g_p_uspit)) st = hget(vm, thisv, "__it");
+    if (!jv_is_obj(st)) {
+        if (magic) return js_throw_err(vm, JE_TYPE, "'next' called on an object that does not implement interface FormData Iterator.");
+        return js_throw_err(vm, JE_TYPE, "Value of \"this\" must be of type URLSearchParamsIterator");
+    }
+    list = list_of(vm, js_array_get(vm, st.a, 0), (int)magic);
+    if (!list) return jv_undef();
+    kind = js_to_int32(vm, js_array_get(vm, st.a, 1));
+    idx = (uint32_t)js_to_int32(vm, js_array_get(vm, st.a, 2));
+    n = JOBJ(vm, list)->alen;
+    if (idx >= n) return iter_res(vm, jv_undef(), 1);
+    js_array_set(vm, st.a, 2, jv_int((int32_t)(idx + 1)));
+    if (kind == 0) return iter_res(vm, jv_str(pair_name(vm, list, idx)), 0);
+    if (kind == 1) return iter_res(vm, pair_valuev(vm, list, idx), 0);
+    {
+        uint32_t p = pair_newv(vm, pair_name(vm, list, idx), pair_valuev(vm, list, idx));
+        return p ? iter_res(vm, jv_obj(p), 0) : jv_undef();
+    }
+}
+
 static jv pairs_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
     int fd = (magic & 0x100) != 0, op = (int)(magic & 0xff), changed = 0;
     uint32_t list = list_of(vm, thisv, fd), name = 0, i, n;
@@ -367,19 +410,8 @@ static jv pairs_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
         }
         return jv_undef();
     }
-    case 9: case 10: case 11: {
-        uint32_t a = js_array_new(vm, n ? n : 1);
-        if (!a) return jv_undef();
-        for (i = 0; i < n; i++) {
-            if (op == 9) js_array_push(vm, a, jv_str(pair_name(vm, list, i)));
-            else if (op == 10) js_array_push(vm, a, pair_valuev(vm, list, i));
-            else {
-                uint32_t p = pair_newv(vm, pair_name(vm, list, i), pair_valuev(vm, list, i));
-                if (p) js_array_push(vm, a, jv_obj(p));
-            }
-        }
-        return array_iter(vm, a);          /* Lot 151: an iterator (of a snapshot) */
-    }
+    case 9: case 10: case 11:
+        return pair_iter_new(vm, thisv, fd, op - 9);       /* Lot 153: a live iterator */
     default: return jv_undef();
     }
     if (changed && !fd) {
@@ -1554,6 +1586,17 @@ int js_api_init(js_vm_t *vm, const char *page_url) {
     if (accessor(vm, g_p_usp, "size", usp_size, 0, 0) != 0) return -1;
     js_define(vm, g_p_usp, vm->sym_iterator, js_get_c(vm, jv_obj(g_p_usp), "entries"), P_HIDDEN);     /* Lot 151 */
     js_define(vm, g_p_fd, vm->sym_iterator, js_get_c(vm, jv_obj(g_p_fd), "entries"), P_HIDDEN);
+    {
+        /* Lot 153: the iterator prototypes inherit %IteratorPrototype% (wf_jsiter.c) */
+        uint32_t ip = vm->p_iterproto ? vm->p_iterproto : vm->p_object;
+        g_p_uspit = js_obj_new(vm, JS_CLASS_OBJECT, ip);
+        g_p_fdit = js_obj_new(vm, JS_CLASS_OBJECT, ip);
+        if (!g_p_uspit || !g_p_fdit) return -1;
+        js_def_native(vm, g_p_uspit, "next", pair_iter_next, 0, 0);
+        js_def_native(vm, g_p_fdit, "next", pair_iter_next, 0, 1);
+        js_define(vm, g_p_uspit, vm->sym_to_string_tag, jv_str(js_str_c(vm, "URLSearchParams Iterator")), P_CONF);
+        js_define(vm, g_p_fdit, vm->sym_to_string_tag, jv_str(js_str_c(vm, "FormData Iterator")), P_CONF);
+    }
     if (!js_ctor_new(vm, "URLSearchParams", usp_ctor, 0, g_p_usp)) return -1;
     if (!js_ctor_new(vm, "FormData", fd_ctor, 0, g_p_fd)) return -1;
     for (i = 0; ug[i]; i++)
@@ -1625,6 +1668,6 @@ int js_api_platform(js_vm_t *vm, jv v) {
 
 /* Lot 115: the prototypes kept here are references the collector must see */
 void js_api_gc_roots(js_vm_t *vm) {
-    const uint32_t r[] = { g_p_usp, g_p_fd, g_p_url, g_p_storage };
+    const uint32_t r[] = { g_p_usp, g_p_fd, g_p_url, g_p_storage, g_p_uspit, g_p_fdit };
     js_gc_scan(vm, r, (uint32_t)sizeof(r));
 }

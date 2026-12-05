@@ -2115,6 +2115,10 @@ static jv coll_iter_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m
     uint32_t it;
     if (vm->ctl || r.t != JT_OBJ || JOBJ(vm, r.a)->cls != JS_CLASS_ARRAY) return r;
     it = js_iter_over(vm, r.a);
+    if (it) {           /* Lot 153: [object Map Iterator] / [object Set Iterator] */
+        uint32_t p = (m >> 8) == JS_CLASS_MAP ? vm->p_mapiter : (m >> 8) == JS_CLASS_SET ? vm->p_setiter : 0;
+        if (p) JOBJ(vm, it)->proto = p;
+    }
     return it ? jv_obj(it) : jv_undef();
 }
 

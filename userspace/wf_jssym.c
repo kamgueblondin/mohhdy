@@ -230,6 +230,7 @@ static jv iter_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         js_iter_values(vm, jv_str(s), &arr);
         if (vm->ctl || !arr) return jv_undef();
         it = js_iter_over(vm, arr);
+        if (it && vm->p_striter) JOBJ(vm, it)->proto = vm->p_striter;     /* Lot 153: [object String Iterator] */
         return it ? jv_obj(it) : jv_undef();
     }
     default: return jv_undef();
@@ -386,7 +387,8 @@ int js_sym_init(js_vm_t *vm) {
     js_define(vm, p, vm->sym_to_string_tag, jv_str(KEY(vm, "Symbol")), P_CONF);
     js_def_native(vm, vm->c_object, "getOwnPropertySymbols", obj_syms, 1, 0);
 
-    /* iterators: %IteratorPrototype% is p_iter (next, return, [Symbol.iterator]) */
+    /* iterators: p_iter (next, return, [Symbol.iterator]); Lot 153: its parent is
+     * %IteratorPrototype% (vm->p_iterproto, wf_jsiter.c) */
     js_def_native(vm, vm->p_iter, "next", iter_fn, 0, IT_NEXT);
     js_def_native(vm, vm->p_iter, "return", iter_fn, 1, IT_RETURN);
     vm->fn_iter_self = def_sym_method(vm, vm->p_iter, vm->sym_iterator, "[Symbol.iterator]", iter_fn, IT_SELF);
