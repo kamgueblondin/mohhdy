@@ -21,8 +21,8 @@
   AES-KW, PBKDF2, HKDF, importKey/exportKey raw and jwk,
   generateKey, deriveKey, wrapKey/unwrapKey, CryptoKey) and
   Intl time zones (UTC, offsets, Etc/GMT+N, about 80 IANA zones,
-  timeZoneName short, long, shortOffset, longOffset), and a sixth
-  Intl locale, it-IT. useGrouping: true is "always" and mixed
+  timeZoneName short, long, shortOffset, longOffset), and two more
+  Intl locales, it-IT and pt-BR. useGrouping: true is "always" and mixed
   numeric date widths follow ICU (both Lot 150 bugs). Pages also
   have Response.body as a stream, a stream as a Response body,
   Response.formData (multipart and urlencoded) and FormData with
@@ -31,14 +31,14 @@
   2x (q=8, 28 px buttons), after the chat window, in the same
   boot; Lot 150 checked it at 1x only.
 - Proof: make test-all (test_lot151_engine, _subtle, _stream,
-  _intl and _intl_it against node v24 output and C checks of the
+  _intl, _intl_it and _intl_pt against node v24 output and C checks of the
   zone rules,
   _page through wf_jspage_run), make qemu-lot151 (one boot at
   scale 8, 268 s locally).
 - Not covered (honest): the current daylight saving rule is used
   for every year (first gap for Lot 152); zones outside the table
   and the generic zone names are a RangeError; locales other than
-  the six fall back to en-US; byte streams and the pipeTo signal; fetch with a
+  the seven fall back to en-US; byte streams and the pipeTo signal; fetch with a
   stream request body; RSA, ECDSA, ECDH, Ed25519, X25519, spki,
   pkcs8 and the secure-context gate; Blob.stream gives one chunk;
   the FormData iterators are snapshots; minimize of the editor at

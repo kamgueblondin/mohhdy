@@ -10,7 +10,7 @@ typedef struct { int16_t zone, fixed; char canon[34]; } js_tz_t;
 
 enum { TZR_NONE = 0, TZR_US, TZR_EU, TZR_AU, TZR_NZ };
 /* the five Intl locales, in the order of wf_jsintl.c */
-enum { TZL_ENUS = 0, TZL_ENGB, TZL_FR, TZL_DE, TZL_ES, TZL_IT };
+enum { TZL_ENUS = 0, TZL_ENGB, TZL_FR, TZL_DE, TZL_ES, TZL_IT, TZL_PT };
 /* timeZoneName: short, long, shortOffset, longOffset */
 enum { TZN_NONE = 0, TZN_SHORT, TZN_LONG, TZN_SHORTOFFSET, TZN_LONGOFFSET };
 

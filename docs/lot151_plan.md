@@ -91,7 +91,7 @@ are array iterators over a snapshot, not live iterators.
 Intl.DateTimeFormat and the Date locale methods take timeZone:
 UTC, fixed offsets (+04:00, -0330, +05), Etc/GMT+N and about 80
 IANA zones and their old names (case-insensitive), and
-timeZoneName short, long, shortOffset and longOffset in the six
+timeZoneName short, long, shortOffset and longOffset in the seven
 locales; resolvedOptions() gives the canonical zone. An unknown
 zone is a RangeError ("Invalid time zone specified: X"), as in
 node; Lot 150 printed UTC for every zone without a word. The
@@ -109,7 +109,7 @@ year (dates before the rule began, or zones that changed their
 rule, get today's offset); zones outside the table are a
 RangeError; shortGeneric and longGeneric are a RangeError.
 
-### JavaScript: the it-IT locale and two Intl root fixes (wf_jsintl.c)
+### JavaScript: the it-IT and pt-BR locales and two Intl root fixes (wf_jsintl.c)
 
 it-IT joins en-US, en-GB, fr-FR, de-DE and es-ES, written by hand
 from node v24 / ICU 77 output like the others: numbers (grouping
@@ -124,6 +124,18 @@ time) and the Italian zone names of the table zones (the zone
 table is regenerated with it-IT). An it tag with another region
 resolves to "it" (the guest has no regional data; node keeps the
 region).
+
+pt-BR is written the same way: the currency before the number
+with a no-break space (R$ 1.234,50; R$ for BRL in every locale
+whose CLDR data has the symbol, the code in es-ES and it-IT),
+compact mil / mi / bi / tri and milhao / milhoes, plural one for
+an integer part 0 or 1 (0,5 and 1,5 too) and many for a multiple
+of a million, lists (e / ou), relative time (em ... / ha ...,
+ontem, amanha, anteontem), dates (05/01/2026, 5 de jan. de 2026,
+5 de janeiro de 2026, segunda-feira, 5 de janeiro de 2026, " as "
+before the time) and the Portuguese zone names. pt-PT and pt
+resolve to "pt" with the Brazilian data (node has pt-PT data of
+its own).
 
 Root fixes found on the way, both pre-existing in Lot 150:
 useGrouping: true now means "always" (ECMA-402; it was "auto", so
@@ -157,8 +169,9 @@ test_lot151_stream.c and test_lot151_intl.c (console lines
 compared with what node v24 prints for the same source, TZ=UTC,
 plus C tests of the zone rules on every year, unknown zones and
 far dates; RFC test vectors for HMAC, HKDF, PBKDF2 and AES-KW),
-test_lot151_intl_it.c (it-IT against node, the numeric
-date widths and useGrouping in the six locales),
+test_lot151_intl_it.c and test_lot151_intl_pt.c (it-IT and
+pt-BR against node, the numeric date widths in all seven locales,
+useGrouping, BRL),
 test_lot151_page.c (pages through wf_jspage_run: Response.body,
 formData, multipart encoding, a fetch round trip through a
 request hook, a fetched body as a stream, the part bound, and
@@ -179,7 +192,8 @@ check at q=8. Local run: 268 s.
 
 US-068/US-073, US-076, US-080 and US-081 are unchanged and stay
 partial. US-078 and US-097 stay simule. Other Intl locales
-(pt-BR, nl, ja, ...) still fall back to en-US. Minimize and dock
+(nl, ja, zh, pt-PT data, ...) still fall back to en-US or to the
+data of their language. Minimize and dock
 restore of the editor are checked at 1x only (the Lot 88 dock
 centres are known at 1x).
 
