@@ -21,7 +21,7 @@
  * or changed its daylight saving time, as Mexico in 2022 or Brazil in
  * 2019) get today's offset; zones outside the table are a RangeError
  * (as an unknown zone is); names are the ones ICU 77 gives in 2026
- * for the five Intl locales, the generic names (shortGeneric,
+ * for the six Intl locales, the generic names (shortGeneric,
  * longGeneric) are not there. Freestanding C, no tables of transitions,
  * no allocation. */
 #include "wf_jsi.h"
