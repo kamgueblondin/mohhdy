@@ -1356,6 +1356,13 @@ class H(http.server.BaseHTTPRequestHandler):
                 with open(f, "rb") as fh:
                     self._send(200, fh.read(), "text/html; charset=utf-8")
                 return True
+        if p == "/lot152/app.html":
+            # Lot 152: Intl zone rule history, generic zone names and
+            # public-key SubtleCrypto in one page script
+            # (tests/fixtures/lot152/app.html, tests/scripts/test_qemu_lot152.py)
+            with open(os.path.join(_ROOT, "tests", "fixtures", "lot152", "app.html"), "rb") as fh:
+                self._send(200, fh.read(), "text/html; charset=utf-8")
+            return True
         if p == "/lot151/app.html":
             # Lot 151: streams, Blob.stream, Response.formData, SubtleCrypto
             # and Intl time zones in one page script

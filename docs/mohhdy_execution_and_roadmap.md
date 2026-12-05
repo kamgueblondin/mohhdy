@@ -7,6 +7,20 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
+### Lot 152 (5 December 2026, base 7503e4b, PR 311)
+
+US-031 web compatibility and JavaScript bundle: Intl time zones
+with their rule history from 1970 (82 zones, every node offset
+change 1970-2037 checked), the generic zone names (shortGeneric,
+longGeneric) and ICU's date-time join, public-key SubtleCrypto
+(RSASSA-PKCS1-v1_5, RSA-PSS, RSA-OAEP, ECDSA, ECDH, Ed25519,
+X25519 with raw, spki, pkcs8 and jwk; hand-written bignum, curve
+and DER code), and the editor window minimized and restored from
+the dock at 2x. US-031 partial, phase3_complete=false. Byte
+streams stay the first gap (Lot 153). /lot152/app.html
+(`make qemu-lot152`, CI job lot152-zones-pubkey-dock2x), host
+tests test_lot152_*.c, docs/lot152_plan.md.
+
 ### Lot 151 (5 December 2026, base d95afe7, PR 310)
 
 US-031 web compatibility and JavaScript bundle: the outer table

@@ -1908,6 +1908,13 @@ qemu-lot150: $(OS_IMAGE) pack-initrd disk
 qemu-lot151: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot151.py
 
+# Lot 152: the Intl zone rule history, generic zone names and public-key
+# SubtleCrypto in a page script and in the js REPL, and the editor window
+# minimized and restored from the dock at 2x (tests/scripts/test_qemu_lot152.py)
+.PHONY: qemu-lot152
+qemu-lot152: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot152.py
+
 # Lot 149: CSS-wide keywords on text-align-last, text-justify,
 # list-style-position, text-wrap and line-clamp, plus the
 # list-style-type root default, read with web-inspect
