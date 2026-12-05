@@ -6,10 +6,9 @@
  * moved one follows it in turn, a table in a cell or a caption stays,
  * and content fostered out of the inner table goes before the inner
  * table (after the outer one). The DOM lists are untouched (unsplice
- * restores them): a second style pass gives the same geometry. Rows
- * that follow the inner table in the source stay in the outer table (a
- * parser would turn them into body text): that difference is kept and
- * documented in docs/lot150_plan.md. */
+ * restores them): a second style pass gives the same geometry. Lot 151
+ * closes the outer table at the inner one: the rows that follow it become
+ * body content after it (test_lot151_engine.c). */
 #include "../../framework/unity.h"
 #include <string.h>
 #include <stdio.h>
