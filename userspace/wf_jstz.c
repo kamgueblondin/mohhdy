@@ -182,7 +182,7 @@ int js_tz_offset(const js_tz_t *z, int32_t mins, int *dst) {
     return off;
 }
 
-/* GMT+5:30 / GMT-05:00 / UTC−5 (fr uses U+2212); "GMT" or "UTC" alone
+/* GMT+5:30 / GMT-05:00 / UTC-5 (fr writes the minus as U+2212); "GMT" or "UTC" alone
  * never comes from here (the zero offset is "GMT+0") */
 static int offset_form(int off, int fr, int longf, char *out, int cap) {
     int k = 0, a = off < 0 ? -off : off, h = a / 60, m = a % 60;
