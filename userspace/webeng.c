@@ -7098,13 +7098,12 @@ static int first_foster_in(const we_doc_t *d, int i, int table, int n0) {
  * row (not a cell or a caption) is placed in the box tree immediately
  * after the outer table, as an HTML parser does: a table start tag in
  * table, section or row context closes the open table and the new one
- * becomes its following sibling. Several such tables keep source order;
- * one nested in a moved one moves after it in turn. Rows that follow the
- * inner table in the source stay in the outer table (a parser would drop
- * them to body text). Returns the outer table, or -1. */
+ * becomes its following sibling. Lot 151: a hidden inner table closes the
+ * outer one too (the parser does not see CSS). Returns the outer table,
+ * or -1. */
 static int html_nested_owner(const we_doc_t *d, int c, int n0) {
     int p;
-    if (c >= n0 || !w_eq(d->nodes[c].tag, "table") || d->nodes[c].display == WE_DISP_NONE) return -1;
+    if (c >= n0 || !w_eq(d->nodes[c].tag, "table")) return -1;
     p = d->nodes[c].parent;
     while (p >= 0 && p < n0 && table_tag(d->nodes[p].tag)) {
         if (w_eq(d->nodes[p].tag, "table")) return p;
@@ -7119,26 +7118,68 @@ static int html_nested_needed(const we_doc_t *d, int n0) {
     return 0;
 }
 
+/* Lot 151: a box the "in body" insertion mode drops as a tag but keeps the
+ * content of: an HTML table part, or an anonymous table box built for one */
+static int html_body_ignored(const we_doc_t *d, int c, int n0) {
+    const we_node_t *n = &d->nodes[c];
+    if (c >= n0) return n->display == WE_DISP_CELL || n->display == WE_DISP_ROW;
+    return table_part_tag(n->tag);
+}
+
+/* Lot 151: move box c to just after *after under parent dest. A table part
+ * is not kept: its children move in its place, in order, and the part
+ * leaves the box tree (no parent, no children). A table, or anything else,
+ * moves whole. */
+static void html_trail_move(we_doc_t *d, int c, int dest, int *after, int n0, int depth) {
+    if (html_body_ignored(d, c, n0) && depth < 64) {
+        int k = d->nodes[c].first;
+        unlink_box(d, c);
+        d->nodes[c].first = -1;
+        d->nodes[c].last = -1;
+        while (k >= 0) {
+            int nx = d->nodes[k].next;
+            d->nodes[k].parent = -1;
+            d->nodes[k].next = -1;
+            html_trail_move(d, k, dest, after, n0, depth + 1);
+            k = nx;
+        }
+        return;
+    }
+    if (d->nodes[c].parent >= 0) unlink_box(d, c);
+    insert_after_box(d, dest, *after, c);
+    *after = c;
+}
+
+/* Lot 151: the outer table ends at the inner table's start tag. Everything
+ * that followed the inner table inside the outer one (later cells of its
+ * row, later rows of its section, later sections) is, for a parser, in
+ * body context: the table part tags are dropped and their content goes
+ * after the inner table, in source order. A table among that content
+ * stays a table (it is no longer nested). */
 static void html_close_nested(we_doc_t *d, int n0) {
     int i, guard;
     for (guard = 0; guard < n0; guard++) {
         int moved = 0;
         for (i = 0; i < n0; i++) {
-            int outer = html_nested_owner(d, i, n0), after, gp;
+            int outer = html_nested_owner(d, i, n0), after, gp, x, k, depth;
             if (outer < 0) continue;
             gp = d->nodes[outer].parent;
             if (gp < 0) continue;
+            x = d->nodes[i].parent;
+            k = d->nodes[i].next;
             unlink_box(d, i);
-            /* after the outer table and the tables closed before this one
-             * (moved ones: their DOM parent is not their box parent; an
-             * earlier source index means an earlier start tag) */
-            after = outer;
-            for (;;) {
-                int nx = d->nodes[after].next;
-                if (nx < 0 || nx >= i || !w_eq(d->nodes[nx].tag, "table") || d->dom_link[nx][DL_PARENT] == gp) break;
-                after = nx;
+            insert_after_box(d, gp, outer, i);
+            after = i;
+            /* the inner table's later siblings, then those of each ancestor
+             * up to the outer table, in source order */
+            while (k >= 0) {
+                int nx = d->nodes[k].next;
+                html_trail_move(d, k, gp, &after, n0, 0);
+                k = nx;
             }
-            insert_after_box(d, gp, after, i);
+            for (depth = 0; x >= 0 && x != outer && depth < 64; depth++, x = d->nodes[x].parent) {
+                while ((k = d->nodes[x].next) >= 0) html_trail_move(d, k, gp, &after, n0, 0);
+            }
             moved = 1;
         }
         if (!moved) break;
