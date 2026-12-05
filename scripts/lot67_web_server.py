@@ -1356,6 +1356,13 @@ class H(http.server.BaseHTTPRequestHandler):
                 with open(f, "rb") as fh:
                     self._send(200, fh.read(), "text/html; charset=utf-8")
                 return True
+        if p == "/lot150/app.html":
+            # Lot 150: MutationObserver, typed arrays, TextEncoder, Intl and
+            # crypto in one page script (tests/fixtures/lot150/app.html,
+            # tests/scripts/test_qemu_lot150.py)
+            with open(os.path.join(_ROOT, "tests", "fixtures", "lot150", "app.html"), "rb") as fh:
+                self._send(200, fh.read(), "text/html; charset=utf-8")
+            return True
         if p in LOT114_FILES:
             ct, body = LOT114_FILES[p]
             self._send(200, body.encode("utf-8"), ct)

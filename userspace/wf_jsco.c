@@ -1188,6 +1188,18 @@ static jv queue_microtask(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m)
     return jv_undef();
 }
 
+/* Lot 150: the same job from C (MutationObserver delivery, wf_jsmo.c) */
+int js_queue_microtask(js_vm_t *vm, jv fn) {
+    uint32_t j;
+    if (!js_is_callable(vm, fn)) return -1;
+    j = rec_new(vm);
+    if (!j) return -1;
+    REC(vm, j)->kind = JOB_CALLBACK;
+    REC(vm, j)->h = fn;
+    job_push(vm, j);
+    return 0;
+}
+
 int js_co_init(js_vm_t *vm) {
     uint32_t pp = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object), c, gp;
     if (!pp) return -1;

@@ -187,7 +187,7 @@ static jv json_parse(js_vm_t *vm, jv text) {
     return js_call(vm, parse, json, &text, 1);
 }
 
-/* magic: 0 text, 1 json, 2 clone, 3 arrayBuffer/blob/formData (refused) */
+/* magic: 0 text, 1 json, 2 clone, 3 formData (refused), 4 arrayBuffer, 5 blob, 6 bytes */
 static jv response_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
     jv body = hidden_get(vm, thisv, "__b");
     uint32_t p;
@@ -210,16 +210,51 @@ static jv response_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic)
     p = js_promise_new(vm);
     if (!p) return jv_undef();
     if (magic == 3) {
-        js_promise_reject(vm, p, type_error(vm, "Response body as bytes is not supported in the guest (use text() or json())"));
+        js_promise_reject(vm, p, type_error(vm, "Response.formData() is not supported in the guest (use text() or json())"));
         return jv_obj(p);
     }
     if (js_truthy(vm, js_get_c(vm, thisv, "bodyUsed"))) {
-        js_promise_reject(vm, p, type_error(vm, magic ? "Failed to execute 'json' on 'Response': body stream already read"
-                                                      : "Failed to execute 'text' on 'Response': body stream already read"));
+        static const char *const nm[] = { "text", "json", "", "", "arrayBuffer", "blob", "bytes" };
+        char m[96];
+        int k = 0, j;
+        const char *a = "Failed to execute '", *z = "' on 'Response': body stream already read";
+        for (j = 0; a[j]; j++) m[k++] = a[j];
+        for (j = 0; nm[magic][j]; j++) m[k++] = nm[magic][j];
+        for (j = 0; z[j]; j++) m[k++] = z[j];
+        m[k] = 0;
+        js_promise_reject(vm, p, type_error(vm, m));
         return jv_obj(p);
     }
     js_put(vm, thisv, key(vm, "bodyUsed"), jv_bool(1));
     if (magic == 0) { js_promise_resolve(vm, p, body); return jv_obj(p); }
+    if (magic >= 4) {
+        /* Lot 150: the body bytes as an ArrayBuffer (4), a Blob with the
+         * content-type (5) or a Uint8Array (6) */
+        uint32_t n = JSTR(vm, body.a)->len, o = 0;
+        if (magic == 5) {
+            static char ct[96];
+            int k = 0;
+            jv h = js_get_c(vm, thisv, "headers"), t = jv_undef();
+            if (jv_is_obj(h) && JOBJ(vm, h.a)->proto == g_p_headers) t = js_get(vm, hidden_get(vm, h, "__h"), key(vm, "content-type"));
+            if (t.t == JT_STR)
+                for (; k < (int)JSTR(vm, t.a)->len && k < (int)sizeof(ct) - 1; k++) ct[k] = JSTR(vm, t.a)->s[k];
+            ct[k] = 0;
+            o = js_blob_new(vm, (const uint8_t *)JSTR(vm, body.a)->s, n, ct, k);
+        } else {
+            uint32_t len, i;
+            uint8_t *d;
+            o = magic == 4 ? js_abuf_new(vm, n) : js_typed_new(vm, JS_TA_UINT8, n);
+            d = o ? js_buffer_bytes(vm, jv_obj(o), &len) : 0;
+            for (i = 0; d && i < n && i < len; i++) d[i] = (uint8_t)JSTR(vm, body.a)->s[i];
+        }
+        if (!o) {
+            jv e = vm->exc;
+            vm->ctl = CTL_NONE;
+            vm->exc = jv_undef();
+            js_promise_reject(vm, p, e);
+        } else js_promise_resolve(vm, p, jv_obj(o));
+        return jv_obj(p);
+    }
     {
         jv v = json_parse(vm, body);
         if (vm->ctl == CTL_THROW) {
@@ -237,8 +272,11 @@ static jv response_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magi
     int status = 200;
     (void)thisv; (void)magic;
     if (!vm->in_new) return js_throw_err(vm, JE_TYPE, "Failed to construct 'Response': Please use the 'new' operator");
+    const char *bct = 0;
+    int raw = 0;
     if (argc > 0 && argv[0].t != JT_UNDEF && argv[0].t != JT_NULL) {
-        body = js_to_string(vm, argv[0]);
+        raw = js_is_blob(vm, argv[0]) || js_is_buffer_source(vm, argv[0]);     /* Lot 150 */
+        if (!js_api_body(vm, argv[0], &body, &bct)) body = js_to_string(vm, argv[0]);
         JCK(vm);
     }
     h = headers_new(vm);
@@ -251,9 +289,10 @@ static jv response_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magi
         headers_fill(vm, h, js_get_c(vm, argv[1], "headers"));
         JCK(vm);
     }
-    if (body != vm->s_empty) {
+    if (body != vm->s_empty || bct) {
         jv ct = js_get(vm, hidden_get(vm, jv_obj(h), "__h"), key(vm, "content-type"));
-        if (ct.t == JT_UNDEF) headers_put(vm, h, "content-type", "text/plain;charset=UTF-8", 24);
+        if (ct.t == JT_UNDEF && bct) headers_put(vm, h, "content-type", bct, nlen(bct));
+        else if (ct.t == JT_UNDEF && !raw) headers_put(vm, h, "content-type", "text/plain;charset=UTF-8", 24);
     }
     return jv_obj(response_new(vm, status, body, "", 0, h));
 }
@@ -287,6 +326,25 @@ static void net_do(js_vm_t *vm, const char *what, jv urlv, const char *method, j
     if (n >= (int)sizeof(href)) n = (int)sizeof(href) - 1;
     for (i = 0; i < n; i++) href[i] = JSTR(vm, us)->s[i];
     href[n] = 0;
+    if (n > 5 && href[0] == 'b' && href[1] == 'l' && href[2] == 'o' && href[3] == 'b' && href[4] == ':') {
+        /* Lot 150: a blob: URL of this realm (URL.createObjectURL) answers
+         * from memory, as a 200 with the blob's type; a revoked or unknown
+         * one is a network error */
+        jv blob;
+        uint32_t len, t;
+        uint8_t *d;
+        if (!js_blob_url_lookup(vm, us, &blob)) { a->msg = "blob URL not found (revoked?)"; return; }
+        if (method[0] != 'G' && method[0] != 'g') { a->msg = "blob URL: only GET"; return; }
+        d = js_blob_bytes(vm, blob, &len, &t);
+        a->ok = 1;
+        a->status = 200;
+        a->body = js_str_new(vm, d ? (const char *)d : "", d ? (int)len : 0);
+        for (i = 0; i < n && i < (int)sizeof(a->url) - 1; i++) a->url[i] = href[i];
+        a->url[i] = 0;
+        for (i = 0; i < (int)JSTR(vm, t)->len && i < (int)sizeof(a->ctype) - 1; i++) a->ctype[i] = JSTR(vm, t)->s[i];
+        a->ctype[i] = 0;
+        return;
+    }
     if (st && st->net_requests > WF_DOM_NET_REQS) {
         a->msg = "request bound reached";
         st->truncated = 1;
@@ -300,6 +358,7 @@ static void net_do(js_vm_t *vm, const char *what, jv urlv, const char *method, j
         r.method = method;
         if (bodyv.t != JT_UNDEF && bodyv.t != JT_NULL) {
             const char *api_ct = 0;
+            int raw = js_is_blob(vm, bodyv) || js_is_buffer_source(vm, bodyv);     /* Lot 150: no default type */
             if (!js_api_body(vm, bodyv, &bs, &api_ct)) bs = js_to_string(vm, bodyv);      /* URLSearchParams, FormData */
             if (vm->ctl) return;
             r.body = JSTR(vm, bs)->s;
@@ -311,11 +370,11 @@ static void net_do(js_vm_t *vm, const char *what, jv urlv, const char *method, j
                 for (i = 0; i < n; i++) ct[i] = JSTR(vm, ctype)->s[i];
                 ct[n] = 0;
             } else {
-                const char *d = api_ct ? api_ct : "text/plain;charset=UTF-8";
+                const char *d = api_ct ? api_ct : raw ? "" : "text/plain;charset=UTF-8";
                 for (i = 0; d[i] && i < (int)sizeof(ct) - 1; i++) ct[i] = d[i];
                 ct[i] = 0;
             }
-            r.ctype = ct;
+            r.ctype = ct[0] ? ct : 0;
         }
         r.out_max = WF_DOM_NET_BYTES;
         if (wf_jsdom_request(&r) != 0) a->msg = "network error";
@@ -657,8 +716,9 @@ int js_net_init(js_vm_t *vm) {
     js_def_native(vm, g_p_response, "text", response_fn, 0, 0);
     js_def_native(vm, g_p_response, "json", response_fn, 0, 1);
     js_def_native(vm, g_p_response, "clone", response_fn, 0, 2);
-    js_def_native(vm, g_p_response, "arrayBuffer", response_fn, 0, 3);
-    js_def_native(vm, g_p_response, "blob", response_fn, 0, 3);
+    js_def_native(vm, g_p_response, "arrayBuffer", response_fn, 0, 4);
+    js_def_native(vm, g_p_response, "blob", response_fn, 0, 5);
+    js_def_native(vm, g_p_response, "bytes", response_fn, 0, 6);
     js_def_native(vm, g_p_response, "formData", response_fn, 0, 3);
     for (i = 0; xn[i]; i++) js_def_native(vm, g_p_xhr, xn[i], xhr_fn, xa[i], (uint32_t)i);
     if (!js_ctor_new(vm, "Headers", headers_ctor, 0, g_p_headers)) return -1;

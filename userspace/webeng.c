@@ -7094,6 +7094,57 @@ static int first_foster_in(const we_doc_t *d, int i, int table, int n0) {
     return -1;
 }
 
+/* Lot 150: a table element whose box parent is an HTML table, section or
+ * row (not a cell or a caption) is placed in the box tree immediately
+ * after the outer table, as an HTML parser does: a table start tag in
+ * table, section or row context closes the open table and the new one
+ * becomes its following sibling. Several such tables keep source order;
+ * one nested in a moved one moves after it in turn. Rows that follow the
+ * inner table in the source stay in the outer table (a parser would drop
+ * them to body text). Returns the outer table, or -1. */
+static int html_nested_owner(const we_doc_t *d, int c, int n0) {
+    int p;
+    if (c >= n0 || !w_eq(d->nodes[c].tag, "table") || d->nodes[c].display == WE_DISP_NONE) return -1;
+    p = d->nodes[c].parent;
+    while (p >= 0 && p < n0 && table_tag(d->nodes[p].tag)) {
+        if (w_eq(d->nodes[p].tag, "table")) return p;
+        p = d->nodes[p].parent;
+    }
+    return -1;
+}
+
+static int html_nested_needed(const we_doc_t *d, int n0) {
+    int i;
+    for (i = 0; i < n0; i++) if (html_nested_owner(d, i, n0) >= 0) return 1;
+    return 0;
+}
+
+static void html_close_nested(we_doc_t *d, int n0) {
+    int i, guard;
+    for (guard = 0; guard < n0; guard++) {
+        int moved = 0;
+        for (i = 0; i < n0; i++) {
+            int outer = html_nested_owner(d, i, n0), after, gp;
+            if (outer < 0) continue;
+            gp = d->nodes[outer].parent;
+            if (gp < 0) continue;
+            unlink_box(d, i);
+            /* after the outer table and the tables closed before this one
+             * (moved ones: their DOM parent is not their box parent; an
+             * earlier source index means an earlier start tag) */
+            after = outer;
+            for (;;) {
+                int nx = d->nodes[after].next;
+                if (nx < 0 || nx >= i || !w_eq(d->nodes[nx].tag, "table") || d->dom_link[nx][DL_PARENT] == gp) break;
+                after = nx;
+            }
+            insert_after_box(d, gp, after, i);
+            moved = 1;
+        }
+        if (!moved) break;
+    }
+}
+
 static int html_foster_needed(const we_doc_t *d, int n0) {
     int i, c;
     for (i = 0; i < n0; i++) {
@@ -7150,7 +7201,7 @@ static void splice_contents(we_doc_t *d) {
      * rebuilt as they are, then the runs are wrapped). Lot 136: an HTML
      * table with a fosterable stray also takes this path (the lists are
      * saved, then the strays move before the table). */
-    if (!any && !anon_table_parts(d, n0, 1) && !html_foster_needed(d, n0)) return;
+    if (!any && !anon_table_parts(d, n0, 1) && !html_foster_needed(d, n0) && !html_nested_needed(d, n0)) return;
     d->spliced = 1;
     for (i = 0; i < (int)d->nnodes; i++) {
         int last;
@@ -7159,6 +7210,7 @@ static void splice_contents(we_doc_t *d) {
         d->nodes[i].last = (int16_t)last;
     }
     (void)anon_table_parts(d, n0, 0);   /* Lot 132 */
+    html_close_nested(d, n0);           /* Lot 150 */
     html_foster(d, n0);                 /* Lot 136 */
     /* a contents element is a leaf of the box tree */
     for (i = 0; i < (int)d->nnodes; i++) if (d->nodes[i].contents) d->nodes[i].first = d->nodes[i].last = -1;

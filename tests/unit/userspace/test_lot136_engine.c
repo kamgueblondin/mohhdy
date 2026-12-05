@@ -218,11 +218,14 @@ static void test_l136_two_tables(void) {
     EQ_MSG(1, el("a")->w > 0 && el("b")->w > 0 ? 1 : 0, "both cells kept");
 }
 
+/* Lots 136-149 kept this table refused (0x0); Lot 150 takes the HTML
+ * parser rule (the inner table closes the outer one and follows it) */
 static void test_l136_nested_table_stays_refused(void) {
     lays("<table id=t><table id=i><tr><td id=a>a</td></tr></table></table>");
-    EQ_MSG(1, diag_count(&g_doc, "table child refused"), "still refused");
-    EQ_MSG(0, el("i")->w, "inner 0");
-    EQ_MSG(0, el("a")->w, "cell 0");
+    EQ_MSG(0, diag_count(&g_doc, "table child refused"), "no longer refused");
+    EQ_MSG(1, box_before("t", "i"), "inner after outer");
+    EQ_MSG(1, el("i")->w > 0 && el("i")->h > 0 ? 1 : 0, "inner laid out");
+    EQ_MSG(1, el("a")->w > 0 && el("a")->h > 0 ? 1 : 0, "cell laid out");
 }
 
 static void test_l136_css_unchanged(void) {

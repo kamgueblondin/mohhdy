@@ -23,7 +23,17 @@
  * arena but length and every index count UTF-16 code units
  * (wf_jsu16.c).
  *
- * What it is not: no async generators, for await, Proxy, typed arrays, getters on arbitrary built-ins, labels on
+ * Lot 115 also adds async generators, for await, Proxy and Reflect,
+ * WeakMap/WeakSet/WeakRef/FinalizationRegistry (wf_jsweak.c, wf_jsproxy.c).
+ *
+ * Lot 150 adds ArrayBuffer, the nine typed arrays and DataView
+ * (wf_jstyped.c; 1 MiB per buffer, no BigInt64 kinds, no resizable or
+ * detached buffers), TextEncoder/TextDecoder (wf_jstext.c: utf-8,
+ * utf-16le/be, windows-1252) and an Intl subset (wf_jsintl.c: five
+ * locales written out by hand, UTC only) behind Number.toLocaleString,
+ * String.localeCompare and Date.toLocale*String.
+ *
+ * What it is not: no getters on arbitrary built-ins, labels on
  * blocks, with, eval, or tail calls. String comparison (<, sort) orders
  * UTF-8 bytes, which differs from UTF-16 order only between astral
  * characters and U+E000..U+FFFF; case mapping covers ASCII and the
@@ -103,5 +113,10 @@ void js_gc_stats(const js_vm_t *vm, js_gc_stats_t *st);
 uint32_t js_mem_free(const js_vm_t *vm);
 int  js_run_jobs(js_vm_t *vm);
 int  js_jobs_pending(const js_vm_t *vm);
+
+/* Lot 150: the host's entropy for crypto.getRandomValues / randomUUID
+ * (wf_jscrypto.c); js_crypto_seeded() is 0 until some was given */
+void js_crypto_entropy(const uint8_t *seed, int n);
+int js_crypto_seeded(void);
 
 #endif

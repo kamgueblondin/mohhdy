@@ -16,6 +16,8 @@ int wf_guest_fetch_ex(const char* url, const wf_fetch_req_t* req, uint8_t* body,
 /* "rdrand" or "weak-tsc" (no RDRAND: TSC jitter + ticks + RTC through
  * SHA-256, not a secure source; said in every fetch report). */
 const char* wf_guest_entropy(void);
+/* Lot 150: n random bytes (RDRAND, else the TSC-jitter pool); 0 on success */
+int wf_guest_random(uint8_t* out, int n);
 /* Root store: number of roots loaded (0 if /etc/ca-roots.pem is missing),
  * and whether the test CA (/etc/ca-test.pem, test initrd only) is in. */
 int wf_guest_roots(int* test_ca);

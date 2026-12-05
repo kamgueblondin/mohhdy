@@ -28,6 +28,7 @@
  * heap (umalloc), allocated on first use and reused. */
 #ifndef WF_JSWEB_H
 #define WF_JSWEB_H
+#include <stdint.h>
 
 #define WF_JSWEB_REPL_ARENA (3u * 1024u * 1024u)    /* Lot 114: room for coroutine stacks */
 #define WF_JSWEB_PAGE_ARENA (6u * 1024u * 1024u)
@@ -53,5 +54,7 @@ int wf_jsweb_wants_keys(void);
 /* the stats line of the last pass or event */
 void wf_jsweb_event_note(char *out, int out_max);
 void wf_jsweb_set(int on);
+/* Lot 150: the entropy source of crypto.* (0 on success); the shell gives wf_guest_random */
+void wf_jsweb_set_entropy(int (*fn)(uint8_t *out, int n));
 
 #endif

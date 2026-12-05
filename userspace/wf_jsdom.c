@@ -10,6 +10,7 @@
 #include "wf_jsapi.h"
 #include "wf_jshist.h"
 #include "wf_entity.h"
+#include "wf_jsmo.h"
 
 enum { DN_ELEM = 1, DN_TEXT = 3, DN_COMMENT = 8, DN_DOC = 9, DN_DOCTYPE = 10, DN_FRAG = 11 };
 
@@ -34,6 +35,12 @@ static char g_b[WF_DOM_BYTES];
 static int g_nn, g_na, g_trunc;
 static uint32_t g_nb;
 static uint32_t g_mut;         /* Lot 114: DOM changes (the layout cache follows it) */
+/* Lot 150: MutationObserver hooks (wf_jsmo.c), on once an observer
+ * observes; the fragment parser is muted (its caller reports what it
+ * inserts into the live tree) */
+static js_vm_t *g_mo_vm;
+static int g_mo_mute;
+#define MO_ON() (g_mo_vm && !g_mo_mute)
 static int g_ev, g_dirty = -1;   /* Lot 114: reader field events (live_field) */
 
 static int dlen(const char *s) { int n = 0; while (s[n]) n++; return n; }
@@ -71,6 +78,7 @@ static void detach(int k) {
     dnode_t *d = &g_n[k];
     if (d->parent < 0) return;
     g_mut++;
+    if (MO_ON()) js_mo_note_child(g_mo_vm, d->parent, -1, k, d->prev, d->next);
     if (d->prev >= 0) g_n[d->prev].next = d->next; else g_n[d->parent].first = d->next;
     if (d->next >= 0) g_n[d->next].prev = d->prev; else g_n[d->parent].last = d->prev;
     d->parent = d->next = d->prev = -1;
@@ -97,6 +105,7 @@ static void insert_before(int parent, int k, int ref) {
         if (g_n[ref].prev >= 0) g_n[g_n[ref].prev].next = k; else g_n[parent].first = k;
         g_n[ref].prev = k;
     }
+    if (MO_ON()) js_mo_note_child(g_mo_vm, parent, k, -1, g_n[k].prev, g_n[k].next);
 }
 
 /* ---- attributes ---- */
@@ -115,6 +124,7 @@ static int attr_find(int k, const char *name, int nl) {
 static void attr_set_raw(int k, const char *name, int nl, const char *val, int vl) {
     int a = attr_find(k, name, nl);
     g_mut++;
+    if (MO_ON()) js_mo_note_attr(g_mo_vm, k, name, nl);
     if (a < 0) {
         int last;
         if (g_na >= WF_DOM_ATTRS) { g_trunc = 1; return; }
@@ -135,6 +145,8 @@ static void attr_set_raw(int k, const char *name, int nl, const char *val, int v
 static void attr_remove(int k, const char *name, int nl) {
     int a = attr_find(k, name, nl), p;
     if (a < 0) return;
+    g_mut++;            /* Lot 150: a removed attribute changes layout too (hidden, class, style) */
+    if (MO_ON()) js_mo_note_attr(g_mo_vm, k, name, nl);
     if (g_n[k].attr == a) { g_n[k].attr = g_a[a].next; return; }
     for (p = g_n[k].attr; p >= 0 && g_a[p].next != a; p = g_a[p].next) {}
     if (p >= 0) g_a[p].next = g_a[a].next;
@@ -259,7 +271,7 @@ static void add_text(int parent, const char *s, int n, int raw) {
 #define PSTACK 256
 
 /* parse s[0..n) as children of base */
-static void parse_into(int base, const char *s, int n) {
+static void parse_into_raw(int base, const char *s, int n) {
     int st[PSTACK], sp = 0, i = 0;
     st[sp++] = base;
     while (i < n && !g_trunc) {
@@ -405,6 +417,13 @@ static void parse_into(int base, const char *s, int n) {
         add_text(top, "<", 1, 0);      /* a lone < */
         i++;
     }
+}
+
+/* Lot 150: the parser builds nodes no observer has seen yet: muted */
+static void parse_into(int base, const char *s, int n) {
+    g_mo_mute++;
+    parse_into_raw(base, s, n);
+    g_mo_mute--;
 }
 
 static int find_child(int parent, const char *name) {
@@ -986,18 +1005,23 @@ static void set_text(js_vm_t *vm, int k, uint32_t s) {
     g_mut++;
     if (g_n[k].type == DN_TEXT || g_n[k].type == DN_COMMENT) {
         int raw = g_n[k].raw;
+        if (MO_ON()) js_mo_note_data(g_mo_vm, k);
         t = text_node_from(vm, s, raw || g_n[k].type == DN_COMMENT);
         if (t < 0) { dom_bound(vm); return; }
         g_n[k].text = g_n[t].text;
         g_n[k].text_len = g_n[t].text_len;
         return;
     }
+    js_mo_batch(vm, 1);         /* Lot 150: one childList record */
     remove_children(k);
-    if (!JSTR(vm, s)->len) return;
-    t = text_node_from(vm, s, node_in_list(k, k_raw));
-    if (t < 0) { dom_bound(vm); return; }
-    if (dom_bound(vm)) return;
-    insert_before(k, t, -1);
+    if (JSTR(vm, s)->len) {
+        g_mo_mute++;            /* the new text node is built muted, then reported */
+        t = text_node_from(vm, s, node_in_list(k, k_raw));
+        g_mo_mute--;
+        if (t < 0) dom_bound(vm);
+        else if (!dom_bound(vm)) insert_before(k, t, -1);
+    }
+    js_mo_batch(vm, 0);
 }
 
 static uint32_t serialize_js(js_vm_t *vm, int k, int outer) {
@@ -1017,11 +1041,15 @@ static uint32_t serialize_js(js_vm_t *vm, int k, int outer) {
 static void set_inner_html(js_vm_t *vm, int k, uint32_t s) {
     int c;
     if (name_is(k, "template") && (c = tpl_content(k)) >= 0) k = c;     /* Lot 115: the content takes it */
+    js_mo_batch(vm, 1);         /* Lot 150: one childList record, old and new children */
     remove_children(k);
-    if (node_in_list(k, k_raw)) { set_text(vm, k, s); return; }
+    if (node_in_list(k, k_raw)) { set_text(vm, k, s); js_mo_batch(vm, 0); return; }
     c = g_nn;
     parse_into(k, JSTR(vm, s)->s, (int)JSTR(vm, s)->len);
     for (; c < g_nn; c++) g_n[c].inserted = 1;     /* scripts in innerHTML do not run */
+    if (MO_ON())        /* the parser was muted: report the new children */
+        for (c = g_n[k].first; c >= 0; c = g_n[c].next) js_mo_note_child(g_mo_vm, k, c, -1, g_n[c].prev, g_n[c].next);
+    js_mo_batch(vm, 0);
     dom_bound(vm);
 }
 
@@ -1999,8 +2027,10 @@ static int node_set(js_vm_t *vm, int k, uint32_t key, jv val) {
         c = g_nn;
         parse_into(frag, JSTR(vm, s)->s, (int)JSTR(vm, s)->len);
         for (; c < g_nn; c++) g_n[c].inserted = 1;
+        js_mo_batch(vm, 1);     /* Lot 150: one record: the new nodes for k */
         for (c = g_n[frag].first; c >= 0; c = nx) { nx = g_n[c].next; insert_before(p, c, k); }
         detach(k);
+        js_mo_batch(vm, 0);
         dom_bound(vm);
         return 1;
     }
@@ -2375,11 +2405,13 @@ static int dom_insert(js_vm_t *vm, int parent, int k, int ref) {
     }
     if (ref == k) ref = g_n[k].next;
     if (g_n[k].type == DN_FRAG) {
+        js_mo_batch(vm, 1);     /* Lot 150: one record for the fragment's children */
         while (g_n[k].first >= 0) {
             int c = g_n[k].first;
             insert_before(parent, c, ref);
             queue_dynamic(vm, c);
         }
+        js_mo_batch(vm, 0);
         return 0;
     }
     if (g_n[k].type == DN_DOC) { js_throw_err(vm, JE_ERROR, "HierarchyRequestError: a document cannot be inserted."); return -1; }
@@ -2522,7 +2554,9 @@ static jv insert_adjacent(js_vm_t *vm, int k, jv posv, jv what, int as_text) {
         parse_into(frag, JSTR(vm, s)->s, (int)JSTR(vm, s)->len);
         for (; c < g_nn; c++) g_n[c].inserted = 1;
     }
+    js_mo_batch(vm, 1);         /* Lot 150: one record */
     for (c = g_n[frag].first; c >= 0; c = nx) { nx = g_n[c].next; insert_before(parent, c, ref); }
+    js_mo_batch(vm, 0);
     dom_bound(vm);
     return jv_undef();
 }
@@ -2634,31 +2668,37 @@ static jv node_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic)
         if (old < 0) return jv_undef();
         if (g_n[old].parent != k) return js_throw_err(vm, JE_ERROR, "NotFoundError: The node to be replaced is not a child of this node.");
         if (nw != old) {
-            if (dom_insert(vm, k, nw, old) < 0) return jv_undef();
+            js_mo_batch(vm, 1);     /* Lot 150: added and removed in one record */
+            if (dom_insert(vm, k, nw, old) < 0) { js_mo_batch(vm, 0); return jv_undef(); }
             detach(old);
+            js_mo_batch(vm, 0);
         }
         return JARG(1);
     }
     case M_remove: detach(k); return jv_undef();
     case M_append: case M_prepend: case M_replaceChildren: {
         int ref = magic == M_prepend ? g_n[k].first : -1;
+        js_mo_batch(vm, 1);     /* Lot 150: one record, as for a fragment */
         if (magic == M_replaceChildren) remove_children(k);
         for (i = 0; i < argc; i++) {
             c = node_or_text(vm, argv[i]);
-            if (c < 0 || dom_insert(vm, k, c, ref) < 0) return jv_undef();
+            if (c < 0 || dom_insert(vm, k, c, ref) < 0) break;
         }
+        js_mo_batch(vm, 0);
         return jv_undef();
     }
     case M_before: case M_after: case M_replaceWith: {
         int p = g_n[k].parent, ref = magic == M_before ? k : g_n[k].next;
         if (p < 0) return jv_undef();
+        js_mo_batch(vm, 1);     /* Lot 150: one record */
         for (i = 0; i < argc; i++) {
             c = node_or_text(vm, argv[i]);
-            if (c < 0) return jv_undef();
+            if (c < 0) break;
             if (c == ref) { ref = g_n[c].next; continue; }
-            if (dom_insert(vm, p, c, ref) < 0) return jv_undef();
+            if (dom_insert(vm, p, c, ref) < 0) break;
         }
-        if (magic == M_replaceWith && g_n[k].parent == p) detach(k);
+        if (i == argc && magic == M_replaceWith && g_n[k].parent == p) detach(k);
+        js_mo_batch(vm, 0);
         return jv_undef();
     }
     case M_cloneNode: {
@@ -3702,7 +3742,9 @@ static void flush_writes(js_vm_t *vm, int script) {
         if (parent < 0) parent = g_rt.doc;
         ref = -1;
     }
+    js_mo_batch(vm, 1);         /* Lot 150: one record */
     for (c = g_n[frag].first; c >= 0; c = nx) { nx = g_n[c].next; insert_before(parent, c, ref); }
+    js_mo_batch(vm, 0);
 }
 
 /* Lot 114: an event built by the runner (kind 1 mouse, 2 key, 3 input:
@@ -4049,6 +4091,36 @@ static int emit_page(js_vm_t *vm, char *out, int out_max, wf_jspage_stats_t *st)
     return o.n;
 }
 
+/* ---- Lot 150: the nodes as wf_jsmo.c (MutationObserver) sees them ---- */
+jv wf_dom_node_js(js_vm_t *vm, int k) { return node_obj(vm, k); }
+int wf_dom_node_index(js_vm_t *vm, jv v) { return obj_node(vm, v); }
+int wf_dom_parent(int k) { return k >= 0 && k < g_nn ? g_n[k].parent : -1; }
+int wf_dom_inclusive_ancestor(int a, int k) { return a >= 0 && k >= 0 && is_ancestor(a, k); }
+
+uint32_t wf_dom_attr_value(js_vm_t *vm, int k, const char *name, int nl, int *found) {
+    int a = attr_find(k, name, nl);
+    *found = a >= 0;
+    if (a < 0) return vm->s_empty;
+    return decoded(vm, g_b + g_a[a].val, (int)g_a[a].val_len);
+}
+
+uint32_t wf_dom_attr_name(js_vm_t *vm, const char *name, int nl) {
+    char b[64];
+    int i;
+    if (nl > 63) nl = 63;
+    for (i = 0; i < nl; i++) b[i] = lower(name[i]);
+    return js_intern(vm, b, nl);
+}
+
+uint32_t wf_dom_char_data(js_vm_t *vm, int k) {
+    if (g_n[k].type == DN_COMMENT) return js_str_new(vm, g_b + g_n[k].text, (int)g_n[k].text_len);
+    return text_content(vm, k);
+}
+
+void wf_dom_report_throw(js_vm_t *vm) { report_throw(vm); }
+void wf_dom_mo_enable(js_vm_t *vm, int on) { g_mo_vm = on ? vm : 0; }
+void wf_dom_mo_mute(int on) { g_mo_mute += on ? 1 : -1; }
+
 int wf_jspage_run(void *arena, uint32_t arena_size, const char *html, int n, const char *url, char *out, int out_max,
                   wf_jspage_stats_t *st) {
     static wf_jspage_stats_t dummy;
@@ -4057,6 +4129,8 @@ int wf_jspage_run(void *arena, uint32_t arena_size, const char *html, int n, con
     if (!st) st = &dummy;
     for (i = 0; i < (int)sizeof(*st); i++) ((char *)st)[i] = 0;
     g_alive = 0;
+    g_mo_vm = 0;            /* Lot 150: no observer yet (the parse below does not notify) */
+    g_mo_mute = 0;
     g_vm.log_len = 0;
     g_vm.log[0] = 0;
     if (!html || n <= 0 || !out || out_max <= 0) return -1;
@@ -4077,7 +4151,7 @@ int wf_jspage_run(void *arena, uint32_t arena_size, const char *html, int n, con
     g_in_dyn = 0;
     g_lay_valid = 0;
     if (realm_setup(vm, doc, url) != 0) { g_rt.st = 0; return -1; }
-    if (js_net_init(vm) != 0 || js_api_init(vm, g_url) != 0 || js_hist_init(vm, g_url) != 0) { g_rt.st = 0; return -1; }
+    if (js_net_init(vm) != 0 || js_api_init(vm, g_url) != 0 || js_hist_init(vm, g_url) != 0 || js_mo_init(vm) != 0) { g_rt.st = 0; return -1; }
     set_ready("loading");
     if (!body_onload(vm, doc, st) && !run_scripts(vm, doc, st) && !run_load(vm, doc, st)) run_timers(vm, st, 1);
     if (!st->scripts && !st->ext_ran && !st->dynamic) { g_rt.st = 0; return 0; }

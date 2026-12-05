@@ -1,0 +1,51 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Lot 150 js</title></head>
+<body>
+<ul id="l"><li>zero</li></ul>
+<p id="o">js150 wait</p>
+<script>
+var out = document.getElementById('o'), list = document.getElementById('l'), parts = [];
+// MutationObserver: one childList record for append(a, b), then the attribute
+var seen = new Promise(function (done) {
+  var mo = new MutationObserver(function (recs) {
+    done(recs.map(function (r) {
+      return r.type === 'childList' ? 'childList+' + r.addedNodes.length : 'attributes:' + r.attributeName;
+    }).join(' '));
+    mo.disconnect();
+  });
+  mo.observe(list, { childList: true, attributes: true });
+});
+var a = document.createElement('li'), b = document.createElement('li');
+a.textContent = 'one'; b.textContent = 'two';
+list.append(a, b);
+list.setAttribute('title', 'items');
+// typed arrays, DataView, TextEncoder, Intl
+var u8 = Uint8Array.from([256, 257]), f32 = new Float32Array([1.5, 0.1]);
+var dv = new DataView(new ArrayBuffer(2)); dv.setUint16(0, 258);
+parts.push('typed ' + u8.join() + ' ' + f32[1].toFixed(4) + ' ' + dv.getUint16(0) + ' ' + dv.getUint8(1));
+parts.push('text ' + new TextEncoder().encode('\u00e9\u20ac').length + ' ' + new TextDecoder().decode(new Uint8Array([0x68, 0xc3, 0xa9])));
+parts.push('intl ' + new Intl.NumberFormat('de-DE').format(1234.5) + ' ' + (1234.5).toLocaleString('en-US'));
+// crypto
+var uuid = crypto.randomUUID();
+var sha = crypto.subtle.digest('SHA-256', new TextEncoder().encode('abc')).then(function (buf) {
+  return Array.from(new Uint8Array(buf).slice(0, 4), function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+});
+// Blob, FileReader and a fetch of a blob: URL
+var blobPart = new Promise(function (done) {
+  var bl = new Blob(['ab', new Uint8Array([99])], { type: 'Text/Plain' }), fr = new FileReader();
+  fr.onload = function () {
+    fetch(URL.createObjectURL(bl)).then(function (r) { return r.text(); }).then(function (t) {
+      done('blob ' + bl.size + ' ' + bl.type + ' ' + fr.result + ' ' + t);
+    });
+  };
+  fr.readAsDataURL(bl);
+});
+Promise.all([seen, sha, blobPart]).then(function (r) {
+  var line = 'js150 mo ' + r[0] + ' ' + parts.join(' ') + ' sha ' + r[1] + ' uuid ' + uuid.length + ' ' + uuid.charAt(14) +
+    ' ' + r[2] + ' items ' + list.children.length;
+  out.textContent = line;
+  console.log(line);
+});
+</script>
+<p>end150</p>
+</body></html>

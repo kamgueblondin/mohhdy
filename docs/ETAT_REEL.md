@@ -8,6 +8,39 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
+## Lot 150 (US-031 web APIs and nested tables; base 96af4a5, PR 309)
+
+- ETAT_REEL: the page scripts and the `js` REPL have typed arrays,
+  ArrayBuffer and DataView, TextEncoder and TextDecoder, Intl
+  (NumberFormat, DateTimeFormat, Collator, PluralRules,
+  RelativeTimeFormat, ListFormat; en-US, en-GB, fr-FR, de-DE,
+  es-ES; UTC only), crypto.getRandomValues, crypto.randomUUID and
+  crypto.subtle.digest (SHA-1/256/384/512). Page scripts also have
+  MutationObserver (records delivered in one microtask, one
+  childList record per compound change), Blob, File and
+  FileReader (in pages also URL.createObjectURL, fetch of blob:
+  URLs, Response.blob/arrayBuffer/bytes, Blob and typed-array
+  bodies). The random bytes come
+  from a ChaCha20 generator seeded with the guest entropy
+  (RDRAND, else the TSC-jitter pool); the host unit tests run it
+  unseeded.
+- The engine lays out a table directly inside a table, tbody,
+  thead, tfoot or tr right after the outer table (HTML parser
+  semantics) instead of a 0x0 "table child refused" box.
+- Proof: make test-all (test_lot150_typed, _text, _intl, _crypto,
+  _blob against node v24 output, FileReader from the File API;
+  _mo against the WHATWG record steps; _engine), make qemu-lot150
+  (one boot, scale 4; the editor window passes the shared chrome
+  check at q=4).
+- Not covered (honest): rows after a nested table stay in the
+  outer table (first gap for Lot 151); MutationObserver transient
+  registrations; BigInt typed arrays, Float16Array, resizable or
+  detached buffers; the rest of SubtleCrypto and the secure
+  context gate; Blob.stream and Response.formData; other Intl locales and time zones; garbage
+  collection runs only between scripts. US-068/US-073, US-076,
+  US-080 and US-081 unchanged (partial); US-078 and US-097 stay
+  simule.
+
 ## Lot 139 (CSS-wide keywords on typography; base 5939124)
 
 - ETAT_REEL: inherit, initial, unset, revert and revert-layer work on

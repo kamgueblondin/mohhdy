@@ -8088,6 +8088,7 @@ void main() {
     { extern int shell_energy_frame(int, unsigned, char*, int); extern void shell_energy_frame_cost(unsigned, unsigned, int);
       osui_gui_set_frame_op(shell_energy_frame); osui_gui_set_frame_cost_op(shell_energy_frame_cost); }   /* Lot 88: US-081, Lot 89: frame cost */   /* Lot 69: fw_cfg first-boot pin */
     osui_gui_set_fs_io(&shell_fs_io);
+    { extern void wf_jsweb_set_entropy(int (*)(uint8_t *, int)); wf_jsweb_set_entropy(wf_guest_random); }   /* Lot 150: crypto.* entropy */
     umalloc_init((void *)OS_USER_HEAP_BASE, shell_heap_grow);
     osui_gui_set_heap(urealloc);
     fsops_set_heap(urealloc);

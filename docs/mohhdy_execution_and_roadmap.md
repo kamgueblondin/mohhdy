@@ -7,6 +7,21 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
+### Lot 150 (4 December 2026, base 96af4a5, PR 309)
+
+US-031 web compatibility and JavaScript bundle: typed arrays
+and DataView, TextEncoder/TextDecoder, Intl (five locales, UTC),
+MutationObserver, crypto.getRandomValues / randomUUID /
+subtle.digest (guest entropy), Blob / File / FileReader and
+blob: URLs, Response.blob/arrayBuffer/bytes, the editor window
+in the shared chrome check, weak tables compacted in place,
+and a table directly inside a table, section or row laid out
+after the outer table (no more "table child refused"). US-031
+partial, phase3_complete=false. /web/lot150.html and
+/lot150/app.html (`make qemu-lot150`, CI job
+lot150-nested-tables-web-apis), host tests test_lot150_*.c,
+docs/lot150_plan.md.
+
 ### Lot 149 (2 December 2026, base 20f26ef, PR not opened)
 
 CSS-wide keywords on text-align-last, text-justify,
