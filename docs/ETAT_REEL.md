@@ -8,6 +8,43 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
+## Lot 152 (US-031 zone history, public-key SubtleCrypto, byte streams, 2x dock restore; base 7503e4b, PR 311)
+
+- ETAT_REEL: Intl.DateTimeFormat and toLocaleString keep the rule
+  history of the 82 table zones from 1970 (periods generated from
+  node v24 / ICU 77, picked by the instant): a 2006 New York summer
+  date, Brazil before 2019, Paris in 1975 print node's hour. The
+  generic zone names shortGeneric and longGeneric work in the seven
+  locales (Lot 151: RangeError), and date and time parts are joined
+  as ICU does. Page scripts and the `js` REPL have the public-key
+  SubtleCrypto: RSASSA-PKCS1-v1_5, RSA-PSS, RSA-OAEP (512-4096
+  bits), ECDSA and ECDH (P-256, P-384, P-521), Ed25519 and X25519,
+  generateKey, importKey/exportKey raw, spki, pkcs8 and jwk,
+  sign/verify, encrypt/decrypt, deriveBits/deriveKey,
+  wrapKey/unwrapKey, CryptoKey type public/private. Byte streams:
+  ReadableStream type 'bytes' with autoAllocateChunkSize,
+  ReadableByteStreamController, ReadableStreamBYOBReader
+  (read(view, {min})) and ReadableStreamBYOBRequest; Blob.stream and
+  Response.body are byte streams, a blob gives one chunk per part.
+- GUI: the chat and editor windows are minimized and restored
+  from their dock icons at 2x (q=8) in the shared Lot 88 chrome check,
+  after maximize and grip resize; Lot 151 checked it at 2x without
+  minimize. No guest change was needed.
+- Proof: make test-all (test_lot152_tz against every node offset
+  change 1970-2037, test_lot152_pk against node v24 output plus RFC
+  8032 / RFC 7748 vectors and malformed DER, test_lot152_stream
+  against node v24, test_lot152_page through wf_jspage_run), make qemu-lot152 (one boot at scale 8,
+  263 s locally).
+- Not covered (honest): offsets before 1970 (first period used);
+  the generic names use today's metazone for every year; no
+  secure-context gate, Ed448, X448 or multi-prime RSA, private key
+  operations not constant-time; no ArrayBuffer detach (a byte
+  stream copies chunks, a BYOB read fills the caller's view,
+  Response(blob).body is one chunk); the pipeTo signal (first gap
+  for Lot 153), fetch with a stream request body and live FormData /
+  URLSearchParams iterators are still open from Lot 151. US-068/US-073, US-076, US-080 and US-081
+  unchanged (partial); US-078 and US-097 stay simule.
+
 ## Lot 151 (US-031 table close, streams, SubtleCrypto, time zones; base d95afe7, PR 310)
 
 - ETAT_REEL: the outer table ends where a nested table starts, as

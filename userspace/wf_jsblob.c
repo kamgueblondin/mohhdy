@@ -36,8 +36,9 @@
  * are delivered as one microtask after the call, not as tasks of the
  * file reading task source (a promise reaction queued in the same
  * script runs before them in browsers only when it is queued first);
- * Blob.stream() (Lot 151) is a ReadableStream of one Uint8Array
- * chunk (node: one per part; wf_jsstream.c); endings: "native"
+ * Blob.stream() is a byte stream with one Uint8Array chunk per
+ * blob part, as node gives (Lot 152; the part lengths ride on the
+ * blob's buffer, see parts_of; wf_jsstream.c); endings: "native"
  * is accepted and leaves line ends as they are (the guest is a Unix).
  *
  * Bounds: a blob is one ArrayBuffer (1 MiB, wf_jstyped.c), at most 256
@@ -142,6 +143,51 @@ uint32_t js_file_name(js_vm_t *vm, jv v) {
     return n.t == JT_STR ? n.a : 0;
 }
 
+/* Lot 152: the byte lengths of a blob's parts, for Blob.stream (one
+ * chunk per part, as node gives): an array of numbers kept in the x2 of
+ * the blob's ArrayBuffer (no script reaches that buffer), 0 for one
+ * part. Nested blobs give their own parts; empty parts are left out;
+ * at most PARTS_MAX entries (the rest joins the last one). */
+#define PARTS_MAX 1024u
+
+static uint32_t parts_of(js_vm_t *vm, jv blob) {
+    uint32_t b = JOBJ(vm, blob.a)->x0;
+    return b && JOBJ(vm, b)->cls == JS_CLASS_ABUF ? JOBJ(vm, b)->x2 : 0;
+}
+
+static void parts_push(js_vm_t *vm, uint32_t list, uint32_t len) {
+    uint32_t n = JOBJ(vm, list)->alen;
+    if (!len) return;
+    if (n >= PARTS_MAX) {
+        js_array_set(vm, list, n - 1, jv_int(js_to_int32(vm, js_array_get(vm, list, n - 1)) + (int32_t)len));
+        return;
+    }
+    js_array_push(vm, list, jv_int((int32_t)len));
+}
+
+/* keep list on the buffer b when it has two parts or more */
+static void parts_attach(js_vm_t *vm, uint32_t b, uint32_t list) {
+    if (b && list && JOBJ(vm, list)->alen > 1) JOBJ(vm, b)->x2 = list;
+}
+
+/* the parts of [a, z) of a blob with the part list src */
+static uint32_t parts_slice(js_vm_t *vm, uint32_t src, uint32_t a, uint32_t z) {
+    uint32_t list, i, n, at = 0;
+    if (!src || z <= a) return 0;
+    list = js_array_new(vm, 4);
+    if (!list) return 0;
+    n = JOBJ(vm, src)->alen;
+    for (i = 0; i < n && at < z; i++) {
+        uint32_t pl = (uint32_t)js_to_int32(vm, js_array_get(vm, src, i)), s0 = at, s1 = at + pl;
+        at = s1;
+        if (s1 <= a) continue;
+        if (s0 < a) s0 = a;
+        if (s1 > z) s1 = z;
+        parts_push(vm, list, s1 - s0);
+    }
+    return list;
+}
+
 /* the bytes of the parts (strings as UTF-8, BufferSources, blobs) into
  * a new ArrayBuffer; 0 after a throw */
 static uint32_t gather(js_vm_t *vm, jv parts, const char *who) {
@@ -186,6 +232,30 @@ static uint32_t gather(js_vm_t *vm, jv parts, const char *who) {
     }
     b = js_abuf_new(vm, total);
     if (!b) return 0;
+    {
+        /* Lot 152: the part lengths (Blob.stream chunks) */
+        uint32_t list = js_array_new(vm, n ? n : 1u), sum = 0;
+        if (!list) return 0;
+        for (i = 0; i < n && sum < total; i++) {
+            jv v = js_array_get(vm, arr, i);
+            uint32_t sub = js_is_blob(vm, v) ? parts_of(vm, v) : 0, k;
+            if (js_is_blob(vm, v)) js_blob_bytes(vm, v, &len, 0);
+            else if (js_is_buffer_source(vm, v)) js_buffer_bytes(vm, v, &len);
+            else len = js_text_utf8(vm, v.a, 0, 0);
+            if (len > total - sum) len = total - sum;
+            if (sub) {
+                uint32_t left = len;
+                for (k = 0; k < JOBJ(vm, sub)->alen && left; k++) {
+                    uint32_t pl = (uint32_t)js_to_int32(vm, js_array_get(vm, sub, k));
+                    if (pl > left) pl = left;
+                    parts_push(vm, list, pl);
+                    left -= pl;
+                }
+            } else parts_push(vm, list, len);
+            sum += len;
+        }
+        parts_attach(vm, b, list);
+    }
     dst = js_buffer_bytes(vm, jv_obj(b), &len);
     for (i = 0; i < n && at < total; i++) {
         jv v = js_array_get(vm, arr, i);
@@ -293,6 +363,7 @@ static jv blob_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         o = js_blob_new(vm, d ? d + a : (const uint8_t *)"", (uint32_t)(b - a), 0, 0);
         if (!o) return jv_undef();
         JOBJ(vm, o)->x1 = t;
+        parts_attach(vm, JOBJ(vm, o)->x0, parts_slice(vm, parts_of(vm, thisv), (uint32_t)a, (uint32_t)b));
         return jv_obj(o);
     }
     if (m == 4) {                                   /* Lot 151: stream() */

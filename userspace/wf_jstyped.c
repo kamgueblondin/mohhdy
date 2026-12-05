@@ -326,6 +326,46 @@ uint8_t *js_buffer_bytes(js_vm_t *vm, jv v, uint32_t *len) {
     return 0;
 }
 
+/* Lot 152: the parts of an ArrayBufferView (byte streams, wf_jsstream.c):
+ * its buffer, byte offset, byte length and kind (-1 for a DataView);
+ * 0 when v is no view */
+int js_view_parts(js_vm_t *vm, jv v, uint32_t *buf, uint32_t *off, uint32_t *blen, int *kind) {
+    js_obj_t *o;
+    if (v.t != JT_OBJ) return 0;
+    o = JOBJ(vm, v.a);
+    if (o->cls == JS_CLASS_TYPED) {
+        *kind = ta_kind(vm, v.a);
+        *buf = o->x0;
+        *off = o->x1;
+        *blen = js_typed_len(vm, v.a) * k_ta_size[*kind];
+        return 1;
+    }
+    if (o->cls == JS_CLASS_DVIEW) {
+        *kind = -1;
+        *buf = o->x0;
+        *off = o->x1;
+        *blen = o->x2;
+        return 1;
+    }
+    return 0;
+}
+
+/* the element size of a view kind (1 for a DataView) */
+int js_view_esize(int kind) { return kind >= 0 && kind < TK_COUNT ? k_ta_size[kind] : 1; }
+
+/* a new view of kind over buf: count elements from the byte offset off
+ * (bytes for a DataView); the caller checks the bounds */
+uint32_t js_view_make(js_vm_t *vm, int kind, uint32_t buf, uint32_t off, uint32_t count) {
+    uint32_t o;
+    if (kind >= 0) return kind < TK_COUNT ? ta_view(vm, kind, buf, off, count) : 0;
+    o = js_obj_new(vm, JS_CLASS_DVIEW, vm->p_dview);
+    if (!o) return 0;
+    JOBJ(vm, o)->x0 = buf;
+    JOBJ(vm, o)->x1 = off;
+    JOBJ(vm, o)->x2 = count;
+    return o;
+}
+
 int js_is_buffer_source(js_vm_t *vm, jv v) {
     int c;
     if (v.t != JT_OBJ) return 0;

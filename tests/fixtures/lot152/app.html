@@ -1,0 +1,59 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Lot 152 js</title></head>
+<body>
+<p id="o">js152 wait</p>
+<script>
+var out = document.getElementById('o'), enc = new TextEncoder(), S = crypto.subtle;
+function hex(buf, n) {
+  return Array.from(new Uint8Array(buf).slice(0, n), function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+}
+// Intl: the zone rule history (Paris had no summer time in 1975, New York
+// had summer time in January 1974) and the generic zone names
+function f(loc, o, t) { return new Intl.DateTimeFormat(loc, o).format(t); }
+var tz = 'tz ' + f('en-US', { timeZone: 'Europe/Paris', hour: 'numeric', timeZoneName: 'short' }, Date.UTC(1975, 6, 1, 12)) +
+  ' / ' + f('en-US', { timeZone: 'America/New_York', hour: 'numeric', timeZoneName: 'short' }, Date.UTC(1974, 0, 15, 12)) +
+  ' / ' + f('en-US', { timeZone: 'America/Los_Angeles', timeZoneName: 'shortGeneric' }, Date.UTC(2026, 0, 1)) +
+  ' / ' + f('en-US', { timeZone: 'Europe/Berlin', timeZoneName: 'longGeneric' }, Date.UTC(2026, 6, 1)).split(', ')[1];
+// public-key SubtleCrypto: RFC 8032 test 1 (Ed25519 sign and verify),
+// ECDSA P-256 and ECDH P-256 with generated keys
+var ed = S.importKey('jwk', { kty: 'OKP', crv: 'Ed25519', d: 'nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A',
+  x: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo' }, 'Ed25519', true, ['sign'])
+  .then(function (k) { return S.sign('Ed25519', k, new Uint8Array(0)); })
+  .then(function (sig) {
+    return S.importKey('raw', new Uint8Array([0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64,
+      0x07, 0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a]), 'Ed25519', true, ['verify'])
+      .then(function (pub) { return S.verify('Ed25519', pub, sig, new Uint8Array(0)); })
+      .then(function (ok) { return 'ed25519 ' + hex(sig, 4) + ' ' + ok; });
+  });
+var ec = S.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']).then(function (kp) {
+  var alg = { name: 'ECDSA', hash: 'SHA-256' };
+  return S.sign(alg, kp.privateKey, enc.encode('mohhdy')).then(function (sig) {
+    return S.verify(alg, kp.publicKey, sig, enc.encode('mohhdy')).then(function (ok) {
+      return 'ecdsa ' + sig.byteLength + ' ' + ok + ' ' + kp.publicKey.type + ' ' + kp.privateKey.extractable;
+    });
+  });
+});
+var dh = Promise.all([S.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']),
+                      S.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits'])]).then(function (k) {
+  return Promise.all([S.deriveBits({ name: 'ECDH', public: k[1].publicKey }, k[0].privateKey, 256),
+                      S.deriveBits({ name: 'ECDH', public: k[0].publicKey }, k[1].privateKey, 256)]);
+}).then(function (b) { return 'ecdh ' + b[0].byteLength + ' ' + (hex(b[0], 32) === hex(b[1], 32)); });
+// byte streams: Blob.stream() by part, and a BYOB read into a 3-byte view
+var bytes = (function () {
+  var r = new Blob(['ab', 'cde']).stream().getReader(), lens = [];
+  function step() {
+    return r.read().then(function (x) { if (x.done) return lens.join(','); lens.push(x.value.length); return step(); });
+  }
+  return step().then(function (l) {
+    var b = new Blob(['hello']).stream().getReader({ mode: 'byob' });
+    return b.read(new Uint8Array(3)).then(function (x) { return 'bytes ' + l + ' ' + new TextDecoder().decode(x.value); });
+  });
+})();
+Promise.all([ed, ec, dh, bytes]).then(function (r) {
+  var line = 'js152 ' + tz + ' ' + r.join(' ');
+  out.textContent = line;
+  console.log(line);
+}, function (e) { out.textContent = 'js152 fail ' + e; console.log('js152 fail ' + e); });
+</script>
+<p>end152</p>
+</body></html>

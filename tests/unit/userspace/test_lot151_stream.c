@@ -15,10 +15,10 @@
  * UTF-8 sequence split over chunks, fatal), and Blob.prototype.stream.
  *
  * The host driver has no timers, so the cases that wait use promise
- * chains instead of setTimeout. Kept differences, pinned in the C tests
- * below: byte streams (type 'bytes', BYOB readers) are refused with a
- * RangeError (node has them); Blob.stream() gives one chunk per blob
- * (node: one per blob part); a queue holds at most 16384 chunks. */
+ * chains instead of setTimeout. Kept difference, pinned in the C tests
+ * below: a queue holds at most 16384 chunks. Lot 152 closed two Lot 151
+ * differences (byte streams exist, Blob.stream() gives one chunk per
+ * part, as node does); their tests now check node's results. */
 #include "../../framework/unity.h"
 #include <string.h>
 #include <stdio.h>
@@ -374,18 +374,21 @@ static void test_against_node(void) {
     run_cases(k_stream_blob);
 }
 
-/* kept difference: no byte streams in the guest */
+/* Lot 152: byte streams exist (Lot 151 refused them); a BYOB reader of
+ * a default stream is node's TypeError (node v24 prints the same) */
 static void test_no_byte_streams(void) {
     fresh();
-    TEST_ASSERT_EQUAL_STRING("RangeError|TypeError Cannot get a BYOB reader for a stream that is not a byte stream",
-        run("try { new ReadableStream({ type: 'bytes' }) } catch (e) { console.log(e.name) }"
+    TEST_ASSERT_EQUAL_STRING("ok|TypeError The argument 'stream' must be a byte stream. Received ReadableStream "
+        "{ locked: false, state: 'readable', supportsBYOB: false }",
+        run("try { new ReadableStream({ type: 'bytes' }); console.log('ok') } catch (e) { console.log(e.name) }"
             " try { new ReadableStream().getReader({ mode: 'byob' }) } catch (e) { console.log(e.name, e.message) }"));
 }
 
-/* kept difference: Blob.stream() is one chunk of the joined parts */
+/* Lot 152: Blob.stream() gives one chunk per part, as node does (Lot 151
+ * gave one chunk of the joined parts) */
 static void test_blob_one_chunk(void) {
     fresh();
-    TEST_ASSERT_EQUAL_STRING("1 11 hello world",
+    TEST_ASSERT_EQUAL_STRING("2 6 hello ",
         run("(async () => { const out = []; for await (const x of new Blob(['hello ', 'world']).stream()) out.push(x);"
             " console.log(out.length, out[0].length, new TextDecoder().decode(out[0])) })()"));
 }

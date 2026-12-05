@@ -37,7 +37,8 @@ enum {
     JS_CLASS_WSTREAM, JS_CLASS_WWRITER,      /* Lot 151: wf_jsstream.c */
     JS_CLASS_FORMDATA,                       /* Lot 151: wf_jsform.c (x0 entries array) */
     JS_CLASS_RCTRL, JS_CLASS_WCTRL, JS_CLASS_TSTREAM, JS_CLASS_TCTRL, JS_CLASS_RITER,   /* Lot 151: wf_jsstream.c (x0 slots) */
-    JS_CLASS_QSTRAT                          /* Lot 151: wf_jsstream.c (x0 0 count / 1 byte length) */
+    JS_CLASS_QSTRAT,                         /* Lot 151: wf_jsstream.c (x0 0 count / 1 byte length) */
+    JS_CLASS_RBCTRL, JS_CLASS_BYOBREADER, JS_CLASS_BYOBREQ   /* Lot 152: wf_jsstream.c byte streams (x0 slots) */
 };
 
 typedef struct { uint32_t len; uint32_t hash; uint32_t interned; char s[4]; } js_str_t;
@@ -297,6 +298,7 @@ struct js_vm {
     uint32_t p_ckey;                      /* Lot 151: wf_jssubtle.c */
     uint32_t p_rstream, p_rreader, p_rctrl, p_wstream, p_wwriter, p_wctrl, p_tstream, p_tctrl;   /* Lot 151: wf_jsstream.c */
     uint32_t p_riter, p_cqs, p_bqs, p_textencs, p_textdecs;
+    uint32_t p_rbctrl, p_byobreader, p_byobreq;   /* Lot 152: wf_jsstream.c byte streams */
     uint32_t p_formdata;                  /* Lot 151: wf_jsform.c */
     uint32_t p_agen;                      /* Lot 115: async generator objects (wf_jsco.c) */
     /* Lot 115: arena reclaim (wf_jsgc.c) */
@@ -568,6 +570,9 @@ uint8_t *js_buffer_bytes(js_vm_t *vm, jv v, uint32_t *len);
 int js_typed_kind(js_vm_t *vm, uint32_t o);    /* 0 Int8 .. 6 Uint32, 7 Float32, 8 Float64 */
 uint32_t js_abuf_new(js_vm_t *vm, uint32_t n); /* a zero-filled ArrayBuffer; 0 after a RangeError */
 int js_is_buffer_source(js_vm_t *vm, jv v);
+int js_view_parts(js_vm_t *vm, jv v, uint32_t *buf, uint32_t *off, uint32_t *blen, int *kind);   /* Lot 152 */
+int js_view_esize(int kind);
+uint32_t js_view_make(js_vm_t *vm, int kind, uint32_t buf, uint32_t off, uint32_t count);
 int js_typed_disp(js_vm_t *vm, jv v, char *out, int max);
 #define JS_TA_UINT8 1
 /* ---- wf_jscrypto.c (Lot 150) ---- */

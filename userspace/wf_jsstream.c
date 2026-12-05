@@ -27,20 +27,31 @@
  *   terminate and desiredSize, the backpressure handshake.
  * - CountQueuingStrategy and ByteLengthQueuingStrategy;
  *   TextEncoderStream and TextDecoderStream (wf_jstext.c codecs);
- *   Blob.prototype.stream() (one Uint8Array chunk of the bytes) and,
- *   in pages, Response.body and a ReadableStream as a Response body
- *   (wf_jsnet.c).
+ *   Blob.prototype.stream() and, in pages, Response.body and a
+ *   ReadableStream as a Response body (wf_jsnet.c).
+ * - Lot 152: byte streams. new ReadableStream({type: 'bytes',
+ *   autoAllocateChunkSize}), ReadableByteStreamController (byobRequest,
+ *   desiredSize, close, enqueue, error), ReadableStreamBYOBReader
+ *   (read(view, {min}), releaseLock, cancel, closed; getReader({mode:
+ *   'byob'})) and ReadableStreamBYOBRequest (view, respond,
+ *   respondWithNewView), after the Streams Standard with node's
+ *   messages. Blob.stream() and Response.body are byte streams; a blob
+ *   gives one chunk per part (node does the same).
  *
  * Model: each stream, controller, reader and writer is an object whose x0
  * is a slots array (the internal slots of the standard), so the collector
  * sees every reference. Internal read requests (tee, pipeTo, the async
  * iterator) are step records [id, a, b] next to the promises of read().
  *
- * Not done (docs/lot151_plan.md): byte streams (type: 'bytes', BYOB
- * readers and the autoAllocateChunkSize option are refused), the signal
- * option of pipeTo and WritableStreamDefaultController.signal,
- * transferring streams. pipeTo writes a chunk as soon as the destination
- * is ready (the standard leaves that order to the engine).
+ * Not done (docs/lot152_plan.md): the signal option of pipeTo and
+ * WritableStreamDefaultController.signal, transferring streams. pipeTo
+ * writes a chunk as soon as the destination is ready (the standard
+ * leaves that order to the engine). No ArrayBuffer detach in the guest:
+ * a byte stream copies an enqueued chunk and a BYOB read fills the
+ * caller's view; the tee of a byte stream is the default tee (both
+ * branches get the same chunk object, the standard clones it for the
+ * second branch); a Response keeps its body as one string, so
+ * Response(blob).body is one chunk.
  *
  * Bounds: a queue holds at most 16384 chunks (a RangeError errors the
  * stream past that). Freestanding C, no libc. */
@@ -133,8 +144,9 @@ enum {
     SP_FROM_NEXT_OK, SP_FROM_NEXT_ERR, SP_FROM_RETURN_OK,
     SP_COLLECT,
     SP_NATIVE_ALG, SP_REJECT_B,
+    SP_BC_START_OK, SP_BC_START_ERR, SP_BC_PULL_OK, SP_BC_PULL_ERR,
     SP_COUNT,
-    RQ_TEE, RQ_ITER, RQ_PIPE, RQ_COLLECT
+    RQ_TEE, RQ_ITER, RQ_PIPE, RQ_COLLECT, RQ_BYOB
 };
 
 /* native algorithms (SP_NATIVE_ALG records: [SP_NATIVE_ALG, kind, ctx, extra]) */
@@ -306,7 +318,7 @@ static void rs_close(js_vm_t *vm, uint32_t s) {
     uint32_t r = GO(vm, s, RS_READER);
     S(vm, s, RS_STATE, jv_int(ST_CLOSED));
     if (!r) return;
-    {
+    if (JOBJ(vm, r)->cls != JS_CLASS_BYOBREADER) {
         uint32_t reqs = GO(vm, r, RR_REQS), n = JOBJ(vm, reqs)->alen, i, snap = js_array_new(vm, n ? n : 1u);
         if (!snap) return;
         for (i = 0; i < n; i++) js_array_push(vm, snap, js_array_get(vm, reqs, i));
@@ -444,12 +456,17 @@ static void rc_pull_steps(js_vm_t *vm, uint32_t c, uint32_t req) {
     }
 }
 
+static void bc_pull_steps(js_vm_t *vm, uint32_t c, uint32_t req);
+static uint32_t bc_cancel_steps(js_vm_t *vm, uint32_t c, jv reason);
+static void bc_release_steps(js_vm_t *vm, uint32_t c);
+
 /* ReadableStreamDefaultReaderRead */
 static void reader_read(js_vm_t *vm, uint32_t r, uint32_t req) {
     uint32_t s = GO(vm, r, RR_STREAM);
     S(vm, s, RS_DIST, jv_bool(1));
     if (GI(vm, s, RS_STATE) == ST_CLOSED) rr_handle(vm, req, 1, jv_undef());
     else if (GI(vm, s, RS_STATE) == ST_ERRORED) rr_handle(vm, req, 2, G(vm, s, RS_ERR));
+    else if (JOBJ(vm, rs_ctrl(vm, s))->cls == JS_CLASS_RBCTRL) bc_pull_steps(vm, rs_ctrl(vm, s), req);
     else rc_pull_steps(vm, rs_ctrl(vm, s), req);
 }
 
@@ -461,11 +478,26 @@ static uint32_t rs_cancel(js_vm_t *vm, uint32_t s, jv reason) {
     if (GI(vm, s, RS_STATE) == ST_CLOSED) return presolved(vm, jv_undef());
     if (GI(vm, s, RS_STATE) == ST_ERRORED) return prejected(vm, G(vm, s, RS_ERR));
     rs_close(vm, s);
+    {
+        /* a BYOB reader's read-into requests get the close steps */
+        uint32_t r = GO(vm, s, RS_READER);
+        if (r && JOBJ(vm, r)->cls == JS_CLASS_BYOBREADER) {
+            uint32_t reqs = GO(vm, r, RR_REQS), n = JOBJ(vm, reqs)->alen, i, snap = js_array_new(vm, n ? n : 1u);
+            if (snap) {
+                for (i = 0; i < n; i++) js_array_push(vm, snap, js_array_get(vm, reqs, i));
+                js_array_set_len(vm, reqs, 0);
+                for (i = 0; i < n && !vm->ctl; i++) rr_handle(vm, js_array_get(vm, snap, i).a, 1, jv_undef());
+            }
+        }
+    }
     c = rs_ctrl(vm, s);
-    reset_queue(vm, c, RC_Q, RC_QS, RC_QH, RC_QTOTAL);
-    a[0] = reason;
-    p = call_alg(vm, G(vm, c, RC_CANCEL), G(vm, c, RC_SRC), a, 1);
-    rc_clear(vm, c);
+    if (JOBJ(vm, c)->cls == JS_CLASS_RBCTRL) p = bc_cancel_steps(vm, c, reason);
+    else {
+        reset_queue(vm, c, RC_Q, RC_QS, RC_QH, RC_QTOTAL);
+        a[0] = reason;
+        p = call_alg(vm, G(vm, c, RC_CANCEL), G(vm, c, RC_SRC), a, 1);
+        rc_clear(vm, c);
+    }
     done = pnew(vm);
     /* fulfilled with undefined; a rejection passes through */
     react(vm, p, SP_RS_CANCEL_DONE, SP_RS_CANCEL_FAIL, jv_obj(done), jv_undef(), jv_undef());
@@ -552,6 +584,7 @@ static void reader_release(js_vm_t *vm, uint32_t r) {
         S(vm, r, RR_CLOSED, jv_obj(cl));
     }
     js_promise_handled(vm, cl);
+    if (JOBJ(vm, rs_ctrl(vm, s))->cls == JS_CLASS_RBCTRL) bc_release_steps(vm, rs_ctrl(vm, s));
     {
         uint32_t reqs = GO(vm, r, RR_REQS), n = JOBJ(vm, reqs)->alen, i, snap = js_array_new(vm, n ? n : 1u);
         if (snap) {
@@ -1402,36 +1435,769 @@ uint32_t js_rstream_collect(js_vm_t *vm, jv stream) {
     return p;
 }
 
-/* ================= byte sources (Blob.stream, Response.body) ================= */
+#define BYTES_CHUNK 1048576u      /* the ArrayBuffer bound: at most one chunk of 1 MiB per pull */
 
-#define BYTES_CHUNK 1048576u      /* the ArrayBuffer bound: a blob is one chunk (node: one per part) */
+/* ================= byte streams (Lot 152) =================
+ *
+ * ReadableByteStreamController, ReadableStreamBYOBReader and
+ * ReadableStreamBYOBRequest, the abstract operations of the Streams
+ * Standard 4.7-4.10 step by step. The queue holds [buffer, offset,
+ * length] entries; a pull-into descriptor is a slots array (D_*). The
+ * guest has no detached ArrayBuffers: enqueue() copies the chunk (the
+ * transfer of the standard leaves the producer without the bytes, the
+ * copy leaves it with an unshared copy, the consumer sees the same
+ * bytes), and a read(view) fills the view's own buffer (the standard
+ * transfers it, so view.buffer is detached in a browser and the result
+ * is a view of a new ArrayBuffer object). */
 
+static jv this_err(js_vm_t *vm, const char *cls);
+static jv rejected_this(js_vm_t *vm, const char *cls);
+static jv need_new(js_vm_t *vm, const char *name);
+static uint32_t new_proto(js_vm_t *vm, uint32_t dflt);
+
+enum { BC_STREAM, BC_Q, BC_QH, BC_QTOTAL, BC_STARTED, BC_CLOSEREQ, BC_PULLAGAIN, BC_PULLING, BC_HWM, BC_PULL, BC_CANCEL,
+       BC_SRC, BC_AUTO, BC_PEND, BC_REQ, BC_N };
+enum { D_BUF, D_OFF, D_LEN, D_FILLED, D_MIN, D_ESIZE, D_KIND, D_RTYPE, D_N };
+enum { RT_DEFAULT = 0, RT_BYOB = 1, RT_NONE = 2 };
+enum { BQ_CTRL, BQ_VIEW, BQ_N };
+
+static int is_bctrl(js_vm_t *vm, uint32_t c) { return c && JOBJ(vm, c)->cls == JS_CLASS_RBCTRL; }
+static int is_byob_reader(js_vm_t *vm, uint32_t r) { return r && JOBJ(vm, r)->cls == JS_CLASS_BYOBREADER; }
+
+static uint32_t abuf_len(js_vm_t *vm, uint32_t b) { return JOBJ(vm, b)->x1; }
+static uint8_t *abuf_bytes(js_vm_t *vm, uint32_t b) { uint32_t l; return js_buffer_bytes(vm, jv_obj(b), &l); }
+
+static int pend_len(js_vm_t *vm, uint32_t c) { return (int)JOBJ(vm, GO(vm, c, BC_PEND))->alen; }
+static uint32_t pend_first(js_vm_t *vm, uint32_t c) { return js_array_get(vm, GO(vm, c, BC_PEND), 0).a; }
+
+static uint32_t pend_shift(js_vm_t *vm, uint32_t c) {
+    uint32_t a = GO(vm, c, BC_PEND), n = JOBJ(vm, a)->alen, k, d = js_array_get(vm, a, 0).a;
+    for (k = 0; k + 1 < n; k++) js_array_set(vm, a, k, js_array_get(vm, a, k + 1));
+    js_array_set_len(vm, a, n - 1);
+    return d;
+}
+
+
+static uint32_t bq_head(js_vm_t *vm, uint32_t c) { return js_array_get(vm, GO(vm, c, BC_Q), (uint32_t)GI(vm, c, BC_QH)).a; }
+
+static void bq_drop_head(js_vm_t *vm, uint32_t c) {
+    uint32_t q = GO(vm, c, BC_Q);
+    int h = GI(vm, c, BC_QH) + 1;
+    if ((uint32_t)h >= JOBJ(vm, q)->alen) {
+        js_array_set_len(vm, q, 0);
+        h = 0;
+    } else js_array_set(vm, q, (uint32_t)h - 1u, jv_undef());
+    S(vm, c, BC_QH, jv_int(h));
+}
+
+static void bc_reset_queue(js_vm_t *vm, uint32_t c) {
+    js_array_set_len(vm, GO(vm, c, BC_Q), 0);
+    S(vm, c, BC_QH, jv_int(0));
+    S(vm, c, BC_QTOTAL, jv_int(0));
+}
+
+static void bc_clear_algs(js_vm_t *vm, uint32_t c) {
+    S(vm, c, BC_PULL, jv_undef());
+    S(vm, c, BC_CANCEL, jv_undef());
+}
+
+/* ReadableByteStreamControllerInvalidateBYOBRequest */
+static void bc_invalidate_req(js_vm_t *vm, uint32_t c) {
+    uint32_t q = GO(vm, c, BC_REQ);
+    if (!q) return;
+    S(vm, q, BQ_CTRL, jv_undef());
+    S(vm, q, BQ_VIEW, jv_null());
+    S(vm, c, BC_REQ, jv_undef());
+}
+
+static void bc_clear_pending(js_vm_t *vm, uint32_t c) {
+    bc_invalidate_req(vm, c);
+    js_array_set_len(vm, GO(vm, c, BC_PEND), 0);
+}
+
+/* ReadableByteStreamControllerError */
+static void bc_error(js_vm_t *vm, uint32_t c, jv e) {
+    uint32_t s = GO(vm, c, BC_STREAM);
+    if (!s || GI(vm, s, RS_STATE) != ST_READABLE) return;
+    bc_clear_pending(vm, c);
+    bc_reset_queue(vm, c);
+    bc_clear_algs(vm, c);
+    rs_error(vm, s, e);
+}
+
+static jv bc_desired(js_vm_t *vm, uint32_t c) {
+    uint32_t s = GO(vm, c, BC_STREAM);
+    int st = GI(vm, s, RS_STATE);
+    if (st == ST_ERRORED) return jv_null();
+    if (st == ST_CLOSED) return jv_int(0);
+    return jv_num(jf_sub(num_of(vm, G(vm, c, BC_HWM)), jf_from_i32(GI(vm, c, BC_QTOTAL))));
+}
+
+static int stream_reqs(js_vm_t *vm, uint32_t s, int byob) {
+    uint32_t r = GO(vm, s, RS_READER);
+    if (!r || is_byob_reader(vm, r) != byob) return 0;
+    return (int)JOBJ(vm, GO(vm, r, RR_REQS))->alen;
+}
+
+/* ReadableByteStreamControllerShouldCallPull */
+static int bc_should_pull(js_vm_t *vm, uint32_t c) {
+    uint32_t s = GO(vm, c, BC_STREAM);
+    jv d;
+    if (GI(vm, s, RS_STATE) != ST_READABLE || GI(vm, c, BC_CLOSEREQ) || !GI(vm, c, BC_STARTED)) return 0;
+    if (stream_reqs(vm, s, 0) > 0 || stream_reqs(vm, s, 1) > 0) return 1;
+    d = bc_desired(vm, c);
+    return jv_is_num(d) && jf_lt(jf_from_i32(0), num_of(vm, d));
+}
+
+static void bc_pull_if_needed(js_vm_t *vm, uint32_t c) {
+    uint32_t p;
+    jv a[1];
+    if (!bc_should_pull(vm, c)) return;
+    if (GI(vm, c, BC_PULLING)) { S(vm, c, BC_PULLAGAIN, jv_bool(1)); return; }
+    S(vm, c, BC_PULLING, jv_bool(1));
+    a[0] = jv_obj(c);
+    p = call_alg(vm, G(vm, c, BC_PULL), G(vm, c, BC_SRC), a, 1);
+    react(vm, p, SP_BC_PULL_OK, SP_BC_PULL_ERR, jv_obj(c), jv_undef(), jv_undef());
+}
+
+/* the first request of the reader */
+static uint32_t reqs_shift(js_vm_t *vm, uint32_t s) {
+    uint32_t reqs = GO(vm, GO(vm, s, RS_READER), RR_REQS), n = JOBJ(vm, reqs)->alen, k;
+    jv first = js_array_get(vm, reqs, 0);
+    for (k = 0; k + 1 < n; k++) js_array_set(vm, reqs, k, js_array_get(vm, reqs, k + 1));
+    js_array_set_len(vm, reqs, n - 1);
+    return first.a;
+}
+
+/* ReadableByteStreamControllerEnqueueChunkToQueue */
+static int bc_queue_push(js_vm_t *vm, uint32_t c, uint32_t buf, uint32_t off, uint32_t len) {
+    uint32_t e = js_array_new(vm, 3);
+    if (!e) return -1;
+    if (JOBJ(vm, GO(vm, c, BC_Q))->alen >= QMAX) {
+        js_throw_err(vm, JE_RANGE, "stream queue full (the guest keeps 16384 chunks)");
+        return -1;
+    }
+    js_array_push(vm, e, jv_obj(buf));
+    js_array_push(vm, e, jv_int((int32_t)off));
+    js_array_push(vm, e, jv_int((int32_t)len));
+    js_array_push(vm, GO(vm, c, BC_Q), jv_obj(e));
+    S(vm, c, BC_QTOTAL, jv_int(GI(vm, c, BC_QTOTAL) + (int)len));
+    return 0;
+}
+
+/* a copy of len bytes of buf from off, into the queue */
+static int bc_queue_clone(js_vm_t *vm, uint32_t c, uint32_t buf, uint32_t off, uint32_t len) {
+    uint32_t b = js_abuf_new(vm, len), i;
+    uint8_t *d, *s;
+    if (!b) return -1;
+    d = abuf_bytes(vm, b);
+    s = abuf_bytes(vm, buf);
+    for (i = 0; i < len; i++) d[i] = s[off + i];
+    return bc_queue_push(vm, c, b, 0, len);
+}
+
+/* ReadableByteStreamControllerHandleQueueDrain */
+static void bc_handle_drain(js_vm_t *vm, uint32_t c) {
+    if (GI(vm, c, BC_QTOTAL) == 0 && GI(vm, c, BC_CLOSEREQ)) {
+        bc_clear_algs(vm, c);
+        rs_close(vm, GO(vm, c, BC_STREAM));
+    } else bc_pull_if_needed(vm, c);
+}
+
+/* ReadableByteStreamControllerFillReadRequestFromQueue */
+static void bc_fill_read_request(js_vm_t *vm, uint32_t c, uint32_t req) {
+    uint32_t e = bq_head(vm, c), buf = js_array_get(vm, e, 0).a, view;
+    int off = js_to_int32(vm, js_array_get(vm, e, 1)), len = js_to_int32(vm, js_array_get(vm, e, 2));
+    bq_drop_head(vm, c);
+    S(vm, c, BC_QTOTAL, jv_int(GI(vm, c, BC_QTOTAL) - len));
+    bc_handle_drain(vm, c);
+    view = js_view_make(vm, JS_TA_UINT8, buf, (uint32_t)off, (uint32_t)len);
+    if (view) rr_handle(vm, req, 0, jv_obj(view));
+}
+
+static void bc_process_read_requests(js_vm_t *vm, uint32_t c) {
+    uint32_t s = GO(vm, c, BC_STREAM);
+    while (stream_reqs(vm, s, 0) > 0 && !vm->ctl) {
+        if (GI(vm, c, BC_QTOTAL) == 0) return;
+        bc_fill_read_request(vm, c, reqs_shift(vm, s));
+    }
+}
+
+/* a new descriptor */
+static uint32_t desc_new(js_vm_t *vm, uint32_t buf, uint32_t off, uint32_t len, uint32_t min, int esize, int kind, int rtype) {
+    uint32_t d = js_array_new(vm, D_N);
+    if (!d) return 0;
+    js_array_push(vm, d, jv_obj(buf));
+    js_array_push(vm, d, jv_int((int32_t)off));
+    js_array_push(vm, d, jv_int((int32_t)len));
+    js_array_push(vm, d, jv_int(0));
+    js_array_push(vm, d, jv_int((int32_t)min));
+    js_array_push(vm, d, jv_int(esize));
+    js_array_push(vm, d, jv_int(kind));
+    js_array_push(vm, d, jv_int(rtype));
+    return d;
+}
+
+static int DG(js_vm_t *vm, uint32_t d, int i) { return js_to_int32(vm, js_array_get(vm, d, (uint32_t)i)); }
+static void DS(js_vm_t *vm, uint32_t d, int i, int v) { js_array_set(vm, d, (uint32_t)i, jv_int(v)); }
+
+/* ReadableByteStreamControllerConvertPullIntoDescriptor */
+static uint32_t desc_view(js_vm_t *vm, uint32_t d) {
+    int kind = DG(vm, d, D_KIND), es = DG(vm, d, D_ESIZE);
+    return js_view_make(vm, kind, js_array_get(vm, d, D_BUF).a, (uint32_t)DG(vm, d, D_OFF), (uint32_t)(DG(vm, d, D_FILLED) / es));
+}
+
+/* ReadableByteStreamControllerCommitPullIntoDescriptor */
+static void bc_commit(js_vm_t *vm, uint32_t s, uint32_t d) {
+    int done = GI(vm, s, RS_STATE) == ST_CLOSED;
+    uint32_t view = desc_view(vm, d);
+    if (!view) return;
+    if (DG(vm, d, D_RTYPE) == RT_DEFAULT) {
+        if (stream_reqs(vm, s, 0) > 0) rr_handle(vm, reqs_shift(vm, s), done ? 1 : 0, done ? jv_undef() : jv_obj(view));
+    } else if (stream_reqs(vm, s, 1) > 0) {
+        rr_handle(vm, reqs_shift(vm, s), done ? 1 : 0, jv_obj(view));
+    }
+}
+
+/* ReadableByteStreamControllerFillPullIntoDescriptorFromQueue */
+static int bc_fill_desc(js_vm_t *vm, uint32_t c, uint32_t d) {
+    int filled = DG(vm, d, D_FILLED), len = DG(vm, d, D_LEN), es = DG(vm, d, D_ESIZE), min = DG(vm, d, D_MIN);
+    int total = GI(vm, c, BC_QTOTAL), maxcopy = total < len - filled ? total : len - filled;
+    int maxfilled = filled + maxcopy, remaining = maxcopy, ready = 0, aligned = maxfilled - maxfilled % es;
+    uint32_t dbuf = js_array_get(vm, d, D_BUF).a;
+    int doff = DG(vm, d, D_OFF);
+    if (aligned >= min) {
+        remaining = aligned - filled;
+        ready = 1;
+    }
+    while (remaining > 0) {
+        uint32_t e = bq_head(vm, c), hb = js_array_get(vm, e, 0).a;
+        int hoff = js_to_int32(vm, js_array_get(vm, e, 1)), hlen = js_to_int32(vm, js_array_get(vm, e, 2));
+        int n = remaining < hlen ? remaining : hlen, i;
+        uint8_t *src = abuf_bytes(vm, hb), *dst = abuf_bytes(vm, dbuf);
+        int at = doff + DG(vm, d, D_FILLED);
+        for (i = 0; i < n; i++) dst[at + i] = src[hoff + i];
+        if (hlen == n) bq_drop_head(vm, c);
+        else {
+            js_array_set(vm, e, 1, jv_int(hoff + n));
+            js_array_set(vm, e, 2, jv_int(hlen - n));
+        }
+        S(vm, c, BC_QTOTAL, jv_int(GI(vm, c, BC_QTOTAL) - n));
+        DS(vm, d, D_FILLED, DG(vm, d, D_FILLED) + n);
+        remaining -= n;
+    }
+    return ready;
+}
+
+static void bc_process_pull_intos(js_vm_t *vm, uint32_t c) {
+    uint32_t s = GO(vm, c, BC_STREAM);
+    while (pend_len(vm, c) > 0 && !vm->ctl) {
+        uint32_t d;
+        if (GI(vm, c, BC_QTOTAL) == 0) return;
+        d = pend_first(vm, c);
+        if (bc_fill_desc(vm, c, d)) {
+            pend_shift(vm, c);
+            bc_commit(vm, s, d);
+        } else return;
+    }
+}
+
+/* ReadableByteStreamControllerEnqueueDetachedPullIntoToQueue */
+static int bc_enqueue_detached(js_vm_t *vm, uint32_t c, uint32_t d) {
+    int filled = DG(vm, d, D_FILLED);
+    if (filled > 0 && bc_queue_clone(vm, c, js_array_get(vm, d, D_BUF).a, (uint32_t)DG(vm, d, D_OFF), (uint32_t)filled) < 0) return -1;
+    pend_shift(vm, c);
+    return 0;
+}
+
+/* ReadableByteStreamControllerEnqueue (after the checks): -1 after a throw */
+static int bc_enqueue(js_vm_t *vm, uint32_t c, uint32_t vbuf, uint32_t voff, uint32_t vlen) {
+    uint32_t s = GO(vm, c, BC_STREAM), buf;
+    uint8_t *d, *src;
+    uint32_t i;
+    if (GI(vm, c, BC_CLOSEREQ) || GI(vm, s, RS_STATE) != ST_READABLE) return 0;
+    /* the transfer of the standard: here a copy */
+    buf = js_abuf_new(vm, vlen);
+    if (!buf) return -1;
+    d = abuf_bytes(vm, buf);
+    src = abuf_bytes(vm, vbuf);
+    for (i = 0; i < vlen; i++) d[i] = src[voff + i];
+    if (pend_len(vm, c) > 0) {
+        uint32_t first = pend_first(vm, c);
+        bc_invalidate_req(vm, c);
+        if (DG(vm, first, D_RTYPE) == RT_NONE && bc_enqueue_detached(vm, c, first) < 0) return -1;
+    }
+    if (GO(vm, s, RS_READER) && !is_byob_reader(vm, GO(vm, s, RS_READER))) {
+        bc_process_read_requests(vm, c);
+        if (stream_reqs(vm, s, 0) == 0) {
+            if (bc_queue_push(vm, c, buf, 0, vlen) < 0) return -1;
+        } else {
+            uint32_t view;
+            if (pend_len(vm, c) > 0) pend_shift(vm, c);
+            view = js_view_make(vm, JS_TA_UINT8, buf, 0, vlen);
+            if (view) rr_handle(vm, reqs_shift(vm, s), 0, jv_obj(view));
+        }
+    } else if (GO(vm, s, RS_READER)) {
+        if (bc_queue_push(vm, c, buf, 0, vlen) < 0) return -1;
+        bc_process_pull_intos(vm, c);
+    } else if (bc_queue_push(vm, c, buf, 0, vlen) < 0) return -1;
+    bc_pull_if_needed(vm, c);
+    return 0;
+}
+
+/* the "insufficient bytes" errors of the standard, in node's words: a
+ * close with a partial element pending, a read past the last bytes */
+static jv insufficient(js_vm_t *vm, int at_close) {
+    return type_error(vm, at_close ? "Invalid state: Partial read" : "Invalid state: ReadableStream closed");
+}
+
+/* ReadableByteStreamControllerClose: -1 after a throw */
+static int bc_close(js_vm_t *vm, uint32_t c) {
+    uint32_t s = GO(vm, c, BC_STREAM);
+    if (GI(vm, c, BC_CLOSEREQ) || GI(vm, s, RS_STATE) != ST_READABLE) return 0;
+    if (GI(vm, c, BC_QTOTAL) > 0) {
+        S(vm, c, BC_CLOSEREQ, jv_bool(1));
+        return 0;
+    }
+    if (pend_len(vm, c) > 0) {
+        uint32_t first = pend_first(vm, c);
+        if (DG(vm, first, D_FILLED) % DG(vm, first, D_ESIZE) != 0) {
+            jv e = insufficient(vm, 1);
+            bc_error(vm, c, e);
+            js_throw(vm, e);
+            return -1;
+        }
+    }
+    bc_clear_algs(vm, c);
+    rs_close(vm, s);
+    return 0;
+}
+
+/* the pull steps for a default read request */
+static void bc_pull_steps(js_vm_t *vm, uint32_t c, uint32_t req) {
+    uint32_t s = GO(vm, c, BC_STREAM);
+    int autoa = GI(vm, c, BC_AUTO);
+    if (GI(vm, c, BC_QTOTAL) > 0) {
+        bc_fill_read_request(vm, c, req);
+        return;
+    }
+    if (autoa > 0) {
+        uint32_t b = js_abuf_new(vm, (uint32_t)autoa), d;
+        if (!b) {
+            rr_handle(vm, req, 2, take_exc(vm));
+            return;
+        }
+        d = desc_new(vm, b, 0, (uint32_t)autoa, 1, 1, JS_TA_UINT8, RT_DEFAULT);
+        if (d) js_array_push(vm, GO(vm, c, BC_PEND), jv_obj(d));
+    }
+    js_array_push(vm, GO(vm, GO(vm, s, RS_READER), RR_REQS), jv_obj(req));
+    bc_pull_if_needed(vm, c);
+}
+
+/* ReadableByteStreamControllerPullInto */
+static void bc_pull_into(js_vm_t *vm, uint32_t c, jv view, uint32_t min, uint32_t req) {
+    uint32_t s = GO(vm, c, BC_STREAM), buf, off, len, d;
+    int kind, es;
+    js_view_parts(vm, view, &buf, &off, &len, &kind);
+    es = js_view_esize(kind);
+    d = desc_new(vm, buf, off, len, min * (uint32_t)es, es, kind, RT_BYOB);
+    if (!d) return;
+    if (pend_len(vm, c) > 0) {
+        js_array_push(vm, GO(vm, c, BC_PEND), jv_obj(d));
+        js_array_push(vm, GO(vm, GO(vm, s, RS_READER), RR_REQS), jv_obj(req));
+        return;
+    }
+    if (GI(vm, s, RS_STATE) == ST_CLOSED) {
+        uint32_t empty = js_view_make(vm, kind, buf, off, 0);
+        if (empty) rr_handle(vm, req, 1, jv_obj(empty));
+        return;
+    }
+    if (GI(vm, c, BC_QTOTAL) > 0) {
+        if (bc_fill_desc(vm, c, d)) {
+            uint32_t v = desc_view(vm, d);
+            bc_handle_drain(vm, c);
+            if (v) rr_handle(vm, req, 0, jv_obj(v));
+            return;
+        }
+        if (GI(vm, c, BC_CLOSEREQ)) {
+            jv e = insufficient(vm, 0);
+            bc_error(vm, c, e);
+            rr_handle(vm, req, 2, e);
+            return;
+        }
+    }
+    js_array_push(vm, GO(vm, c, BC_PEND), jv_obj(d));
+    js_array_push(vm, GO(vm, GO(vm, s, RS_READER), RR_REQS), jv_obj(req));
+    bc_pull_if_needed(vm, c);
+}
+
+/* ReadableByteStreamControllerRespondInternal */
+static void bc_respond_internal(js_vm_t *vm, uint32_t c, uint32_t written) {
+    uint32_t s = GO(vm, c, BC_STREAM), first = pend_first(vm, c);
+    bc_invalidate_req(vm, c);
+    if (GI(vm, s, RS_STATE) == ST_CLOSED) {
+        if (DG(vm, first, D_RTYPE) == RT_NONE) pend_shift(vm, c);
+        if (is_byob_reader(vm, GO(vm, s, RS_READER)))
+            while (stream_reqs(vm, s, 1) > 0 && pend_len(vm, c) > 0 && !vm->ctl) bc_commit(vm, s, pend_shift(vm, c));
+    } else {
+        int rem;
+        DS(vm, first, D_FILLED, DG(vm, first, D_FILLED) + (int)written);
+        if (DG(vm, first, D_RTYPE) == RT_NONE) {
+            if (bc_enqueue_detached(vm, c, first) < 0) return;
+            bc_process_pull_intos(vm, c);
+        } else if (DG(vm, first, D_FILLED) >= DG(vm, first, D_MIN)) {
+            pend_shift(vm, c);
+            rem = DG(vm, first, D_FILLED) % DG(vm, first, D_ESIZE);
+            if (rem > 0) {
+                int end = DG(vm, first, D_OFF) + DG(vm, first, D_FILLED);
+                if (bc_queue_clone(vm, c, js_array_get(vm, first, D_BUF).a, (uint32_t)(end - rem), (uint32_t)rem) < 0) return;
+            }
+            DS(vm, first, D_FILLED, DG(vm, first, D_FILLED) - rem);
+            bc_commit(vm, s, first);
+            bc_process_pull_intos(vm, c);
+        }
+    }
+    bc_pull_if_needed(vm, c);
+}
+
+/* the byobRequest getter */
+static jv bc_byob_request(js_vm_t *vm, uint32_t c) {
+    uint32_t q = GO(vm, c, BC_REQ);
+    if (!q && pend_len(vm, c) > 0) {
+        uint32_t first = pend_first(vm, c), v;
+        int off = DG(vm, first, D_OFF) + DG(vm, first, D_FILLED), len = DG(vm, first, D_LEN) - DG(vm, first, D_FILLED);
+        v = js_view_make(vm, JS_TA_UINT8, js_array_get(vm, first, D_BUF).a, (uint32_t)off, (uint32_t)len);
+        q = slots_new(vm, JS_CLASS_BYOBREQ, vm->p_byobreq, BQ_N);
+        if (!v || !q) return jv_undef();
+        S(vm, q, BQ_CTRL, jv_obj(c));
+        S(vm, q, BQ_VIEW, jv_obj(v));
+        S(vm, c, BC_REQ, jv_obj(q));
+    }
+    return q ? jv_obj(q) : jv_null();
+}
+
+/* [[CancelSteps]] of the byte controller: a promise */
+static uint32_t bc_cancel_steps(js_vm_t *vm, uint32_t c, jv reason) {
+    uint32_t p;
+    jv a[1];
+    bc_clear_pending(vm, c);
+    bc_reset_queue(vm, c);
+    a[0] = reason;
+    p = call_alg(vm, G(vm, c, BC_CANCEL), G(vm, c, BC_SRC), a, 1);
+    bc_clear_algs(vm, c);
+    return p;
+}
+
+/* [[ReleaseSteps]]: the first descriptor stays, without a reader */
+static void bc_release_steps(js_vm_t *vm, uint32_t c) {
+    if (pend_len(vm, c) > 0) {
+        uint32_t first = pend_first(vm, c), a = GO(vm, c, BC_PEND);
+        DS(vm, first, D_RTYPE, RT_NONE);
+        js_array_set_len(vm, a, 1);
+    }
+}
+
+/* SetUpReadableByteStreamControllerFromUnderlyingSource */
+static int bc_setup(js_vm_t *vm, uint32_t s, jv src, jv start, jv pull, jv cancel, jf64 hwm, int autoa) {
+    uint32_t c = slots_new(vm, JS_CLASS_RBCTRL, vm->p_rbctrl, BC_N), q, pend, p;
+    jv a[1], r;
+    if (!c) return -1;
+    q = js_array_new(vm, 4);
+    pend = js_array_new(vm, 2);
+    if (!q || !pend) return -1;
+    S(vm, c, BC_STREAM, jv_obj(s));
+    S(vm, c, BC_Q, jv_obj(q));
+    S(vm, c, BC_QH, jv_int(0));
+    S(vm, c, BC_QTOTAL, jv_int(0));
+    S(vm, c, BC_STARTED, jv_bool(0));
+    S(vm, c, BC_CLOSEREQ, jv_bool(0));
+    S(vm, c, BC_PULLAGAIN, jv_bool(0));
+    S(vm, c, BC_PULLING, jv_bool(0));
+    S(vm, c, BC_HWM, jv_num(hwm));
+    S(vm, c, BC_PULL, pull);
+    S(vm, c, BC_CANCEL, cancel);
+    S(vm, c, BC_SRC, src);
+    S(vm, c, BC_AUTO, jv_int(autoa));
+    S(vm, c, BC_PEND, jv_obj(pend));
+    S(vm, s, RS_CTRL, jv_obj(c));
+    a[0] = jv_obj(c);
+    r = jv_undef();
+    if (js_is_callable(vm, start)) {
+        r = js_call(vm, start, src, a, 1);
+        if (vm->ctl) return -1;
+    }
+    p = presolved(vm, r);
+    react(vm, p, SP_BC_START_OK, SP_BC_START_ERR, jv_obj(c), jv_undef(), jv_undef());
+    return vm->ctl ? -1 : 0;
+}
+
+/* the byte source of Blob.stream and Response.body: [buffer, offset,
+ * parts, part index]; one chunk per blob part (the part byte lengths
+ * wf_jsblob.c keeps in the buffer's x2, as node gives one chunk per
+ * part), at most 1 MiB, then close */
 static jv bytes_pull(js_vm_t *vm, uint32_t st, uint32_t c) {
-    jv buf = js_array_get(vm, st, 0);
-    uint32_t off = (uint32_t)js_to_int32(vm, js_array_get(vm, st, 1)), len, n, t, tl, i;
-    uint8_t *d = js_buffer_bytes(vm, buf, &len), *q;
+    jv buf = js_array_get(vm, st, 0), pv = js_array_get(vm, st, 2);
+    uint32_t off = (uint32_t)js_to_int32(vm, js_array_get(vm, st, 1)), len, n, idx, parts = pv.t == JT_OBJ ? pv.a : 0;
+    js_buffer_bytes(vm, buf, &len);
+    idx = (uint32_t)js_to_int32(vm, js_array_get(vm, st, 3));
     if (off < len) {
-        n = len - off > BYTES_CHUNK ? BYTES_CHUNK : len - off;
-        t = js_typed_new(vm, JS_TA_UINT8, n);
-        if (!t) return jv_obj(prejected(vm, take_exc(vm)));
-        q = js_buffer_bytes(vm, jv_obj(t), &tl);
-        d = js_buffer_bytes(vm, buf, &len);
-        for (i = 0; i < n; i++) q[i] = d[off + i];
+        n = len - off;
+        while (parts && idx < JOBJ(vm, parts)->alen) {
+            uint32_t pl = (uint32_t)js_to_int32(vm, js_array_get(vm, parts, idx));
+            if (pl) {
+                if (pl < n) n = pl;
+                break;
+            }
+            idx++;
+        }
+        if (n > BYTES_CHUNK) n = BYTES_CHUNK;
         js_array_set(vm, st, 1, jv_int((int32_t)(off + n)));
-        rc_enqueue(vm, c, jv_obj(t));
-        if (vm->ctl == CTL_THROW) return jv_obj(prejected(vm, take_exc(vm)));
+        js_array_set(vm, st, 3, jv_int((int32_t)(idx + 1)));
+        if (bc_enqueue(vm, c, buf.a, off, n) < 0) return jv_obj(prejected(vm, take_exc(vm)));
         off += n;
     }
-    if (off >= len) rc_close(vm, c);
+    if (off >= len && bc_close(vm, c) < 0) return jv_obj(prejected(vm, take_exc(vm)));
     return jv_obj(presolved(vm, jv_undef()));
 }
 
+/* a byte stream of the bytes of an ArrayBuffer (Blob.stream,
+ * Response.body); 0 after a throw */
 uint32_t js_rstream_of_bytes(js_vm_t *vm, jv buffer) {
-    uint32_t st = js_array_new(vm, 2);
+    uint32_t st = js_array_new(vm, 4), s, parts = 0;
     if (!st) return 0;
+    if (buffer.t == JT_OBJ && JOBJ(vm, buffer.a)->cls == JS_CLASS_ABUF) parts = JOBJ(vm, buffer.a)->x2;
     js_array_push(vm, st, buffer);
     js_array_push(vm, st, jv_int(0));
-    return rs_create(vm, jv_undef(), nalg(vm, NA_BYTES_PULL, jv_obj(st), jv_undef()), jv_undef(), jf_from_i32(0), jv_undef());
+    js_array_push(vm, st, parts ? jv_obj(parts) : jv_undef());
+    js_array_push(vm, st, jv_int(0));
+    s = rs_alloc(vm, 0);
+    if (!s) return 0;
+    if (bc_setup(vm, s, jv_undef(), jv_undef(), nalg(vm, NA_BYTES_PULL, jv_obj(st), jv_undef()), jv_undef(),
+                 jf_from_i32(0), 0) < 0) return 0;
+    return s;
+}
+
+/* AcquireReadableStreamBYOBReader: 0 after a throw */
+static uint32_t byob_reader_new(js_vm_t *vm, uint32_t s, uint32_t proto) {
+    uint32_t r;
+    if (GO(vm, s, RS_READER)) { js_throw_err(vm, JE_TYPE, "Invalid state: ReadableStream is locked"); return 0; }
+    if (!is_bctrl(vm, rs_ctrl(vm, s))) {
+        int st = GI(vm, s, RS_STATE);
+        char m[200];
+        int k = 0;
+        const char *a;
+        for (a = "The argument 'stream' must be a byte stream. Received ReadableStream { locked: false, state: '"; *a; a++) m[k++] = *a;
+        for (a = st == ST_READABLE ? "readable" : st == ST_CLOSED ? "closed" : "errored"; *a; a++) m[k++] = *a;
+        for (a = "', supportsBYOB: false }"; *a; a++) m[k++] = *a;
+        m[k] = 0;
+        js_throw_err(vm, JE_TYPE, m);
+        return 0;
+    }
+    r = reader_new(vm, s, 0);
+    if (!r) return 0;
+    JOBJ(vm, r)->cls = JS_CLASS_BYOBREADER;
+    JOBJ(vm, r)->proto = proto ? proto : vm->p_byobreader;
+    return r;
+}
+
+/* "The "<what>" argument must be an instance of Buffer, TypedArray, or
+ * DataView. Received ..." in node's words for the usual values */
+static jv not_view(js_vm_t *vm, const char *what, jv v) {
+    char m[200];
+    int k = 0, j;
+    const char *a;
+    for (a = "The \""; *a; a++) m[k++] = *a;
+    for (a = what; *a; a++) m[k++] = *a;
+    for (a = "\" argument must be an instance of Buffer, TypedArray, or DataView. Received "; *a; a++) m[k++] = *a;
+    if (v.t == JT_UNDEF) a = "undefined";
+    else if (v.t == JT_NULL) a = "null";
+    else if (v.t == JT_OBJ && JOBJ(vm, v.a)->cls == JS_CLASS_ABUF) a = "an instance of ArrayBuffer";
+    else if (v.t == JT_OBJ && JOBJ(vm, v.a)->cls == JS_CLASS_ARRAY) a = "an instance of Array";
+    else if (v.t == JT_OBJ) a = "an instance of Object";
+    else if (v.t == JT_STR) {
+        for (a = "type string ('"; *a; a++) m[k++] = *a;
+        for (j = 0; j < (int)JSTR(vm, v.a)->len && j < 28; j++) m[k++] = JSTR(vm, v.a)->s[j];
+        a = "')";
+    } else if (v.t == JT_BOOL) a = v.a ? "type boolean (true)" : "type boolean (false)";
+    else {
+        uint32_t ns = js_to_string(vm, v);
+        for (a = "type number ("; *a; a++) m[k++] = *a;
+        for (j = 0; ns && j < (int)JSTR(vm, ns)->len && j < 24; j++) m[k++] = JSTR(vm, ns)->s[j];
+        a = ")";
+    }
+    for (; *a; a++) m[k++] = *a;
+    m[k] = 0;
+    return js_throw_err(vm, JE_TYPE, m);
+}
+
+/* the BYOB reader: read 0, releaseLock 1, cancel 2, closed 3 */
+static jv byob_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
+    uint32_t r, s, p, buf, off, len, mn = 1, req;
+    int kind;
+    jv view = JARG(0), opt = JARG(1);
+    if (!is_cls(vm, thisv, JS_CLASS_BYOBREADER)) {
+        if (m == 1) return this_err(vm, "ReadableStreamBYOBReader");
+        return rejected_this(vm, "ReadableStreamBYOBReader");
+    }
+    r = thisv.a;
+    s = GO(vm, r, RR_STREAM);
+    if (m == 3) return G(vm, r, RR_CLOSED);
+    if (m == 1) {
+        if (s) reader_release(vm, r);
+        return jv_undef();
+    }
+    if (m == 2) {
+        if (!s) return jv_obj(prejected(vm, type_error(vm, "Invalid state: The reader is not attached to a stream")));
+        return jv_obj(rs_cancel(vm, s, JARG(0)));
+    }
+    p = pnew(vm);
+    if (!p) return jv_undef();
+    if (!js_view_parts(vm, view, &buf, &off, &len, &kind)) {
+        not_view(vm, "view", view);
+        prej(vm, p, take_exc(vm));
+        return jv_obj(p);
+    }
+    if (len == 0 || abuf_len(vm, buf) == 0) {
+        prej(vm, p, type_error(vm, "Invalid state: View or Viewed ArrayBuffer is zero-length or detached"));
+        return jv_obj(p);
+    }
+    if (opt.t == JT_OBJ) {
+        jv mv = js_get_c(vm, opt, "min");
+        if (vm->ctl) { prej(vm, p, take_exc(vm)); return jv_obj(p); }
+        if (mv.t != JT_UNDEF) {
+            jf64 f = js_to_number(vm, mv);
+            char t[140];
+            int k = 0, j;
+            const char *a;
+            uint32_t ns;
+            if (vm->ctl) { prej(vm, p, take_exc(vm)); return jv_obj(p); }
+            ns = js_num_to_str(vm, f);
+            if (!jf_lt(jf_from_i32(0), f)) {
+                for (a = "The property 'options.min' must be greater than 0. Received "; *a; a++) t[k++] = *a;
+                for (j = 0; ns && j < (int)JSTR(vm, ns)->len && j < 24; j++) t[k++] = JSTR(vm, ns)->s[j];
+                t[k] = 0;
+                prej(vm, p, type_error(vm, t));
+                return jv_obj(p);
+            }
+            mn = js_to_uint32(vm, jv_num(f));
+            if (jf_lt(jf_from_u32(kind >= 0 ? len / (uint32_t)js_view_esize(kind) : len), f)) {
+                for (a = kind >= 0 ? "The value of \"options.min\" is out of range. It must be <= view.length. Received "
+                                   : "The value of \"options.min\" is out of range. It must be <= view.byteLength. Received "; *a; a++) t[k++] = *a;
+                for (j = 0; ns && j < (int)JSTR(vm, ns)->len && j < 24; j++) t[k++] = JSTR(vm, ns)->s[j];
+                t[k] = 0;
+                prej(vm, p, jv_obj(js_error_new(vm, JE_RANGE, js_str_c(vm, t))));
+                return jv_obj(p);
+            }
+        }
+    }
+    if (!s) {
+        prej(vm, p, type_error(vm, "Invalid state: The reader is not attached to a stream"));
+        return jv_obj(p);
+    }
+    req = rec4(vm, RQ_BYOB, jv_obj(p), jv_undef(), jv_undef());
+    if (!req) return jv_undef();
+    S(vm, s, RS_DIST, jv_bool(1));
+    if (GI(vm, s, RS_STATE) == ST_ERRORED) rr_handle(vm, req, 2, G(vm, s, RS_ERR));
+    else bc_pull_into(vm, rs_ctrl(vm, s), view, mn, req);
+    {
+        /* node's read(view) is an async method returning the read-into
+         * promise: the caller's promise adopts it (two more microtask
+         * steps, so a closed rejection is seen first after releaseLock);
+         * the argument errors above reject at once, as its throws do */
+        uint32_t outer = pnew(vm);
+        if (!outer) return jv_undef();
+        pres(vm, outer, jv_obj(p));
+        return jv_obj(outer);
+    }
+}
+
+static jv byob_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
+    uint32_t r;
+    (void)thisv; (void)m;
+    if (!vm->in_new && !vm->super_this) return need_new(vm, "ReadableStreamBYOBReader");
+    if (!js_is_rstream(vm, JARG(0))) return js_throw_err(vm, JE_TYPE, "The \"stream\" argument must be an instance of ReadableStream.");
+    r = byob_reader_new(vm, argv[0].a, new_proto(vm, vm->p_byobreader));
+    return r ? jv_obj(r) : jv_undef();
+}
+
+/* the byte controller: byobRequest 0, desiredSize 1, close 2, enqueue 3, error 4 */
+static jv bctrl_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
+    uint32_t c, s, buf, off, len;
+    int kind;
+    if (!is_cls(vm, thisv, JS_CLASS_RBCTRL)) return this_err(vm, "ReadableByteStreamController");
+    c = thisv.a;
+    s = GO(vm, c, BC_STREAM);
+    switch (m) {
+    case 0: return bc_byob_request(vm, c);
+    case 1: return bc_desired(vm, c);
+    case 4: bc_error(vm, c, JARG(0)); return jv_undef();
+    case 2:
+        if (GI(vm, c, BC_CLOSEREQ) || GI(vm, s, RS_STATE) != ST_READABLE)
+            return js_throw_err(vm, JE_TYPE, "Invalid state: ReadableStream is already closed");
+        bc_close(vm, c);
+        return jv_undef();
+    }
+    if (!js_view_parts(vm, JARG(0), &buf, &off, &len, &kind)) return not_view(vm, "buffer", JARG(0));
+    if (len == 0 || abuf_len(vm, buf) == 0) return js_throw_err(vm, JE_TYPE, "Invalid state: chunk ArrayBuffer is zero-length or detached");
+    if (GI(vm, c, BC_CLOSEREQ) || GI(vm, s, RS_STATE) != ST_READABLE)
+        return js_throw_err(vm, JE_TYPE, "Invalid state: ReadableStream is already closed");
+    bc_enqueue(vm, c, buf, off, len);
+    return jv_undef();
+}
+
+static jv bad_arg(js_vm_t *vm, int code, const char *name, jv v) {
+    char m[120];
+    int k = 0, j;
+    const char *a;
+    uint32_t ns = js_to_string(vm, v);
+    for (a = "The argument '"; *a; a++) m[k++] = *a;
+    for (a = name; *a; a++) m[k++] = *a;
+    for (a = "' is invalid. Received "; *a; a++) m[k++] = *a;
+    for (j = 0; ns && j < (int)JSTR(vm, ns)->len && j < 24; j++) m[k++] = JSTR(vm, ns)->s[j];
+    m[k] = 0;
+    return js_throw_err(vm, code, m);
+}
+
+/* the BYOB request: view 0, respond 1, respondWithNewView 2 */
+static jv byobreq_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
+    uint32_t q, c, s, first;
+    if (!is_cls(vm, thisv, JS_CLASS_BYOBREQ)) return this_err(vm, "ReadableStreamBYOBRequest");
+    q = thisv.a;
+    if (m == 0) return G(vm, q, BQ_VIEW);
+    c = GO(vm, q, BQ_CTRL);
+    if (!c) return js_throw_err(vm, JE_TYPE, "Invalid state: This BYOB request has been invalidated");
+    s = GO(vm, c, BC_STREAM);
+    first = pend_first(vm, c);
+    if (m == 1) {
+        jf64 f = js_to_number(vm, JARG(0));
+        uint32_t w;
+        JCK(vm);
+        if (jf_isnan(f) || jf_signbit(f) || jf_isinf(f)) return bad_arg(vm, JE_RANGE, "bytesWritten", JARG(0));
+        w = js_to_uint32(vm, jv_num(f));
+        if (GI(vm, s, RS_STATE) == ST_CLOSED) {
+            if (w != 0) return bad_arg(vm, JE_TYPE, "bytesWritten", JARG(0));
+        } else {
+            if (w == 0) return bad_arg(vm, JE_TYPE, "bytesWritten", JARG(0));
+            if ((uint32_t)DG(vm, first, D_FILLED) + w > (uint32_t)DG(vm, first, D_LEN)) return bad_arg(vm, JE_RANGE, "bytesWritten", JARG(0));
+        }
+        bc_respond_internal(vm, c, w);
+        return jv_undef();
+    }
+    {
+        uint32_t buf, off, len;
+        int kind;
+        if (!js_view_parts(vm, JARG(0), &buf, &off, &len, &kind)) return not_view(vm, "view", JARG(0));
+        if (GI(vm, s, RS_STATE) == ST_CLOSED) {
+            if (len != 0) return js_throw_err(vm, JE_TYPE, "The view's length must be 0 when calling respondWithNewView() on a closed stream");
+        } else if (len == 0) return js_throw_err(vm, JE_TYPE, "The view's length must be greater than 0 when calling respondWithNewView() on a readable stream");
+        if ((int)off != DG(vm, first, D_OFF) + DG(vm, first, D_FILLED) ||
+            abuf_len(vm, buf) != abuf_len(vm, js_array_get(vm, first, D_BUF).a) ||
+            (uint32_t)DG(vm, first, D_FILLED) + len > (uint32_t)DG(vm, first, D_LEN))
+            return js_throw_err(vm, JE_RANGE, "The argument 'view' is invalid.");
+        js_array_set(vm, first, D_BUF, jv_obj(buf));
+        bc_respond_internal(vm, c, len);
+        return jv_undef();
+    }
 }
 
 /* ================= text streams ================= */
@@ -1521,6 +2287,11 @@ static void rr_handle(js_vm_t *vm, uint32_t req, int what, jv v) {
     else if (id == RQ_ITER) iter_read_result(vm, a.a, b.a, what, v);
     else if (id == RQ_PIPE) pipe_read_result(vm, a.a, what, v);
     else if (id == RQ_COLLECT) collect_read_result(vm, a.a, what, v);
+    else if (id == RQ_BYOB) {
+        /* a read(view): the chunk steps and the close steps carry a view */
+        if (what == 2) prej(vm, a.a, v);
+        else pres(vm, a.a, iter_result(vm, v, what == 1));
+    }
 }
 
 static jv native_alg(js_vm_t *vm, int kind, jv ctx, jv extra, jv *argv, int argc) {
@@ -1564,6 +2335,20 @@ static jv step_native(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         }
         break;
     case SP_RS_CANCEL_DONE: pres(vm, x, jv_undef()); break;
+    case SP_BC_START_OK:
+        S(vm, x, BC_STARTED, jv_bool(1));
+        bc_pull_if_needed(vm, x);
+        break;
+    case SP_BC_START_ERR: case SP_BC_PULL_ERR:
+        bc_error(vm, x, v);
+        break;
+    case SP_BC_PULL_OK:
+        S(vm, x, BC_PULLING, jv_bool(0));
+        if (GI(vm, x, BC_PULLAGAIN)) {
+            S(vm, x, BC_PULLAGAIN, jv_bool(0));
+            bc_pull_if_needed(vm, x);
+        }
+        break;
     case SP_RS_CANCEL_FAIL: prej(vm, x, v); break;
     case SP_WS_START_OK:
         S(vm, x, WC_STARTED, jv_bool(1));
@@ -1826,6 +2611,7 @@ static jv rs_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     jv src = JARG(0), strat = JARG(1), start, pull, cancel, size, type;
     jf64 hwm;
     uint32_t s;
+    int bytes = 0, autoa = 0;
     (void)thisv; (void)m;
     if (!vm->in_new && !vm->super_this) return need_new(vm, "ReadableStream");
     if (src.t != JT_UNDEF && src.t != JT_NULL && src.t != JT_OBJ)
@@ -1836,9 +2622,9 @@ static jv rs_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         if (type.t != JT_UNDEF) {
             uint32_t ts = js_to_string(vm, type);
             JCK(vm);
-            if (JSTR(vm, ts)->len == 5 && JSTR(vm, ts)->s[0] == 'b' && JSTR(vm, ts)->s[1] == 'y' && JSTR(vm, ts)->s[4] == 's')
-                return js_throw_err(vm, JE_RANGE, "byte streams (source.type 'bytes') are not supported by the guest");
-            {
+            if (JSTR(vm, ts)->len == 5 && JSTR(vm, ts)->s[0] == 'b' && JSTR(vm, ts)->s[1] == 'y' && JSTR(vm, ts)->s[2] == 't' &&
+                JSTR(vm, ts)->s[3] == 'e' && JSTR(vm, ts)->s[4] == 's') bytes = 1;
+            else {
                 char msg[120];
                 int k = 0, j;
                 const char *a;
@@ -1850,12 +2636,54 @@ static jv rs_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
             }
         }
     } else src = jv_undef();
-    if (!extract_size(vm, strat, &size) || !extract_hwm(vm, strat, jf_from_i32(1), &hwm)) return jv_undef();
+    if (bytes) {
+        /* Lot 152: a byte stream (no size function, highWaterMark 0 by
+         * default, autoAllocateChunkSize a positive integer) */
+        jv aa = js_get_c(vm, src, "autoAllocateChunkSize");
+        JCK(vm);
+        if (aa.t != JT_UNDEF) {
+            jf64 f = js_to_number(vm, aa);
+            JCK(vm);
+            if (jf_isnan(f) || !jf_lt(jf_from_i32(0), f) || jf_lt(jf_from_u32(BYTES_CHUNK), f)) {
+                char msg[120];
+                int k = 0, j;
+                const char *a;
+                uint32_t ns = js_num_to_str(vm, f);
+                for (a = "The property 'source.autoAllocateChunkSize' is invalid. Received "; *a; a++) msg[k++] = *a;
+                for (j = 0; ns && j < (int)JSTR(vm, ns)->len && j < 24; j++) msg[k++] = JSTR(vm, ns)->s[j];
+                msg[k] = 0;
+                return js_throw_err(vm, JE_TYPE, msg);
+            }
+            autoa = (int)js_to_uint32(vm, jv_num(jf_trunc(f)));
+        }
+        if (strat.t == JT_OBJ) {
+            jv sz = js_get_c(vm, strat, "size");
+            JCK(vm);
+            if (sz.t != JT_UNDEF) {
+                char msg[160];
+                int k = 0, j;
+                const char *a;
+                jv nm = js_is_callable(vm, sz) ? js_get_c(vm, sz, "name") : jv_undef();
+                JCK(vm);
+                for (a = "The property 'strategy.size' is invalid. Received "; *a; a++) msg[k++] = *a;
+                if (nm.t == JT_STR && JSTR(vm, nm.a)->len) {
+                    for (a = "[Function: "; *a; a++) msg[k++] = *a;
+                    for (j = 0; j < (int)JSTR(vm, nm.a)->len && j < 40; j++) msg[k++] = JSTR(vm, nm.a)->s[j];
+                    msg[k++] = ']';
+                } else for (a = js_is_callable(vm, sz) ? "[Function (anonymous)]" : "a value"; *a; a++) msg[k++] = *a;
+                msg[k] = 0;
+                return js_throw_err(vm, JE_RANGE, msg);
+            }
+        }
+        if (!extract_hwm(vm, strat, jf_from_i32(0), &hwm)) return jv_undef();
+    } else if (!extract_size(vm, strat, &size) || !extract_hwm(vm, strat, jf_from_i32(1), &hwm)) return jv_undef();
     if (!method_of(vm, src, "start", "source", &start) || !method_of(vm, src, "pull", "source", &pull) ||
         !method_of(vm, src, "cancel", "source", &cancel)) return jv_undef();
     s = rs_alloc(vm, new_proto(vm, vm->p_rstream));
     if (!s) return jv_undef();
-    if (rc_setup(vm, s, src, start, pull, cancel, hwm, size) < 0) return jv_undef();
+    if (bytes) {
+        if (bc_setup(vm, s, src, start, pull, cancel, hwm, autoa) < 0) return jv_undef();
+    } else if (rc_setup(vm, s, src, start, pull, cancel, hwm, size) < 0) return jv_undef();
     return jv_obj(s);
 }
 
@@ -1885,8 +2713,11 @@ static jv rs_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
             int k = 0, j;
             const char *a;
             JCK(vm);
-            if (JSTR(vm, ms)->len == 4 && JSTR(vm, ms)->s[0] == 'b' && JSTR(vm, ms)->s[1] == 'y' && JSTR(vm, ms)->s[2] == 'o')
-                return js_throw_err(vm, JE_TYPE, "Cannot get a BYOB reader for a stream that is not a byte stream");
+            if (JSTR(vm, ms)->len == 4 && JSTR(vm, ms)->s[0] == 'b' && JSTR(vm, ms)->s[1] == 'y' && JSTR(vm, ms)->s[2] == 'o' &&
+                JSTR(vm, ms)->s[3] == 'b') {
+                r = byob_reader_new(vm, s, 0);
+                return r ? jv_obj(r) : jv_undef();
+            }
             for (a = "The property 'options.mode' is invalid. Received '"; *a; a++) msg[k++] = *a;
             for (j = 0; j < (int)JSTR(vm, ms)->len && j < 40; j++) msg[k++] = JSTR(vm, ms)->s[j];
             msg[k++] = '\'';
@@ -2278,7 +3109,8 @@ int js_stream_init(js_vm_t *vm) {
     vm->p_wstream = proto_new(vm); vm->p_wwriter = proto_new(vm); vm->p_wctrl = proto_new(vm);
     vm->p_tstream = proto_new(vm); vm->p_tctrl = proto_new(vm); vm->p_riter = proto_new(vm);
     vm->p_cqs = proto_new(vm); vm->p_bqs = proto_new(vm); vm->p_textencs = proto_new(vm); vm->p_textdecs = proto_new(vm);
-    if (!vm->p_textdecs) return -1;
+    vm->p_rbctrl = proto_new(vm); vm->p_byobreader = proto_new(vm); vm->p_byobreq = proto_new(vm);
+    if (!vm->p_textdecs || !vm->p_byobreq) return -1;
     /* ReadableStream */
     c = cls_ctor(vm, "ReadableStream", rs_ctor, 0, 0, vm->p_rstream);
     if (!c) return -1;
@@ -2294,6 +3126,21 @@ int js_stream_init(js_vm_t *vm) {
     js_def_native(vm, vm->p_rctrl, "close", rctrl_method, 0, 1);
     js_def_native(vm, vm->p_rctrl, "enqueue", rctrl_method, 0, 2);
     js_def_native(vm, vm->p_rctrl, "error", rctrl_method, 0, 3);
+    /* Lot 152: byte streams */
+    if (!cls_ctor(vm, "ReadableStreamBYOBReader", byob_ctor, 1, 0, vm->p_byobreader)) return -1;
+    js_def_native(vm, vm->p_byobreader, "read", byob_method, 1, 0);
+    js_def_native(vm, vm->p_byobreader, "releaseLock", byob_method, 0, 1);
+    js_def_native(vm, vm->p_byobreader, "cancel", byob_method, 0, 2);
+    if (getter(vm, vm->p_byobreader, "closed", byob_method, 3)) return -1;
+    if (!cls_ctor(vm, "ReadableByteStreamController", illegal, 0, 0, vm->p_rbctrl)) return -1;
+    if (getter(vm, vm->p_rbctrl, "byobRequest", bctrl_method, 0) || getter(vm, vm->p_rbctrl, "desiredSize", bctrl_method, 1)) return -1;
+    js_def_native(vm, vm->p_rbctrl, "close", bctrl_method, 0, 2);
+    js_def_native(vm, vm->p_rbctrl, "enqueue", bctrl_method, 1, 3);
+    js_def_native(vm, vm->p_rbctrl, "error", bctrl_method, 0, 4);
+    if (!cls_ctor(vm, "ReadableStreamBYOBRequest", illegal, 0, 0, vm->p_byobreq)) return -1;
+    if (getter(vm, vm->p_byobreq, "view", byobreq_method, 0)) return -1;
+    js_def_native(vm, vm->p_byobreq, "respond", byobreq_method, 1, 1);
+    js_def_native(vm, vm->p_byobreq, "respondWithNewView", byobreq_method, 1, 2);
     /* the async iterator: its prototype has next, return and [Symbol.asyncIterator] */
     js_def_native(vm, vm->p_riter, "next", riter_method, 0, 0);
     js_def_native(vm, vm->p_riter, "return", riter_method, 0, 1);

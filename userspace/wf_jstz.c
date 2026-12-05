@@ -8,22 +8,23 @@
  * What: a zone is UTC, a fixed offset ("+04:00", "-0330", "+05"), an
  * Etc/GMT+N zone, or one of the IANA zones of wf_jstz_data.h (about 80
  * of the most used ones and their old names, matched without case, as
- * ICU does). Each named zone has a standard offset and a rule kind:
- * none, the United States rule (second Sunday of March 02:00 local to
- * first Sunday of November 02:00 local, since 2007), the European Union
- * rule (last Sunday of March to last Sunday of October at 01:00 UTC,
- * since 1996), south-east Australia (first Sunday of October 02:00 to
- * first Sunday of April 03:00, since 2008) and New Zealand (last Sunday
- * of September 02:00 to first Sunday of April 03:00, since 2007).
+ * ICU does). Lot 152: each named zone keeps its rule history from 1970
+ * (generated from node v24 / ICU 77): periods with a start minute, a
+ * standard offset, a daylight saving amount, the daylight state at the
+ * start of the year and up to three yearly transitions ("second Sunday
+ * of March at 02:00", "last Sunday of October", "October 9"), picked by
+ * the instant and evaluated in its UTC year. Lot 151 applied today's
+ * rule to every year. Names (short, long) are kept per offset and
+ * daylight state with the date they began (metazone changes), and the
+ * generic names (shortGeneric, longGeneric) follow ICU's order.
  *
- * Honest limits (docs/lot151_plan.md): the current rule is used for
- * every year, so dates before the rule began (or before a zone dropped
- * or changed its daylight saving time, as Mexico in 2022 or Brazil in
- * 2019) get today's offset; zones outside the table are a RangeError
- * (as an unknown zone is); names are the ones ICU 77 gives in 2026
- * for the seven Intl locales, the generic names (shortGeneric,
- * longGeneric) are not there. Freestanding C, no tables of transitions,
- * no allocation. */
+ * Honest limits (docs/lot152_plan.md): before 1970 the first period
+ * applies (ICU knows older offsets); zones outside the table are a
+ * RangeError (as an unknown zone is); the generic names use today's
+ * metazone for every year (Lisbon before 1996, Kyiv before 1990,
+ * Istanbul, Anchorage before 1983 and Algiers before 1981 differ from
+ * node in those years), and Vancouver's generic name after its 2026
+ * change differs. Freestanding C, no allocation. */
 #include "wf_jsi.h"
 #include "wf_jstz.h"
 #include "wf_jstz_data.h"
@@ -118,19 +119,6 @@ static int32_t days_from_civil(int32_t y, int32_t m, int32_t d) {
 
 static int weekday(int32_t days) { return (int)(((days % 7) + 11) % 7); }     /* 0 Sunday */
 
-/* the day of the nth (1..) Sunday of month m, or the last one (n 0) */
-static int32_t sunday(int32_t y, int32_t m, int n) {
-    int32_t d;
-    if (n == 0) {
-        int32_t next = m == 12 ? days_from_civil(y + 1, 1, 1) : days_from_civil(y, m + 1, 1);
-        d = next - 1;
-        return d - weekday(d);
-    }
-    d = days_from_civil(y, m, 1);
-    d += (7 - weekday(d)) % 7;
-    return d + (n - 1) * 7;
-}
-
 static int32_t year_of(int32_t mins) {
     int32_t days = mins >= 0 ? mins / 1440 : -((-mins + 1439) / 1440);
     int32_t z = days + 719468, era, doe, yoe, y, doy, mp, m;
@@ -144,42 +132,107 @@ static int32_t year_of(int32_t mins) {
     return y + (m <= 2);
 }
 
-/* 1 when daylight time is in effect at mins (minutes since the epoch,
- * UTC) in zone i; the transitions fall on whole minutes */
-static int in_dst(int i, int32_t mins) {
-    int32_t y = year_of(mins), std = k_tz_zones[i].std, a, b;
-    switch (k_tz_zones[i].rule) {
-    case TZR_US:
-        a = sunday(y, 3, 2) * 1440 + 120 - std;
-        b = sunday(y, 11, 1) * 1440 + 120 - (std + 60);
-        return mins >= a && mins < b;
-    case TZR_EU:
-        a = sunday(y, 3, 0) * 1440 + 60;
-        b = sunday(y, 10, 0) * 1440 + 60;
-        return mins >= a && mins < b;
-    case TZR_AU:     /* southern: daylight time spans the new year */
-        b = sunday(y, 4, 1) * 1440 + 180 - (std + 60);
-        a = sunday(y, 10, 1) * 1440 + 120 - std;
-        return mins < b || mins >= a;
-    case TZR_NZ:
-        b = sunday(y, 4, 1) * 1440 + 180 - (std + 60);
-        a = sunday(y, 9, 0) * 1440 + 120 - std;
-        return mins < b || mins >= a;
-    default:
-        return 0;
+/* Lot 152: the rule history. A zone has one or more periods (since a UTC
+ * minute: a standard offset, a daylight saving amount, the daylight
+ * state at the start of each year and up to three yearly transitions);
+ * the period is the last one whose start is not after the instant, and
+ * the transitions are taken in the UTC year of the instant, as the
+ * generator checked against node at every transition from 1970 to
+ * 2037. The last period goes on after 2037 and the first one before
+ * 1970 (ICU knows older offsets; the guest does not). */
+static const tz_period_t *period_at(int zone, int32_t mins) {
+    const tz_zone_t *z = &k_tz_zones[zone];
+    int lo = z->p0, hi = z->p0 + z->np - 1;
+    while (lo < hi) {           /* the last period with since <= mins */
+        int mid = (lo + hi + 1) / 2;
+        if (k_tz_periods[mid].since <= mins) lo = mid;
+        else hi = mid - 1;
     }
+    return &k_tz_periods[lo];
+}
+
+static int32_t month_len(int32_t y, int m) {
+    static const uint8_t ml[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) return 29;
+    return ml[m - 1];
+}
+
+/* the instant (UTC minutes) of transition t in year y, the local time
+ * being read with the offset in effect before it */
+static int32_t trans_at(const tz_trans_t *t, int32_t y, int off_before) {
+    int32_t day;
+    if (t->kind == 0) day = days_from_civil(y, t->mon, t->day);
+    else if (t->kind == 1) {
+        day = days_from_civil(y, t->mon, t->day);
+        day += (t->wd - weekday(day) + 7) % 7;
+    } else {
+        day = days_from_civil(y, t->mon, month_len(y, t->mon));
+        day -= (weekday(day) - t->wd + 7) % 7;
+    }
+    return day * 1440 + t->time - off_before;
+}
+
+/* the daylight state of period p at mins (in its UTC year y) */
+static int period_dst(const tz_period_t *p, int32_t y, int32_t mins) {
+    int st = p->init, i;
+    for (i = 0; i < p->ntr; i++) {
+        int32_t a = trans_at(&k_tz_trans[p->tr0 + i], y, p->std + (st ? p->save : 0));
+        if (mins >= a) st ^= 1;
+    }
+    return st;
+}
+
+static int in_dst(int zone, int32_t mins) {
+    return period_dst(period_at(zone, mins), year_of(mins), mins);
+}
+
+static int zone_offset(int zone, int32_t mins, int *dst) {
+    const tz_period_t *p = period_at(zone, mins);
+    int d = period_dst(p, year_of(mins), mins);
+    if (dst) *dst = d;
+    return p->std + (d ? p->save : 0);
 }
 
 int js_tz_offset(const js_tz_t *z, int32_t mins, int *dst) {
-    int d = 0, off;
     if (z->zone < 0) {
         if (dst) *dst = 0;
         return z->fixed;
     }
-    d = in_dst(z->zone, mins);
-    off = k_tz_zones[z->zone].std + (d ? 60 : 0);
-    if (dst) *dst = d;
-    return off;
+    return zone_offset(z->zone, mins, dst);
+}
+
+/* 1 when the zone is in daylight time at some instant of [a, b]: the
+ * state only changes at a period start or a yearly transition, so the
+ * state at a and right after each such instant inside the window is
+ * enough (ICU's generic names look 184 days each way) */
+static int dst_in_window(int zone, int32_t a, int32_t b) {
+    const tz_zone_t *z = &k_tz_zones[zone];
+    int32_t y, ya = year_of(a), yb = year_of(b);
+    int i, k;
+    if (in_dst(zone, a)) return 1;
+    for (i = z->p0; i < z->p0 + z->np; i++) {
+        const tz_period_t *p = &k_tz_periods[i];
+        int32_t end = i + 1 < z->p0 + z->np ? k_tz_periods[i + 1].since : 0x7fffffff;
+        if (p->since > b || end <= a) continue;
+        if (p->since > a && in_dst(zone, p->since)) return 1;
+        for (y = ya; y <= yb; y++) {
+            int st = p->init;
+            for (k = 0; k < p->ntr; k++) {
+                int32_t c = trans_at(&k_tz_trans[p->tr0 + k], y, p->std + (st ? p->save : 0));
+                st ^= 1;
+                if (c > a && c <= b && c >= p->since && c < end && in_dst(zone, c)) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* exposed for the host tests: the period count of a zone and whether
+ * daylight time is near (the generic name switch) */
+int js_tz_periods(int zone) { return zone >= 0 && zone < TZ_ZONES ? k_tz_zones[zone].np : 0; }
+int js_tz_dst_near(const js_tz_t *z, int32_t mins) {
+    if (z->zone < 0) return 0;
+    return dst_in_window(z->zone, mins - 184 * 1440, mins + 184 * 1440);
 }
 
 /* GMT+5:30 / GMT-05:00 / UTC-5 (fr writes the minus as U+2212); "GMT" or "UTC" alone
@@ -202,23 +255,79 @@ static int offset_form(int off, int fr, int longf, char *out, int cap) {
     return k;
 }
 
+static int copy_out(const char *s, char *out, int cap) {
+    int n = tlen(s), i;
+    if (n > cap - 1) n = cap - 1;
+    for (i = 0; i < n; i++) out[i] = s[i];
+    out[n] = 0;
+    return n;
+}
+
+/* the short (kind 0) or long (1) name of a named zone for an offset and
+ * daylight state at mins, or 0 when it is the plain offset form; the
+ * entries of one key are in time order and the last one whose since is
+ * not after mins applies (Kyiv summer time was "GMT+3" in German until
+ * 1990, Lisbon used the Central European names until 1976) */
+static const char *offset_name(int zone, int off, int dst, int lang, int kind, int32_t mins) {
+    const tz_name_t *hit = 0;
+    int i;
+    for (i = 0; i < TZ_NAMES; i++) {
+        const tz_name_t *e = &k_tz_names[i];
+        if (e->zone == zone && e->off == off && e->dst == dst && e->lang == lang && e->since <= mins) hit = e;
+    }
+    if (!hit) return 0;
+    i = kind ? hit->lname : hit->sname;
+    return i ? k_tz_pool[i] : 0;
+}
+
+static int str_eq(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+/* Lot 152: shortGeneric / longGeneric, ICU's order (TimeZoneGenericNames):
+ * away from daylight time (none at the instant nor within 184 days) the
+ * standard name, unless it is the generic name itself; otherwise the
+ * metazone's generic name, with the location in parentheses when the
+ * metazone's reference zone for the locale has another offset at that
+ * instant ("CET (Algiers)" while Paris is on summer time); otherwise the
+ * location form ("Germany Time", "heure : Allemagne"); otherwise the
+ * offset form. The metazone is today's for every year (zones that
+ * changed metazone, as Algiers in 1981 or Lisbon in 1996, keep the
+ * current one: docs/lot152_plan.md). */
+static int generic_name(const js_tz_t *z, int lang, int kind, int32_t mins, char *out, int cap) {
+    const tz_gen_t *e = 0;
+    const char *std = 0, *gen;
+    int i, dst, off, k = kind == TZN_LONGGENERIC;
+    off = js_tz_offset(z, mins, &dst);
+    if (z->zone < 0) return offset_form(off, lang == TZL_FR, k, out, cap);
+    for (i = 0; i < TZ_GEN; i++)
+        if (k_tz_gen[i].zone == z->zone && k_tz_gen[i].lang == lang && k_tz_gen[i].kind == k) { e = &k_tz_gen[i]; break; }
+    if (z->zone != 0 && !dst) std = offset_name(z->zone, off, 0, lang, k, mins);
+    gen = e ? (e->pgen ? k_tz_pool[e->pgen] : e->name ? k_tz_pool[e->name] : 0) : 0;
+    if (std && (!gen || !str_eq(std, gen)) && !js_tz_dst_near(z, mins)) return copy_out(std, out, cap);
+    if (e && e->pgen && e->golden >= 0 && zone_offset(e->golden, mins, 0) != off) {
+        int n = copy_out(k_tz_pool[e->pgen], out, cap);
+        const char *loc = k_tz_pool[e->ploc];
+        if (n + tlen(loc) + 4 > cap) return n;
+        out[n++] = ' ';
+        out[n++] = '(';
+        n += copy_out(loc, out + n, cap - n);
+        out[n++] = ')';
+        out[n] = 0;
+        return n;
+    }
+    if (e && e->pgen) return copy_out(k_tz_pool[e->pgen], out, cap);
+    if (e && e->name) return copy_out(k_tz_pool[e->name], out, cap);
+    return offset_form(off, lang == TZL_FR, k, out, cap);
+}
+
 int js_tz_name(const js_tz_t *z, int lang, int kind, int32_t mins, char *out, int cap) {
-    int dst, off = js_tz_offset(z, mins, &dst), i, fr = lang == TZL_FR;
+    int dst, off = js_tz_offset(z, mins, &dst), fr = lang == TZL_FR;
+    if (kind == TZN_SHORTGENERIC || kind == TZN_LONGGENERIC) return generic_name(z, lang, kind, mins, out, cap);
     if (z->zone >= 0 && (kind == TZN_SHORT || kind == TZN_LONG)) {
-        for (i = 0; i < TZ_NAMES; i++) {
-            const tz_name_t *e = &k_tz_names[i];
-            if (e->zone == z->zone && e->dst == dst && e->lang == lang) {
-                int id = kind == TZN_SHORT ? e->sname : e->lname, n;
-                const char *s;
-                if (!id) break;
-                s = k_tz_pool[id];
-                n = tlen(s);
-                if (n > cap - 1) n = cap - 1;
-                for (i = 0; i < n; i++) out[i] = s[i];
-                out[n] = 0;
-                return n;
-            }
-        }
+        const char *s = offset_name(z->zone, off, dst, lang, kind == TZN_LONG, mins);
+        if (s) return copy_out(s, out, cap);
     }
     return offset_form(off, fr, kind == TZN_LONG || kind == TZN_LONGOFFSET, out, cap);
 }
