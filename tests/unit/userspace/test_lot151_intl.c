@@ -11,9 +11,10 @@
  * a sampled offset string over 2010..2037, formatToParts with a
  * timeZoneName part, and the hour padding of the 24-hour clock.
  *
- * Kept differences, pinned in the C tests below: the guest applies a
- * zone's current rule to every year (node knows the history), and
- * zones outside its table are a RangeError like an unknown zone. */
+ * Kept difference, pinned in the C tests below: zones outside its table
+ * are a RangeError like an unknown zone. (Lot 151 also pinned today's
+ * rule for every year; Lot 152 keeps the rule history and the test now
+ * pins node's offsets.) */
 #include "../../framework/unity.h"
 #include <string.h>
 #include <stdio.h>
@@ -403,13 +404,13 @@ static void test_against_node(void) {
     run_cases(k_tz_more);
 }
 
-/* kept difference: today's rule for every year. node gives GMT-5 for
- * Mexico City in July 2020 (daylight time ended there in 2022) and EST
- * for New York on 2005-03-20 (the 2007 rule moved the start); the guest
- * gives the current rule's offsets */
+/* Lot 151 pinned today's rule for every year here (GMT-6, GMT-4); Lot 152
+ * keeps the rule history, so the guest now prints what node prints:
+ * GMT-5 for Mexico City in July 2020 (daylight time ended there in 2022)
+ * and for New York on 2005-03-20 (the 2007 rule moved the start) */
 static void test_current_rule_for_every_year(void) {
     fresh();
-    TEST_ASSERT_EQUAL_STRING("6/30/2020, GMT-6 3/20/2005, GMT-4",
+    TEST_ASSERT_EQUAL_STRING("6/30/2020, GMT-5 3/20/2005, GMT-5",
         run("const f = z => new Intl.DateTimeFormat('en-US', { timeZone: z, timeZoneName: 'shortOffset' });"
             " console.log(f('America/Mexico_City').format(Date.UTC(2020, 6, 1)), f('America/New_York').format(Date.UTC(2005, 2, 20, 12)))"));
 }
@@ -419,9 +420,13 @@ static void test_unknown_zone(void) {
     fresh();
     TEST_ASSERT_EQUAL_STRING("RangeError Invalid time zone specified: Asia/Novosibirsk",
         run("try { new Intl.DateTimeFormat('en', { timeZone: 'Asia/Novosibirsk' }) } catch (e) { console.log(e.name, e.message) }"));
+    /* Lot 151 refused shortGeneric here; Lot 152 has the generic names
+     * (test_lot152_tz.c), so an unknown timeZoneName value is the
+     * RangeError now, and shortGeneric prints what node prints */
     fresh();
-    TEST_ASSERT_EQUAL_STRING("RangeError",
-        run("try { new Intl.DateTimeFormat('en', { timeZoneName: 'shortGeneric' }) } catch (e) { console.log(e.name) }"));
+    TEST_ASSERT_EQUAL_STRING("RangeError|1/1/1970, GMT+0",
+        run("try { new Intl.DateTimeFormat('en', { timeZoneName: 'generic' }) } catch (e) { console.log(e.name) }"
+            " console.log(new Intl.DateTimeFormat('en', { timeZoneName: 'shortGeneric' }).format(0))"));
 }
 
 /* the offset is taken at the instant formatted, also far from now */

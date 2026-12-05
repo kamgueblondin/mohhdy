@@ -963,10 +963,10 @@ static void put_time(sbuf_t *s, const ir_t *r, const dfields_t *f, int secs, int
     int h = h12 ? (f->h % 12 == 0 ? 12 : f->h % 12) : f->h;
     /* Lot 151: a 24-hour clock pads the hour (HH) except in Spanish (H),
      * as ICU's patterns do; a 12-hour clock pads only for 2-digit */
-    int pad_h = h12 ? hour2 : (lg == LG_ES ? hour2 : 1);
+    int pad_h = h12 ? hour2 : (lg == LG_ES || (lg == LG_IT && hour_only) ? hour2 : 1);   /* it: "H" alone */
     const char *per = lg == LG_ENGB ? (f->h < 12 ? "am" : "pm") : lg == LG_ES ? (f->h < 12 ? "a." NNBSP "m." : "p." NNBSP "m.")
                                     : (f->h < 12 ? "AM" : "PM");
-    if (!h12 && secs && r->tzname && !r->time_style && !hour2) pad_h = 0;   /* ICU's "H:mm:ss z" */
+    if (!h12 && secs && (r->tzname == TZN_SHORT || r->tzname == TZN_LONG) && !r->time_style && !hour2) pad_h = 0;   /* ICU's "H:mm:ss z" (O and v pad) */
     sb_fi(s, DP_HOUR, h, pad_h);
     if (hour_only) {
         if (h12) { sb_s(s, NNBSP); sb_fs(s, DP_PERIOD, per); }
@@ -1064,7 +1064,29 @@ static void put_num_date(sbuf_t *s, int lg, int y, int mo, int d, const dfields_
 static int put_components(sbuf_t *s, const ir_t *r, const dfields_t *f) {
     int lg = r->lang, y = r->year, mo = r->month, d = r->day, w = r->weekday;
     int has_time = r->hour || r->minute || r->second;
-    if (has_time && (y || mo || d || w)) return 0;
+    if (has_time && (y || mo || d || w)) {
+        /* Lot 152: date and time components together. ICU joins the date
+         * skeleton's pattern and the time pattern with the dateTimeFormat
+         * of the date's width: " at " (a las, a, um, alle ore, as) after a
+         * long month, a space in fr after a numeric date and in en-US and
+         * fr after a lone weekday, ", " otherwise. Lot 151 printed the
+         * whole numeric date and time for any such set. */
+        ir_t q = *r;
+        const char *jn = ", ";
+        int st = s->n;
+        q.hour = q.minute = q.second = 0;
+        q.tzname = 0;
+        if (!put_components(s, &q, f)) { s->n = st; return 0; }
+        if (mo == DC_LONG) jn = joiner(lg, w == DC_LONG && y && d ? DS_FULL : DS_LONG);
+        else if (w && !mo && !d && !y) {
+            int hour_only = r->hour && !r->minute && !r->second;
+            jn = lg == LG_FR || lg == LG_ENUS || (!hour_only && (lg == LG_ENGB || lg == LG_IT)) ? " " : ", ";
+        }
+        else if (lg == LG_FR && mo != DC_SHORT && mo != DC_LONG) jn = " ";
+        sb_s(s, jn);
+        put_time(s, r, f, r->second != 0, r->hour && !r->minute && !r->second, r->hour == DC_2DIGIT);
+        return 1;
+    }
     if (has_time) {
         put_time(s, r, f, r->second != 0, r->hour && !r->minute && !r->second, r->hour == DC_2DIGIT);
         return 1;
@@ -1171,7 +1193,7 @@ static void sb_flatten(sbuf_t *s) {
 static void put_zone(sbuf_t *s, const ir_t *r, int kind, int32_t mins, int after_time) {
     char nm[96];
     int n = js_tz_name(&r->tz, r->lang, kind, mins, nm, (int)sizeof(nm)), st;
-    int paren = r->lang == LG_ES && (r->time_style == DS_FULL || (!r->time_style && kind == TZN_LONG && r->second));
+    int paren = r->lang == LG_ES && (r->time_style == DS_FULL || (!r->time_style && (kind == TZN_LONG || kind == TZN_LONGGENERIC) && r->second));
     if (n <= 0) return;
     sb_s(s, after_time || r->lang == LG_FR ? " " : ", ");
     if (paren) sb_s(s, "(");
@@ -1505,7 +1527,6 @@ static jv intl_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t kind) {
             static const char *const tzn[] = { "\x01", "short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric", 0 };
             v = opt_str(vm, opts, "timeZoneName", tzn, 0, "DateTimeFormat");
             if (v == -2) return jv_undef();
-            if (v >= 5) return js_throw_err(vm, JE_RANGE, "timeZoneName shortGeneric and longGeneric are not supported by the guest");
             r = (ir_t *)JPTR(vm, JOBJ(vm, o)->x1);
             r->tzname = (uint8_t)v;
         }
@@ -1939,11 +1960,11 @@ static jv dtf_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
             put_str_prop(vm, o, "month", (r->month == DC_NUMERIC || r->month == DC_2DIGIT || !any) ? (mo2 ? "2-digit" : "numeric")
                                                                                                    : comp[r->month]);
         if (r->day || !any) put_str_prop(vm, o, "day", d2 ? "2-digit" : "numeric");
-        if (r->hour) put_str_prop(vm, o, "hour", r->hour == DC_2DIGIT || (!uses_12h(r) && r->lang != LG_ES) ? "2-digit" : "numeric");
+        if (r->hour) put_str_prop(vm, o, "hour", r->hour == DC_2DIGIT || (!uses_12h(r) && r->lang != LG_ES && !(r->lang == LG_IT && !r->minute && !r->second)) ? "2-digit" : "numeric");
         if (r->minute) put_str_prop(vm, o, "minute", "2-digit");
         if (r->second) put_str_prop(vm, o, "second", "2-digit");
         if (r->tzname) {
-            static const char *const tzn[] = { 0, "short", "long", "shortOffset", "longOffset" };
+            static const char *const tzn[] = { 0, "short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric" };
             put_str_prop(vm, o, "timeZoneName", tzn[r->tzname]);
         }
     }
