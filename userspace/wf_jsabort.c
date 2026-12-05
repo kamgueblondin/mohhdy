@@ -122,6 +122,50 @@ static jv domexc_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic)
     return jv_obj(e);
 }
 
+/* ================= node's "Received ..." ================= */
+
+/* throw a TypeError: pre followed by node's description of v ("type
+ * number (5)", "an instance of Object", "undefined", "type string ('x')") */
+jv js_throw_received(js_vm_t *vm, const char *pre, jv v) {
+    js_sb_t b;
+    js_sb_init(vm, &b);
+    js_sb_put(vm, &b, pre, alen(pre));
+    if (v.t == JT_UNDEF) js_sb_put(vm, &b, "undefined", 9);
+    else if (v.t == JT_NULL) js_sb_put(vm, &b, "null", 4);
+    else if (v.t == JT_OBJ) {
+        jv ctor = js_get_c(vm, v, "constructor"), nm = jv_undef();
+        if (!vm->ctl && ctor.t == JT_OBJ) nm = js_get_c(vm, ctor, "name");
+        vm->ctl = CTL_NONE;
+        vm->exc = jv_undef();
+        if (js_is_callable(vm, v)) {
+            nm = js_get_c(vm, v, "name");
+            vm->ctl = CTL_NONE;
+            js_sb_put(vm, &b, "function ", 9);
+            if (nm.t == JT_STR) js_sb_str(vm, &b, nm.a);
+        } else {
+            js_sb_put(vm, &b, "an instance of ", 15);
+            if (nm.t == JT_STR && JSTR(vm, nm.a)->len) js_sb_str(vm, &b, nm.a);
+            else js_sb_put(vm, &b, "Object", 6);
+        }
+    } else {
+        uint32_t t = js_typeof(vm, v), str = js_to_string(vm, v);
+        if (vm->ctl) { vm->ctl = CTL_NONE; vm->exc = jv_undef(); str = 0; }
+        js_sb_put(vm, &b, "type ", 5);
+        js_sb_str(vm, &b, t);
+        js_sb_put(vm, &b, " (", 2);
+        if (v.t == JT_STR) js_sb_ch(vm, &b, '\'');
+        if (str) {
+            if (JSTR(vm, str)->len > 28) {
+                js_sb_put(vm, &b, (const char *)JSTR(vm, str)->s, 25);
+                js_sb_put(vm, &b, "...", 3);
+            } else js_sb_str(vm, &b, str);
+        }
+        if (v.t == JT_STR) js_sb_ch(vm, &b, '\'');
+        js_sb_ch(vm, &b, ')');
+    }
+    return js_throw(vm, jv_obj(js_error_new(vm, JE_TYPE, js_sb_finish(vm, &b))));
+}
+
 /* ================= slots ================= */
 
 static jv G(js_vm_t *vm, uint32_t o, int i) { return js_array_get(vm, JOBJ(vm, o)->x0, (uint32_t)i); }

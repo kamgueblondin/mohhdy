@@ -43,6 +43,18 @@
 #define TA_MARGIN (64u * 1024u)
 #define TA_LEN_MASK 0x00FFFFFFu
 #define TA_KIND_SHIFT 24
+/* Lot 153: detach, resizable buffers, length-tracking views.
+ * ArrayBuffer x2: AB_DETACHED, AB_RESIZABLE and the maxByteLength (low
+ * 24 bits; a resizable buffer owns maxByteLength bytes from the start,
+ * so resize never moves the bytes). A typed array whose x2 has TA_TRACK
+ * follows the length of its resizable buffer; a DataView whose x2 has
+ * DV_TRACK does the same (its byte length is the rest of x2). */
+#define AB_DETACHED 0x80000000u
+#define AB_RESIZABLE 0x40000000u
+#define AB_MAX_MASK 0x00FFFFFFu
+#define TA_TRACK 0x10000000u
+#define DV_TRACK 0x80000000u
+#define DV_LEN_MASK 0x7FFFFFFFu
 
 enum { TK_I8 = 0, TK_U8, TK_U8C, TK_I16, TK_U16, TK_I32, TK_U32, TK_F32, TK_F64, TK_COUNT };
 
@@ -173,10 +185,71 @@ static uint32_t abuf_new(js_vm_t *vm, uint32_t n) {
     return o;
 }
 
-static int ta_kind(js_vm_t *vm, uint32_t o) { return (int)(JOBJ(vm, o)->x2 >> TA_KIND_SHIFT); }
+static int ta_kind(js_vm_t *vm, uint32_t o) { return (int)((JOBJ(vm, o)->x2 >> TA_KIND_SHIFT) & 0xFu); }
 int js_typed_kind(js_vm_t *vm, uint32_t o) { return ta_kind(vm, o); }
 uint32_t js_abuf_new(js_vm_t *vm, uint32_t n) { return abuf_new(vm, n); }
-uint32_t js_typed_len(js_vm_t *vm, uint32_t o) { return JOBJ(vm, o)->x2 & TA_LEN_MASK; }
+
+/* ---- Lot 153: detached buffers and out-of-bounds views ---- */
+
+int js_abuf_detached(js_vm_t *vm, uint32_t b) { return (JOBJ(vm, b)->x2 & AB_DETACHED) != 0; }
+static int ab_resizable(js_vm_t *vm, uint32_t b) { return (JOBJ(vm, b)->x2 & AB_RESIZABLE) != 0; }
+static uint32_t ab_max(js_vm_t *vm, uint32_t b) { return ab_resizable(vm, b) ? JOBJ(vm, b)->x2 & AB_MAX_MASK : JOBJ(vm, b)->x1; }
+
+/* a typed array is out of bounds when its buffer is detached or (a
+ * resizable buffer) shrank below its end; it then reads as length 0 */
+static int ta_oob(js_vm_t *vm, uint32_t o) {
+    js_obj_t *t = JOBJ(vm, o);
+    uint32_t b = t->x0, bl, esz = k_ta_size[ta_kind(vm, o)];
+    if (js_abuf_detached(vm, b)) return 1;
+    bl = JOBJ(vm, b)->x1;
+    if (t->x2 & TA_TRACK) return t->x1 > bl;
+    return t->x1 > bl || (t->x2 & TA_LEN_MASK) > (bl - t->x1) / esz;
+}
+
+uint32_t js_typed_len(js_vm_t *vm, uint32_t o) {
+    js_obj_t *t = JOBJ(vm, o);
+    if (ta_oob(vm, o)) return 0;
+    if (t->x2 & TA_TRACK) return (JOBJ(vm, t->x0)->x1 - t->x1) / k_ta_size[ta_kind(vm, o)];
+    return t->x2 & TA_LEN_MASK;
+}
+
+static uint32_t ta_off(js_vm_t *vm, uint32_t o) { return ta_oob(vm, o) ? 0 : JOBJ(vm, o)->x1; }
+
+static int dv_oob(js_vm_t *vm, uint32_t o) {
+    js_obj_t *v = JOBJ(vm, o);
+    uint32_t b = v->x0, bl;
+    if (js_abuf_detached(vm, b)) return 1;
+    bl = JOBJ(vm, b)->x1;
+    if (v->x2 & DV_TRACK) return v->x1 > bl;
+    return v->x1 > bl || (v->x2 & DV_LEN_MASK) > bl - v->x1;
+}
+
+static uint32_t dv_len(js_vm_t *vm, uint32_t o) {
+    js_obj_t *v = JOBJ(vm, o);
+    if (dv_oob(vm, o)) return 0;
+    if (v->x2 & DV_TRACK) return JOBJ(vm, v->x0)->x1 - v->x1;
+    return v->x2 & DV_LEN_MASK;
+}
+
+static jv detached_err(js_vm_t *vm, const char *what) {
+    js_sb_t b;
+    js_sb_init(vm, &b);
+    js_sb_put(vm, &b, "Cannot perform ", 15);
+    js_sb_put(vm, &b, what, cslen(what));
+    js_sb_put(vm, &b, " on a detached ArrayBuffer", 26);
+    return js_throw(vm, jv_obj(js_error_new(vm, JE_TYPE, js_sb_finish(vm, &b))));
+}
+
+static jv ta_detached_err(js_vm_t *vm, const char *method) {
+    char m[64];
+    int k = 0, j;
+    const char *a = "%TypedArray%.prototype.";
+    for (j = 0; a[j]; j++) m[k++] = a[j];
+    for (j = 0; method[j] && k < 62; j++) m[k++] = method[j];
+    m[k] = 0;
+    return detached_err(vm, m);
+}
+
 static uint8_t *ta_ptr(js_vm_t *vm, uint32_t o) {
     uint8_t *b = buf_bytes(vm, JOBJ(vm, o)->x0);
     return b ? b + JOBJ(vm, o)->x1 : 0;
@@ -317,11 +390,14 @@ uint8_t *js_buffer_bytes(js_vm_t *vm, jv v, uint32_t *len) {
     if (v.t != JT_OBJ) return 0;
     o = JOBJ(vm, v.a);
     if (o->cls == JS_CLASS_ABUF) { *len = o->x1; return buf_bytes(vm, v.a); }
-    if (o->cls == JS_CLASS_TYPED) { *len = js_typed_len(vm, v.a) * k_ta_size[ta_kind(vm, v.a)]; return ta_ptr(vm, v.a); }
+    if (o->cls == JS_CLASS_TYPED) {
+        *len = js_typed_len(vm, v.a) * k_ta_size[ta_kind(vm, v.a)];
+        return *len ? ta_ptr(vm, v.a) : 0;
+    }
     if (o->cls == JS_CLASS_DVIEW) {
         uint8_t *b = buf_bytes(vm, o->x0);
-        *len = o->x2;
-        return b ? b + o->x1 : 0;
+        *len = dv_len(vm, v.a);
+        return b && *len ? b + o->x1 : 0;
     }
     return 0;
 }
@@ -336,15 +412,15 @@ int js_view_parts(js_vm_t *vm, jv v, uint32_t *buf, uint32_t *off, uint32_t *ble
     if (o->cls == JS_CLASS_TYPED) {
         *kind = ta_kind(vm, v.a);
         *buf = o->x0;
-        *off = o->x1;
+        *off = ta_off(vm, v.a);
         *blen = js_typed_len(vm, v.a) * k_ta_size[*kind];
         return 1;
     }
     if (o->cls == JS_CLASS_DVIEW) {
         *kind = -1;
         *buf = o->x0;
-        *off = o->x1;
-        *blen = o->x2;
+        *off = dv_oob(vm, v.a) ? 0 : o->x1;
+        *blen = dv_len(vm, v.a);
         return 1;
     }
     return 0;
@@ -431,23 +507,37 @@ static jv ta_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t kind) {
         if (!ok) return jv_undef();
         o = js_typed_new(vm, (int)kind, len);
     } else if (JOBJ(vm, a0.a)->cls == JS_CLASS_ABUF) {
-        uint32_t blen = JOBJ(vm, a0.a)->x1, off, len;
+        uint32_t blen, off, len = 0;
         off = to_index(vm, JARG(1), "Start offset is outside the bounds of the buffer: ", &ok);
         if (!ok) return jv_undef();
+        if (JARG(2).t != JT_UNDEF) {
+            len = to_index(vm, JARG(2), "Invalid typed array length: ", &ok);
+            if (!ok) return jv_undef();
+        }
+        if (js_abuf_detached(vm, a0.a)) return detached_err(vm, "Construct");
+        blen = JOBJ(vm, a0.a)->x1;
+        if (ab_resizable(vm, a0.a) && JARG(2).t == JT_UNDEF) {      /* Lot 153: a length-tracking view */
+            if (off % (uint32_t)size) return msg2(vm, JE_RANGE, "start offset of ", name, size == 2 ? " should be a multiple of 2" : size == 4 ? " should be a multiple of 4" : " should be a multiple of 8");
+            if (off > blen) return js_throw_err2(vm, JE_RANGE, "Start offset ", js_str_cat(vm, js_num_to_str(vm, jf_from_u32(off)), js_str_c(vm, " is outside the bounds of the buffer")));
+            o = ta_view(vm, (int)kind, a0.a, off, 0);
+            if (!o) return jv_undef();
+            JOBJ(vm, o)->x2 |= TA_TRACK;
+            return jv_obj(adopt(vm, o));
+        }
         if (off % (uint32_t)size) return msg2(vm, JE_RANGE, "start offset of ", name, size == 2 ? " should be a multiple of 2" : size == 4 ? " should be a multiple of 4" : " should be a multiple of 8");
         if (JARG(2).t == JT_UNDEF) {
             if (blen % (uint32_t)size) return msg2(vm, JE_RANGE, "byte length of ", name, size == 2 ? " should be a multiple of 2" : size == 4 ? " should be a multiple of 4" : " should be a multiple of 8");
             if (off > blen) return js_throw_err2(vm, JE_RANGE, "Start offset ", js_str_cat(vm, js_num_to_str(vm, jf_from_u32(off)), js_str_c(vm, " is outside the bounds of the buffer")));
             len = (blen - off) / (uint32_t)size;
         } else {
-            len = to_index(vm, JARG(2), "Invalid typed array length: ", &ok);
-            if (!ok) return jv_undef();
+            if (off % (uint32_t)size) return msg2(vm, JE_RANGE, "start offset of ", name, size == 2 ? " should be a multiple of 2" : size == 4 ? " should be a multiple of 4" : " should be a multiple of 8");
             if (off > blen || len > (blen - off) / (uint32_t)size)
                 return js_throw_err2(vm, JE_RANGE, "Invalid typed array length: ", js_num_to_str(vm, jf_from_u32(len)));
         }
         o = ta_view(vm, (int)kind, a0.a, off, len);
     } else if (is_typed(vm, a0)) {
         uint32_t len = js_typed_len(vm, a0.a), i;
+        if (ta_oob(vm, a0.a)) return detached_err(vm, "Construct");
         o = js_typed_new(vm, (int)kind, len);
         for (i = 0; o && i < len; i++) {
             uint8_t *p = ta_ptr(vm, o);
@@ -501,7 +591,13 @@ static const uint8_t k_tm_len[TM_COUNT] = {
 };
 
 static int ta_this(js_vm_t *vm, jv thisv, const char *method) {
-    if (is_typed(vm, thisv)) return 1;
+    if (is_typed(vm, thisv)) {
+        if (!ta_oob(vm, thisv.a)) return 1;
+        /* Lot 153: ValidateTypedArray (subarray builds a view: Construct) */
+        if (method[0] == 's' && method[1] == 'u' && method[2] == 'b') detached_err(vm, "Construct");
+        else ta_detached_err(vm, method);
+        return 0;
+    }
     js_throw_err2(vm, JE_TYPE, "this is not a typed array: ", js_str_c(vm, method));
     return 0;
 }
@@ -627,8 +723,11 @@ static jv ta_set(js_vm_t *vm, uint32_t o, jv src, jv offv) {
     if (vm->ctl) return jv_undef();
     if (jf_lt(n, JF_ZERO)) return js_throw_err(vm, JE_RANGE, "offset is out of bounds");
     off = clampi(n, 0, (int64_t)1 << 53);
+    if (ta_oob(vm, o)) return ta_detached_err(vm, "set");       /* Lot 153: the offset's valueOf may detach */
+    len = js_typed_len(vm, o);
     if (is_typed(vm, src)) {
         jf64 *v;
+        if (ta_oob(vm, src.a)) return ta_detached_err(vm, "set");
         slen = js_typed_len(vm, src.a);
         if ((int64_t)slen + off > (int64_t)len) return js_throw_err(vm, JE_RANGE, "offset is out of bounds");
         v = snapshot(vm, src.a, slen, 0, &ref);      /* the source may share the bytes */
@@ -679,6 +778,10 @@ static jv ta_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         uint8_t *p;
         fin = rel_index(vm, JARG(2), len, len);
         if (vm->ctl) return jv_undef();
+        if (ta_oob(vm, o)) return ta_detached_err(vm, "copyWithin");    /* Lot 153: user code may detach */
+        len = js_typed_len(vm, o);
+        if (to > (int64_t)len) to = len;
+        if (fin > (int64_t)len) fin = len;
         cnt = fin - from;
         if (cnt > (int64_t)len - to) cnt = (int64_t)len - to;
         if (cnt > 0) {
@@ -725,6 +828,8 @@ static jv ta_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         a = rel_index(vm, JARG(1), len, 0);
         b = rel_index(vm, JARG(2), len, len);
         if (vm->ctl) return jv_undef();
+        if (ta_oob(vm, o)) return ta_detached_err(vm, "fill");
+        if (b > (int64_t)js_typed_len(vm, o)) b = js_typed_len(vm, o);
         for (; a < b; a++) elem_write(kind, ta_ptr(vm, o) + (uint32_t)a * (uint32_t)size, d);
         return thisv;
     }
@@ -823,6 +928,8 @@ static jv ta_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         n = b > a ? b - a : 0;
         r = js_typed_new(vm, kind, (uint32_t)n);
         if (!r) return jv_undef();
+        if (n > 0 && ta_oob(vm, o)) return ta_detached_err(vm, "slice");
+        if (a + n > (int64_t)js_typed_len(vm, o)) n = (int64_t)js_typed_len(vm, o) > a ? (int64_t)js_typed_len(vm, o) - a : 0;
         s = ta_ptr(vm, o);
         d = ta_ptr(vm, r);
         for (i = 0; i < (uint32_t)n * (uint32_t)size; i++) d[i] = s[(uint32_t)a * (uint32_t)size + i];
@@ -847,6 +954,12 @@ static jv ta_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         b = rel_index(vm, JARG(1), len, len);
         if (vm->ctl) return jv_undef();
         n = b > a ? b - a : 0;
+        if (js_abuf_detached(vm, JOBJ(vm, o)->x0)) return detached_err(vm, "Construct");
+        if ((JOBJ(vm, o)->x2 & TA_TRACK) && JARG(1).t == JT_UNDEF) {     /* Lot 153: subarray of a tracking view tracks */
+            r = ta_view(vm, kind, JOBJ(vm, o)->x0, JOBJ(vm, o)->x1 + (uint32_t)a * (uint32_t)size, 0);
+            if (r) JOBJ(vm, r)->x2 |= TA_TRACK;
+            return r ? jv_obj(r) : jv_undef();
+        }
         r = ta_view(vm, kind, JOBJ(vm, o)->x0, JOBJ(vm, o)->x1 + (uint32_t)a * (uint32_t)size, (uint32_t)n);
         return r ? jv_obj(r) : jv_undef();
     }
@@ -857,7 +970,7 @@ static jv ta_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         if (k < 0) k += len;
         d = js_to_number(vm, JARG(1));
         if (vm->ctl) return jv_undef();
-        if (k < 0 || k >= (int64_t)len) return js_throw_err(vm, JE_RANGE, "Invalid typed array index");
+        if (k < 0 || k >= (int64_t)js_typed_len(vm, o)) return js_throw_err(vm, JE_RANGE, "Invalid typed array index");
         r = ta_copy(vm, o);
         if (!r) return jv_undef();
         elem_write(kind, ta_ptr(vm, r) + (uint32_t)k * (uint32_t)size, d);
@@ -877,7 +990,7 @@ static jv ta_getter(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     switch (m) {
     case 0: return jv_obj(JOBJ(vm, thisv.a)->x0);
     case 1: return jv_num(jf_from_u32(js_typed_len(vm, thisv.a) * k_ta_size[ta_kind(vm, thisv.a)]));
-    case 2: return jv_num(jf_from_u32(JOBJ(vm, thisv.a)->x1));
+    case 2: return jv_num(jf_from_u32(ta_off(vm, thisv.a)));
     case 3: return jv_num(jf_from_u32(js_typed_len(vm, thisv.a)));
     default: return jv_str(KEY(vm, k_ta_names[ta_kind(vm, thisv.a)]));
     }
@@ -930,17 +1043,141 @@ mapped:
 
 static jv abuf_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     int ok;
-    uint32_t n, o;
+    uint32_t n, o, max = 0;
+    int resizable = 0;
     (void)thisv; (void)m;
     if (!vm->in_new && !vm->super_this) return need_new(vm, "ArrayBuffer");
     n = to_index(vm, JARG(0), "Invalid array buffer length: ", &ok);
     if (!ok) return jv_undef();
-    o = abuf_new(vm, n);
-    return o ? jv_obj(adopt(vm, o)) : jv_undef();
+    if (JARG(1).t == JT_OBJ) {          /* Lot 153: {maxByteLength} makes a resizable buffer */
+        jv mx = js_get_c(vm, argv[1], "maxByteLength");
+        if (vm->ctl) return jv_undef();
+        if (mx.t != JT_UNDEF) {
+            max = to_index(vm, mx, "Invalid array buffer max length: ", &ok);
+            if (!ok) return jv_undef();
+            if (n > max) return js_throw_err(vm, JE_RANGE, "Invalid array buffer max length");
+            resizable = 1;
+        }
+    }
+    o = abuf_new(vm, resizable ? max : n);
+    if (!o) return jv_undef();
+    if (resizable) {
+        JOBJ(vm, o)->x1 = n;
+        JOBJ(vm, o)->x2 = AB_RESIZABLE | (max & AB_MAX_MASK);
+    }
+    return jv_obj(adopt(vm, o));
 }
 
-/* byteLength 0, slice 1, isView 2 (static), resizable 3, maxByteLength 4 */
+static void abuf_detach(js_vm_t *vm, uint32_t b) {
+    JOBJ(vm, b)->x0 = 0;
+    JOBJ(vm, b)->x1 = 0;
+    JOBJ(vm, b)->x2 = AB_DETACHED;
+}
+
+/* Lot 153: ArrayBufferCopyAndDetach. The new buffer takes the bytes
+ * block when it is big enough (no copy: the old object only loses its
+ * reference), else gets a copy; the old buffer is detached. keep 1
+ * keeps the resizability. 0 after a throw. */
+static uint32_t abuf_transfer(js_vm_t *vm, uint32_t b, uint32_t nlen, int keep) {
+    js_obj_t *o = JOBJ(vm, b);
+    uint32_t len = o->x1, cap = ab_max(vm, b), r, max = 0, i;
+    int res = keep && ab_resizable(vm, b);
+    if (res) {
+        max = o->x2 & AB_MAX_MASK;
+        if (nlen > max) {
+            js_throw_err(vm, JE_RANGE, "ArrayBuffer.prototype.transfer: Invalid length parameter");
+            return 0;
+        }
+    }
+    if (nlen <= cap && (!res || max <= cap)) {
+        r = js_obj_new(vm, JS_CLASS_ABUF, vm->p_abuf);
+        if (!r) return 0;
+        JOBJ(vm, r)->x0 = JOBJ(vm, b)->x0;
+        JOBJ(vm, r)->x1 = nlen;
+        JOBJ(vm, r)->x2 = res ? (AB_RESIZABLE | max) : 0;
+        if (nlen > len) {
+            uint8_t *p = buf_bytes(vm, r);
+            for (i = len; p && i < nlen; i++) p[i] = 0;
+        }
+        if (nlen == 0 && !res) JOBJ(vm, r)->x0 = 0;
+    } else {
+        uint8_t *s, *d;
+        r = abuf_new(vm, res ? max : nlen);
+        if (!r) return 0;
+        s = buf_bytes(vm, b);
+        d = buf_bytes(vm, r);
+        for (i = 0; i < len && i < nlen; i++) d[i] = s[i];
+        JOBJ(vm, r)->x1 = nlen;
+        if (res) JOBJ(vm, r)->x2 = AB_RESIZABLE | max;
+    }
+    abuf_detach(vm, b);
+    return r;
+}
+
+/* for the engine (byte streams, structuredClone): transfer b keeping
+ * its length and resizability; 0 after a throw (detached) */
+uint32_t js_abuf_transfer(js_vm_t *vm, uint32_t b) {
+    if (js_abuf_detached(vm, b)) {
+        js_throw_err(vm, JE_TYPE, "Cannot transfer a detached ArrayBuffer");
+        return 0;
+    }
+    return abuf_transfer(vm, b, JOBJ(vm, b)->x1, 1);
+}
+
+/* Lot 153: structured clone helpers (wf_jshist.c). A copy of buffer b
+ * (resizable stays resizable with the same maxByteLength); 0 after a
+ * throw, a DataCloneError-worthy detached buffer gives 0 with no throw */
+uint32_t js_abuf_clone(js_vm_t *vm, uint32_t b) {
+    uint32_t r, i, len = JOBJ(vm, b)->x1, cap = ab_max(vm, b);
+    uint8_t *s, *d;
+    if (js_abuf_detached(vm, b)) return 0;
+    r = abuf_new(vm, cap);
+    if (!r) return 0;
+    s = buf_bytes(vm, b);
+    d = buf_bytes(vm, r);
+    for (i = 0; i < len; i++) d[i] = s[i];
+    JOBJ(vm, r)->x1 = len;
+    if (ab_resizable(vm, b)) JOBJ(vm, r)->x2 = AB_RESIZABLE | (cap & AB_MAX_MASK);
+    return r;
+}
+
+/* an empty placeholder buffer (a transfer target) */
+uint32_t js_abuf_placeholder(js_vm_t *vm) { return js_obj_new(vm, JS_CLASS_ABUF, vm->p_abuf); }
+
+/* move the bytes of src into the placeholder dst; src is detached */
+void js_abuf_move(js_vm_t *vm, uint32_t dst, uint32_t src) {
+    JOBJ(vm, dst)->x0 = JOBJ(vm, src)->x0;
+    JOBJ(vm, dst)->x1 = JOBJ(vm, src)->x1;
+    JOBJ(vm, dst)->x2 = JOBJ(vm, src)->x2 & (AB_RESIZABLE | AB_MAX_MASK);
+    if (!(JOBJ(vm, dst)->x2 & AB_RESIZABLE)) JOBJ(vm, dst)->x2 = 0;
+    abuf_detach(vm, src);
+}
+
+/* the same view (kind, offset, length, tracking) over the buffer nb;
+ * 0 when v's buffer is detached or v is out of bounds */
+uint32_t js_view_clone(js_vm_t *vm, uint32_t v, uint32_t nb) {
+    js_obj_t *o = JOBJ(vm, v);
+    uint32_t r;
+    if (o->cls == JS_CLASS_TYPED) {
+        if (ta_oob(vm, v)) return 0;
+        r = ta_view(vm, ta_kind(vm, v), nb, o->x1, 0);
+        if (r) JOBJ(vm, r)->x2 = JOBJ(vm, v)->x2;
+        return r;
+    }
+    if (dv_oob(vm, v)) return 0;
+    r = js_obj_new(vm, JS_CLASS_DVIEW, vm->p_dview);
+    if (!r) return 0;
+    JOBJ(vm, r)->x0 = nb;
+    JOBJ(vm, r)->x1 = o->x1;
+    JOBJ(vm, r)->x2 = o->x2;
+    return r;
+}
+
+/* byteLength 0, slice 1, isView 2 (static), resizable 3, maxByteLength 4,
+ * Lot 153: detached 5, resize 6, transfer 7, transferToFixedLength 8 */
 static jv abuf_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
+    static const char *const names[9] = { "byteLength", "slice", "isView", "resizable", "maxByteLength", "detached",
+                                          "resize", "transfer", "transferToFixedLength" };
     uint32_t len, r, i;
     int64_t a, b, n;
     uint8_t *s, *d;
@@ -948,23 +1185,62 @@ static jv abuf_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         jv v = JARG(0);
         return jv_bool(v.t == JT_OBJ && (JOBJ(vm, v.a)->cls == JS_CLASS_TYPED || JOBJ(vm, v.a)->cls == JS_CLASS_DVIEW));
     }
-    if (thisv.t != JT_OBJ || JOBJ(vm, thisv.a)->cls != JS_CLASS_ABUF)
-        return js_throw_err(vm, JE_TYPE, "receiver is not an ArrayBuffer");
+    if (thisv.t != JT_OBJ || JOBJ(vm, thisv.a)->cls != JS_CLASS_ABUF) {
+        js_sb_t sb;
+        if (m == 0 || m == 1 || (m >= 3 && m <= 5)) return js_throw_err(vm, JE_TYPE, "receiver is not an ArrayBuffer");
+        js_sb_init(vm, &sb);
+        js_sb_put(vm, &sb, "Method ArrayBuffer.prototype.", 29);
+        js_sb_put(vm, &sb, names[m], cslen(names[m]));
+        js_sb_put(vm, &sb, " called on incompatible receiver ", 33);
+        js_sb_str(vm, &sb, js_to_string(vm, thisv));
+        vm->ctl = CTL_NONE;
+        return js_throw(vm, jv_obj(js_error_new(vm, JE_TYPE, js_sb_finish(vm, &sb))));
+    }
     len = JOBJ(vm, thisv.a)->x1;
     switch (m) {
-    case 0: case 4: return jv_num(jf_from_u32(len));
-    case 3: return jv_bool(0);
+    case 0: return jv_num(jf_from_u32(len));
+    case 4: return jv_num(jf_from_u32(ab_max(vm, thisv.a)));
+    case 3: return jv_bool(ab_resizable(vm, thisv.a));
+    case 5: return jv_bool(js_abuf_detached(vm, thisv.a));
+    case 6: {
+        int ok;
+        uint32_t nl;
+        if (!ab_resizable(vm, thisv.a))
+            return js_throw_err(vm, JE_TYPE, "Method ArrayBuffer.prototype.resize called on incompatible receiver #<ArrayBuffer>");
+        nl = to_index(vm, JARG(0), "ArrayBuffer.prototype.resize: Invalid length parameter ", &ok);
+        if (!ok) return jv_undef();
+        if (js_abuf_detached(vm, thisv.a)) return detached_err(vm, "ArrayBuffer.prototype.resize");
+        if (nl > ab_max(vm, thisv.a)) return js_throw_err(vm, JE_RANGE, "ArrayBuffer.prototype.resize: Invalid length parameter");
+        s = buf_bytes(vm, thisv.a);
+        for (i = nl; s && i < len; i++) s[i] = 0;      /* a later growth reads zeros */
+        JOBJ(vm, thisv.a)->x1 = nl;
+        return jv_undef();
+    }
+    case 7: case 8: {
+        int ok = 1;
+        uint32_t nl = len;
+        if (JARG(0).t != JT_UNDEF) {
+            nl = to_index(vm, argv[0], "Invalid array buffer length: ", &ok);
+            if (!ok) return jv_undef();
+        }
+        if (js_abuf_detached(vm, thisv.a)) return detached_err(vm, m == 7 ? "ArrayBuffer.prototype.transfer" : "ArrayBuffer.prototype.transferToFixedLength");
+        if (nl > TA_MAX_BYTES) return js_throw_err(vm, JE_RANGE, "Array buffer allocation failed (the guest keeps 1 MiB per buffer)");
+        r = abuf_transfer(vm, thisv.a, nl, m == 7);
+        return r ? jv_obj(r) : jv_undef();
+    }
     default: break;
     }
     a = rel_index(vm, JARG(0), len, 0);
     b = rel_index(vm, JARG(1), len, len);
     if (vm->ctl) return jv_undef();
+    if (js_abuf_detached(vm, thisv.a)) return detached_err(vm, "ArrayBuffer.prototype.slice");
     n = b > a ? b - a : 0;
     r = abuf_new(vm, (uint32_t)n);
     if (!r) return jv_undef();
+    len = JOBJ(vm, thisv.a)->x1;       /* a valueOf may have shrunk it */
     s = buf_bytes(vm, thisv.a);
     d = buf_bytes(vm, r);
-    for (i = 0; i < (uint32_t)n; i++) d[i] = s[(uint32_t)a + i];
+    for (i = 0; i < (uint32_t)n && (uint32_t)a + i < len; i++) d[i] = s[(uint32_t)a + i];
     return jv_obj(r);
 }
 
@@ -978,9 +1254,20 @@ static jv dview_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     if (!vm->in_new && !vm->super_this) return need_new(vm, "DataView");
     if (b.t != JT_OBJ || JOBJ(vm, b.a)->cls != JS_CLASS_ABUF)
         return js_throw_err(vm, JE_TYPE, "First argument to DataView constructor must be an ArrayBuffer");
-    blen = JOBJ(vm, b.a)->x1;
     off = to_index(vm, JARG(1), "Start offset is outside the bounds of the buffer: ", &ok);
     if (!ok) return jv_undef();
+    if (js_abuf_detached(vm, b.a)) return detached_err(vm, "DataView constructor");
+    blen = JOBJ(vm, b.a)->x1;
+    if (ab_resizable(vm, b.a) && JARG(2).t == JT_UNDEF) {       /* Lot 153: a length-tracking DataView */
+        if (off > blen)
+            return js_throw_err2(vm, JE_RANGE, "Start offset ", js_str_cat(vm, js_num_to_str(vm, jf_from_u32(off)), js_str_c(vm, " is outside the bounds of the buffer")));
+        o = js_obj_new(vm, JS_CLASS_DVIEW, vm->p_dview);
+        if (!o) return jv_undef();
+        JOBJ(vm, o)->x0 = b.a;
+        JOBJ(vm, o)->x1 = off;
+        JOBJ(vm, o)->x2 = DV_TRACK;
+        return jv_obj(adopt(vm, o));
+    }
     if (off > blen)
         return js_throw_err2(vm, JE_RANGE, "Start offset ", js_str_cat(vm, js_num_to_str(vm, jf_from_u32(off)), js_str_c(vm, " is outside the bounds of the buffer")));
     if (JARG(2).t == JT_UNDEF) len = blen - off;
@@ -1013,7 +1300,9 @@ static jv dview_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     if (m >= 0x100u) {
         o = JOBJ(vm, thisv.a);
         if (m == 0x100u) return jv_obj(o->x0);
-        return jv_num(jf_from_u32(m == 0x101u ? o->x2 : o->x1));
+        if (dv_oob(vm, thisv.a))
+            return detached_err(vm, m == 0x101u ? "get DataView.prototype.byteLength" : "get DataView.prototype.byteOffset");
+        return jv_num(jf_from_u32(m == 0x101u ? dv_len(vm, thisv.a) : o->x1));
     }
     kind = k_dv_kind[m & 0xFu];
     size = k_ta_size[kind];
@@ -1025,7 +1314,21 @@ static jv dview_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     }
     little = js_truthy(vm, JARG(set ? 2 : 1));
     o = JOBJ(vm, thisv.a);
-    if (idx > o->x2 || (uint32_t)size > o->x2 - idx) return js_throw_err(vm, JE_RANGE, "Offset is outside the bounds of the DataView");
+    if (dv_oob(vm, thisv.a)) {      /* Lot 153 */
+        char w[48];
+        int k = 0, j;
+        const char *a = "DataView.prototype.";
+        for (j = 0; a[j]; j++) w[k++] = a[j];
+        a = set ? "set" : "get";
+        for (j = 0; a[j]; j++) w[k++] = a[j];
+        for (j = 0; k_dv_names[m & 0xFu][j]; j++) w[k++] = k_dv_names[m & 0xFu][j];
+        w[k] = 0;
+        return detached_err(vm, w);
+    }
+    {
+        uint32_t dl = dv_len(vm, thisv.a);
+        if (idx > dl || (uint32_t)size > dl - idx) return js_throw_err(vm, JE_RANGE, "Offset is outside the bounds of the DataView");
+    }
     p = buf_bytes(vm, o->x0) + o->x1 + idx;
     if (set) {
         elem_write(kind, tmp, d);
@@ -1060,6 +1363,7 @@ static void tbytes(js_vm_t *vm, td_t *d, uint32_t buf) {
     static const char hx[] = "0123456789abcdef";
     uint32_t n = JOBJ(vm, buf)->x1, i, show = n > 50u ? 50u : n;
     const uint8_t *p = buf_bytes(vm, buf);
+    if (js_abuf_detached(vm, buf)) { tputs(d, "ArrayBuffer { (detached), byteLength: 0 }"); return; }
     tputs(d, "ArrayBuffer { [Uint8Contents]: <");
     for (i = 0; i < show; i++) {
         char h[3];
@@ -1086,9 +1390,9 @@ int js_typed_disp(js_vm_t *vm, jv v, char *out, int max) {
     if (o->cls == JS_CLASS_ABUF) tbytes(vm, &d, v.a);
     else if (o->cls == JS_CLASS_DVIEW) {
         tputs(&d, "DataView { [byteLength]: ");
-        tnum(&d, o->x2);
+        tnum(&d, dv_len(vm, v.a));
         tputs(&d, ", [byteOffset]: ");
-        tnum(&d, o->x1);
+        tnum(&d, dv_oob(vm, v.a) ? 0 : o->x1);
         tputs(&d, ", [buffer]: ");
         tbytes(vm, &d, o->x0);
         tputs(&d, " }");
@@ -1150,6 +1454,10 @@ int js_typed_init(js_vm_t *vm) {
     def_getter(vm, vm->p_abuf, KEY(vm, "byteLength"), abuf_method, 0, "byteLength");
     def_getter(vm, vm->p_abuf, KEY(vm, "maxByteLength"), abuf_method, 4, "maxByteLength");
     def_getter(vm, vm->p_abuf, KEY(vm, "resizable"), abuf_method, 3, "resizable");
+    def_getter(vm, vm->p_abuf, KEY(vm, "detached"), abuf_method, 5, "detached");     /* Lot 153 */
+    js_def_native(vm, vm->p_abuf, "resize", abuf_method, 1, 6);
+    js_def_native(vm, vm->p_abuf, "transfer", abuf_method, 0, 7);
+    js_def_native(vm, vm->p_abuf, "transferToFixedLength", abuf_method, 0, 8);
     js_def_native(vm, vm->p_abuf, "slice", abuf_method, 2, 1);
     js_define(vm, vm->p_abuf, vm->sym_to_string_tag, jv_str(KEY(vm, "ArrayBuffer")), P_CONF);
     /* %TypedArray% */

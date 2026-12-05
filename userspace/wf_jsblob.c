@@ -135,6 +135,19 @@ uint32_t js_file_new(js_vm_t *vm, jv blob, uint32_t name, uint32_t type) {
     return o;
 }
 
+/* Lot 153: structuredClone of a Blob or File: a new object over the
+ * same bytes (blobs are immutable), the same type, name and
+ * lastModified (a File keeps the File prototype); 0 after a throw */
+uint32_t js_blob_clone(js_vm_t *vm, uint32_t b) {
+    js_obj_t *src = JOBJ(vm, b);
+    uint32_t o = js_obj_new(vm, JS_CLASS_BLOB, src->x2 ? vm->p_file : vm->p_blob);
+    if (!o) return 0;
+    JOBJ(vm, o)->x0 = JOBJ(vm, b)->x0;
+    JOBJ(vm, o)->x1 = JOBJ(vm, b)->x1;
+    JOBJ(vm, o)->x2 = JOBJ(vm, b)->x2;
+    return o;
+}
+
 /* Lot 151: the name of a File, 0 for a plain Blob */
 uint32_t js_file_name(js_vm_t *vm, jv v) {
     jv n;

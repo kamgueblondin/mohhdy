@@ -71,7 +71,7 @@ enum { RC_STREAM, RC_Q, RC_QS, RC_QH, RC_QTOTAL, RC_STARTED, RC_CLOSEREQ, RC_PUL
 enum { RR_STREAM, RR_REQS, RR_CLOSED, RR_N };
 enum { WS_STATE, WS_BP, WS_CLOSEREQ, WS_INFLW, WS_INFLC, WS_PABORT, WS_ERR, WS_WRITER, WS_WREQS, WS_WH, WS_CTRL, WS_N };
 enum { WST_WRITABLE = 0, WST_CLOSED = 1, WST_ERRORING = 2, WST_ERRORED = 3 };
-enum { WC_STREAM, WC_Q, WC_QS, WC_QH, WC_QTOTAL, WC_STARTED, WC_HWM, WC_SIZE, WC_WRITE, WC_CLOSE, WC_ABORT, WC_SRC, WC_SENT, WC_N };
+enum { WC_STREAM, WC_Q, WC_QS, WC_QH, WC_QTOTAL, WC_STARTED, WC_HWM, WC_SIZE, WC_WRITE, WC_CLOSE, WC_ABORT, WC_SRC, WC_SENT, WC_SIGNAL, WC_N };
 enum { WW_STREAM, WW_READY, WW_CLOSED, WW_N };
 enum { TS_READABLE, TS_WRITABLE, TS_BP, TS_BPCP, TS_CTRL, TS_EXTRA, TS_N };
 enum { TC_STREAM, TC_TRANSFORM, TC_FLUSH, TC_CANCEL, TC_SRC, TC_FINISH, TC_N };
@@ -145,6 +145,7 @@ enum {
     SP_COLLECT,
     SP_NATIVE_ALG, SP_REJECT_B,
     SP_BC_START_OK, SP_BC_START_ERR, SP_BC_PULL_OK, SP_BC_PULL_ERR,
+    SP_PIPE_ABORT, SP_PIPE_ALL_OK, SP_PIPE_ALL_ERR, SP_PIPE_FORWARD,
     SP_COUNT,
     RQ_TEE, RQ_ITER, RQ_PIPE, RQ_COLLECT, RQ_BYOB
 };
@@ -728,6 +729,14 @@ static uint32_t ws_abort(js_vm_t *vm, uint32_t w, jv reason) {
     uint32_t p, ab;
     int st = ws_state(vm, w), was;
     if (st == WST_CLOSED || st == WST_ERRORED) return presolved(vm, jv_undef());
+    /* Lot 153: signal abort on the controller's AbortController first (its
+     * listeners run now, before the sink's abort) */
+    {
+        uint32_t c = ws_ctrl(vm, w), sg = c ? GO(vm, c, WC_SIGNAL) : 0;
+        if (sg) js_signal_abort(vm, sg, reason);
+        st = ws_state(vm, w);
+        if (st == WST_CLOSED || st == WST_ERRORED) return presolved(vm, jv_undef());
+    }
     ab = GO(vm, w, WS_PABORT);
     if (ab) return js_array_get(vm, ab, 0).a;
     was = st == WST_ERRORING;
@@ -893,6 +902,11 @@ static int wc_setup(js_vm_t *vm, uint32_t w, jv src, jv start, jv write, jv clos
     S(vm, c, WC_ABORT, abort);
     S(vm, c, WC_SRC, src);
     S(vm, c, WC_SENT, jv_obj(sent));
+    {   /* Lot 153: the controller's AbortController (only its signal is kept) */
+        uint32_t sg = js_signal_new(vm);
+        if (!sg) return -1;
+        S(vm, c, WC_SIGNAL, jv_obj(sg));
+    }
     S(vm, w, WS_CTRL, jv_obj(c));
     ws_update_bp(vm, w, wc_backpressure(vm, c));
     a[0] = jv_obj(c);
@@ -1261,11 +1275,14 @@ static uint32_t rs_from(js_vm_t *vm, jv src) {
 /* ================= pipeTo ================= */
 
 enum { P_SRC, P_DEST, P_READER, P_WRITER, P_PCLOSE, P_PABORT, P_PCANCEL, P_PROMISE, P_SHUT, P_LASTW, P_ACTION, P_ERR,
-       P_HASERR, P_N };
-enum { PA_NONE = 0, PA_ABORT, PA_CANCEL, PA_CLOSE };
+       P_HASERR, P_SIGNAL, P_ALG, P_WAIT, P_FAILED, P_DONE, P_N };
+enum { PA_NONE = 0, PA_ABORT, PA_CANCEL, PA_CLOSE, PA_SIGNAL };
 
 static void pipe_finalize(js_vm_t *vm, uint32_t ps, int has_err, jv err) {
-    uint32_t wr = GO(vm, ps, P_WRITER), r = GO(vm, ps, P_READER);
+    uint32_t wr = GO(vm, ps, P_WRITER), r = GO(vm, ps, P_READER), sg = GO(vm, ps, P_SIGNAL);
+    if (GI(vm, ps, P_DONE)) return;
+    S(vm, ps, P_DONE, jv_bool(1));
+    if (sg) js_signal_remove(vm, sg, G(vm, ps, P_ALG));     /* Lot 153: the abort algorithm goes */
     if (wr && GO(vm, wr, WW_STREAM)) writer_release(vm, wr);
     if (r && GO(vm, r, RR_STREAM)) reader_release(vm, r);
     if (has_err) prej(vm, GO(vm, ps, P_PROMISE), err);
@@ -1278,6 +1295,22 @@ static void pipe_do_action(js_vm_t *vm, uint32_t ps) {
     uint32_t p = 0, dest = GO(vm, ps, P_DEST);
     jv err = G(vm, ps, P_ERR);
     if (act == PA_NONE) { pipe_finalize(vm, ps, GI(vm, ps, P_HASERR), err); return; }
+    if (act == PA_SIGNAL) {
+        /* Lot 153: the actions of the signal's abort algorithm, waited for
+         * all: abort the destination (unless preventAbort), cancel the
+         * source (unless preventCancel); the first rejection wins */
+        uint32_t src = GO(vm, ps, P_SRC), q[2];
+        int n = 0, i;
+        if (!GI(vm, ps, P_PABORT))
+            q[n++] = ws_state(vm, dest) == WST_WRITABLE ? ws_abort(vm, dest, err) : presolved(vm, jv_undef());
+        if (!GI(vm, ps, P_PCANCEL))
+            q[n++] = GI(vm, src, RS_STATE) == ST_READABLE ? rs_cancel(vm, src, err) : presolved(vm, jv_undef());
+        if (n == 0) { pipe_finalize(vm, ps, 1, err); return; }
+        S(vm, ps, P_WAIT, jv_int(n));
+        S(vm, ps, P_FAILED, jv_bool(0));
+        for (i = 0; i < n; i++) react(vm, q[i], SP_PIPE_ALL_OK, SP_PIPE_ALL_ERR, jv_obj(ps), jv_undef(), jv_undef());
+        return;
+    }
     if (act == PA_ABORT) p = ws_abort(vm, dest, err);
     else if (act == PA_CANCEL) p = rs_cancel(vm, GO(vm, ps, P_SRC), err);
     else {
@@ -1299,8 +1332,11 @@ static void pipe_shutdown(js_vm_t *vm, uint32_t ps, int action, int has_err, jv 
     S(vm, ps, P_ACTION, jv_int(action));
     S(vm, ps, P_ERR, err);
     S(vm, ps, P_HASERR, jv_bool(has_err));
-    if (ws_state(vm, dest) == WST_WRITABLE && !ws_close_queued_or_inflight(vm, dest) && lw && ppending(vm, lw)) {
-        react(vm, lw, SP_PIPE_WRITES_DONE, SP_PIPE_WRITES_DONE, jv_obj(ps), jv_undef(), jv_undef());
+    if (ws_state(vm, dest) == WST_WRITABLE && !ws_close_queued_or_inflight(vm, dest)) {
+        /* wait for the pending writes: always one microtask at least (a
+         * write queued by the chunk steps runs first) */
+        react(vm, lw && ppending(vm, lw) ? lw : presolved(vm, jv_undef()), SP_PIPE_WRITES_DONE, SP_PIPE_WRITES_DONE,
+              jv_obj(ps), jv_undef(), jv_undef());
         return;
     }
     pipe_do_action(vm, ps);
@@ -1312,14 +1348,19 @@ static void pipe_step(js_vm_t *vm, uint32_t ps) {
     react(vm, GO(vm, wr, WW_READY), SP_PIPE_READY, -1, jv_obj(ps), jv_undef(), jv_undef());
 }
 
+/* the chunk steps queue the write in a microtask (Streams Standard
+ * ReadableStreamPipeTo step 15, as node does): a chunk read before a
+ * shutdown is still written, and the shutdown waits for that write */
 static void pipe_read_result(js_vm_t *vm, uint32_t ps, int what, jv v) {
     if (what != 0 || GI(vm, ps, P_SHUT)) return;
-    {
-        uint32_t w = writer_write(vm, GO(vm, ps, P_WRITER), v);
-        if (w) {
-            js_promise_handled(vm, w);
-            S(vm, ps, P_LASTW, jv_obj(w));
-        }
+    react(vm, presolved(vm, jv_undef()), SP_PIPE_FORWARD, -1, jv_obj(ps), v, jv_undef());
+}
+
+static void pipe_forward(js_vm_t *vm, uint32_t ps, jv chunk) {
+    uint32_t w = writer_write(vm, GO(vm, ps, P_WRITER), chunk);
+    if (w) {
+        js_promise_handled(vm, w);
+        S(vm, ps, P_LASTW, jv_obj(w));
     }
     pipe_step(vm, ps);
 }
@@ -1340,7 +1381,7 @@ static void pipe_dest_errored(js_vm_t *vm, uint32_t ps, jv e) {
     else pipe_shutdown(vm, ps, PA_NONE, 1, e);
 }
 
-static uint32_t rs_pipe_to(js_vm_t *vm, uint32_t src, uint32_t dest, int pclose, int pabort, int pcancel) {
+static uint32_t rs_pipe_to(js_vm_t *vm, uint32_t src, uint32_t dest, int pclose, int pabort, int pcancel, jv signal) {
     uint32_t ps = slots_new(vm, JS_CLASS_OBJECT, 0, P_N), r, wr, p;
     if (!ps) return 0;
     p = pnew(vm);
@@ -1358,6 +1399,21 @@ static uint32_t rs_pipe_to(js_vm_t *vm, uint32_t src, uint32_t dest, int pclose,
     S(vm, ps, P_PCANCEL, jv_bool(pcancel));
     S(vm, ps, P_PROMISE, jv_obj(p));
     S(vm, ps, P_SHUT, jv_bool(0));
+    /* Lot 153: the signal option. Its abort algorithm shuts the pipe down
+     * with the signal's reason; an aborted signal does that at once */
+    if (js_signal_is(vm, signal)) {
+        jv alg = step_fn(vm, SP_PIPE_ABORT, jv_obj(ps), jv_undef(), jv_undef());
+        if (vm->ctl) return 0;
+        S(vm, ps, P_SIGNAL, signal);
+        S(vm, ps, P_ALG, alg);
+        if (js_signal_aborted(vm, signal, 0)) {
+            jv why;
+            js_signal_aborted(vm, signal, &why);
+            pipe_shutdown(vm, ps, PA_SIGNAL, 1, why);
+            return p;
+        }
+        if (js_signal_add(vm, signal.a, alg) < 0) return 0;
+    }
     /* the states as they are now, then as they become */
     if (GI(vm, src, RS_STATE) == ST_ERRORED) pipe_source_state(vm, ps, 1, G(vm, src, RS_ERR));
     else if (ws_state(vm, dest) == WST_ERRORING || ws_state(vm, dest) == WST_ERRORED) pipe_dest_errored(vm, ps, G(vm, dest, WS_ERR));
@@ -2509,6 +2565,26 @@ static jv step_native(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     case SP_PIPE_WRITES_DONE:
         pipe_do_action(vm, x);
         break;
+    case SP_PIPE_ABORT: {       /* the signal's abort algorithm: v is its reason */
+        jv why = v;
+        uint32_t sg = GO(vm, x, P_SIGNAL);
+        if (sg) js_signal_aborted(vm, jv_obj(sg), &why);
+        pipe_shutdown(vm, x, PA_SIGNAL, 1, why);
+        break;
+    }
+    case SP_PIPE_FORWARD:
+        pipe_forward(vm, x, b);
+        break;
+    case SP_PIPE_ALL_OK:
+        if (GI(vm, x, P_FAILED)) break;
+        S(vm, x, P_WAIT, jv_int(GI(vm, x, P_WAIT) - 1));
+        if (GI(vm, x, P_WAIT) == 0) pipe_finalize(vm, x, 1, G(vm, x, P_ERR));
+        break;
+    case SP_PIPE_ALL_ERR:
+        if (GI(vm, x, P_FAILED)) break;
+        S(vm, x, P_FAILED, jv_bool(1));
+        pipe_finalize(vm, x, 1, v);
+        break;
     case SP_PIPE_FINAL_OK:
         pipe_finalize(vm, x, GI(vm, x, P_HASERR), G(vm, x, P_ERR));
         break;
@@ -2736,6 +2812,7 @@ static jv rs_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     case 4: case 5: {
         jv dest = JARG(0), opt = JARG(1), readable = jv_undef();
         int pc = 0, pa = 0, pn = 0;
+        jv signal = jv_undef();
         uint32_t p;
         if (m == 5) {
             if (dest.t != JT_OBJ) return js_throw_err(vm, JE_TYPE, "The \"transform\" argument must be of type object.");
@@ -2752,6 +2829,14 @@ static jv rs_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
             jv v = js_get_c(vm, opt, "preventAbort"); JCK(vm); pa = js_truthy(vm, v);
             v = js_get_c(vm, opt, "preventCancel"); JCK(vm); pn = js_truthy(vm, v);
             v = js_get_c(vm, opt, "preventClose"); JCK(vm); pc = js_truthy(vm, v);
+            signal = js_get_c(vm, opt, "signal"); JCK(vm);       /* Lot 153 */
+            if (signal.t != JT_UNDEF && !js_signal_is(vm, signal)) {
+                jv e;
+                js_throw_received(vm, "The \"options.signal\" property must be an instance of AbortSignal. Received ", signal);
+                if (m == 5) return jv_undef();
+                e = take_exc(vm);
+                return jv_obj(prejected(vm, e));
+            }
         }
         if (GO(vm, s, RS_READER)) {
             if (m == 5) return js_throw_err(vm, JE_TYPE, "Invalid state: The ReadableStream is locked");
@@ -2761,7 +2846,7 @@ static jv rs_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
             if (m == 5) return js_throw_err(vm, JE_TYPE, "Invalid state: The WritableStream is locked");
             return jv_obj(prejected(vm, type_error(vm, "Invalid state: The WritableStream is locked")));
         }
-        p = rs_pipe_to(vm, s, dest.a, pc, pa, pn);
+        p = rs_pipe_to(vm, s, dest.a, pc, pa, pn, signal);
         if (!p) return jv_undef();
         if (m == 5) {
             js_promise_handled(vm, p);
@@ -2952,9 +3037,10 @@ static jv writer_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
 }
 
 /* error 0 */
+/* error 0, signal 1 (Lot 153) */
 static jv wctrl_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
-    (void)m;
     if (!is_cls(vm, thisv, JS_CLASS_WCTRL)) return this_err(vm, "WritableStreamDefaultController");
+    if (m == 1) return G(vm, thisv.a, WC_SIGNAL);
     if (ws_state(vm, GO(vm, thisv.a, WC_STREAM)) != WST_WRITABLE) return jv_undef();
     wc_error(vm, thisv.a, JARG(0));
     return jv_undef();
@@ -3155,6 +3241,7 @@ int js_stream_init(js_vm_t *vm) {
     for (i = 0; i < 3; i++) if (getter(vm, vm->p_wwriter, wrm[i], writer_method, (uint32_t)i)) return -1;
     for (i = 3; i < 7; i++) js_def_native(vm, vm->p_wwriter, wrm[i], writer_method, 0, (uint32_t)i);
     if (!cls_ctor(vm, "WritableStreamDefaultController", illegal, 0, 0, vm->p_wctrl)) return -1;
+    if (getter(vm, vm->p_wctrl, "signal", wctrl_method, 1)) return -1;
     js_def_native(vm, vm->p_wctrl, "error", wctrl_method, 0, 0);
     /* TransformStream */
     if (!cls_ctor(vm, "TransformStream", ts_ctor, 0, 0, vm->p_tstream)) return -1;

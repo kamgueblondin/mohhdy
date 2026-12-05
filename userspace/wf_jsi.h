@@ -625,6 +625,15 @@ int js_signal_aborted(js_vm_t *vm, jv sig, jv *reason);
 int js_signal_add(js_vm_t *vm, uint32_t s, jv fn);
 void js_signal_remove(js_vm_t *vm, uint32_t s, jv fn);
 void js_signal_abort(js_vm_t *vm, uint32_t s, jv reason);
+jv js_throw_received(js_vm_t *vm, const char *pre, jv v);
+/* Lot 153: wf_jstyped.c detach */
+int js_abuf_detached(js_vm_t *vm, uint32_t b);
+uint32_t js_abuf_transfer(js_vm_t *vm, uint32_t b);
+uint32_t js_abuf_clone(js_vm_t *vm, uint32_t b);
+uint32_t js_abuf_placeholder(js_vm_t *vm);
+void js_abuf_move(js_vm_t *vm, uint32_t dst, uint32_t src);
+uint32_t js_view_clone(js_vm_t *vm, uint32_t v, uint32_t nb);
+uint32_t js_blob_clone(js_vm_t *vm, uint32_t b);
 int js_is_rstream(js_vm_t *vm, jv v);
 int js_rstream_locked(js_vm_t *vm, jv v);
 int js_rstream_disturbed(js_vm_t *vm, jv v);
