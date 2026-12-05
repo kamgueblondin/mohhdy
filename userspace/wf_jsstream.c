@@ -146,7 +146,7 @@ enum {
     SP_COLLECT,
     SP_NATIVE_ALG, SP_REJECT_B,
     SP_BC_START_OK, SP_BC_START_ERR, SP_BC_PULL_OK, SP_BC_PULL_ERR,
-    SP_PIPE_ABORT, SP_PIPE_ALL_OK, SP_PIPE_ALL_ERR, SP_PIPE_FORWARD, SP_BT_CHUNK, SP_BT_READER_ERR,
+    SP_PIPE_ABORT, SP_PIPE_ALL_OK, SP_PIPE_ALL_ERR, SP_PIPE_FORWARD, SP_PIPE_WOK, SP_PIPE_WERR, SP_PIPE_WRITES_FAILED, SP_BT_CHUNK, SP_BT_READER_ERR,
     SP_COUNT,
     RQ_TEE, RQ_ITER, RQ_PIPE, RQ_COLLECT, RQ_BYOB, RQ_BTEE
 };
@@ -1276,8 +1276,8 @@ static uint32_t rs_from(js_vm_t *vm, jv src) {
 
 /* ================= pipeTo ================= */
 
-enum { P_SRC, P_DEST, P_READER, P_WRITER, P_PCLOSE, P_PABORT, P_PCANCEL, P_PROMISE, P_SHUT, P_LASTW, P_ACTION, P_ERR,
-       P_HASERR, P_SIGNAL, P_ALG, P_WAIT, P_FAILED, P_DONE, P_N };
+enum { P_SRC, P_DEST, P_READER, P_WRITER, P_PCLOSE, P_PABORT, P_PCANCEL, P_PROMISE, P_SHUT, P_ACTION, P_ERR,
+       P_HASERR, P_SIGNAL, P_ALG, P_WAIT, P_FAILED, P_DONE, P_PENDING, P_WFAILED, P_WFAILURE, P_STALL, P_N };
 enum { PA_NONE = 0, PA_ABORT, PA_CANCEL, PA_CLOSE, PA_SIGNAL };
 
 static void pipe_finalize(js_vm_t *vm, uint32_t ps, int has_err, jv err) {
@@ -1328,17 +1328,24 @@ static void pipe_do_action(js_vm_t *vm, uint32_t ps) {
 /* shutdown (with an action or not): wait for the last write when the
  * destination is still writable */
 static void pipe_shutdown(js_vm_t *vm, uint32_t ps, int action, int has_err, jv err) {
-    uint32_t dest = GO(vm, ps, P_DEST), lw = GO(vm, ps, P_LASTW);
+    uint32_t dest = GO(vm, ps, P_DEST);
     if (GI(vm, ps, P_SHUT)) return;
     S(vm, ps, P_SHUT, jv_bool(1));
     S(vm, ps, P_ACTION, jv_int(action));
     S(vm, ps, P_ERR, err);
     S(vm, ps, P_HASERR, jv_bool(has_err));
     if (ws_state(vm, dest) == WST_WRITABLE && !ws_close_queued_or_inflight(vm, dest)) {
-        /* wait for the pending writes: always one microtask at least (a
-         * write queued by the chunk steps runs first) */
-        react(vm, lw && ppending(vm, lw) ? lw : presolved(vm, jv_undef()), SP_PIPE_WRITES_DONE, SP_PIPE_WRITES_DONE,
-              jv_obj(ps), jv_undef(), jv_undef());
+        /* Lot 153: wait for the pending writes as node 24 does
+         * (waitForPendingWrites): the pipe counts the writes it started
+         * and not yet settled (a write started inside a sink's write()
+         * that signalled the abort counts); none pending: one microtask,
+         * else the last settle continues; a failed write rejects the
+         * pipe with its error instead of the action */
+        if (GI(vm, ps, P_PENDING) == 0) {
+            if (GI(vm, ps, P_WFAILED))
+                react(vm, prejected(vm, G(vm, ps, P_WFAILURE)), -1, SP_PIPE_WRITES_FAILED, jv_obj(ps), jv_undef(), jv_undef());
+            else react(vm, presolved(vm, jv_undef()), SP_PIPE_WRITES_DONE, -1, jv_obj(ps), jv_undef(), jv_undef());
+        } else S(vm, ps, P_STALL, jv_bool(1));
         return;
     }
     pipe_do_action(vm, ps);
@@ -1359,12 +1366,29 @@ static void pipe_read_result(js_vm_t *vm, uint32_t ps, int what, jv v) {
 }
 
 static void pipe_forward(js_vm_t *vm, uint32_t ps, jv chunk) {
-    uint32_t w = writer_write(vm, GO(vm, ps, P_WRITER), chunk);
+    uint32_t w;
+    S(vm, ps, P_PENDING, jv_int(GI(vm, ps, P_PENDING) + 1));      /* counted before the sink runs */
+    w = writer_write(vm, GO(vm, ps, P_WRITER), chunk);
     if (w) {
         js_promise_handled(vm, w);
-        S(vm, ps, P_LASTW, jv_obj(w));
-    }
+        react(vm, w, SP_PIPE_WOK, SP_PIPE_WERR, jv_obj(ps), jv_undef(), jv_undef());
+    } else S(vm, ps, P_PENDING, jv_int(GI(vm, ps, P_PENDING) - 1));
     pipe_step(vm, ps);
+}
+
+/* a write the pipe started settled: a stalled shutdown goes on when none
+ * is left (node's writeTracker) */
+static void pipe_write_settled(js_vm_t *vm, uint32_t ps, int failed, jv err) {
+    int n = GI(vm, ps, P_PENDING) - 1;
+    S(vm, ps, P_PENDING, jv_int(n < 0 ? 0 : n));
+    if (failed && !GI(vm, ps, P_WFAILED)) {
+        S(vm, ps, P_WFAILED, jv_bool(1));
+        S(vm, ps, P_WFAILURE, err);
+    }
+    if (n > 0 || !GI(vm, ps, P_STALL)) return;
+    S(vm, ps, P_STALL, jv_bool(0));
+    if (GI(vm, ps, P_WFAILED)) pipe_finalize(vm, ps, 1, G(vm, ps, P_WFAILURE));
+    else pipe_do_action(vm, ps);
 }
 
 /* the source closed (fulfilled) or errored (rejected) */
@@ -2830,6 +2854,12 @@ static jv step_native(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         break;
     case SP_PIPE_WRITES_DONE:
         pipe_do_action(vm, x);
+        break;
+    case SP_PIPE_WRITES_FAILED:
+        pipe_finalize(vm, x, 1, v);
+        break;
+    case SP_PIPE_WOK: case SP_PIPE_WERR:
+        pipe_write_settled(vm, x, id == SP_PIPE_WERR, v);
         break;
     case SP_PIPE_ABORT: {       /* the signal's abort algorithm: v is its reason */
         jv why = v;
