@@ -15,9 +15,11 @@ change 1970-2037 checked), the generic zone names (shortGeneric,
 longGeneric) and ICU's date-time join, public-key SubtleCrypto
 (RSASSA-PKCS1-v1_5, RSA-PSS, RSA-OAEP, ECDSA, ECDH, Ed25519,
 X25519 with raw, spki, pkcs8 and jwk; hand-written bignum, curve
-and DER code), and the editor window minimized and restored from
-the dock at 2x. US-031 partial, phase3_complete=false. Byte
-streams stay the first gap (Lot 153). /lot152/app.html
+and DER code), byte streams (BYOB readers, autoAllocateChunkSize,
+Blob.stream by part), and the chat and editor windows minimized and
+restored from the dock at 2x. US-031 partial,
+phase3_complete=false. The stream abort signal is the first gap
+(Lot 153). /lot152/app.html
 (`make qemu-lot152`, CI job lot152-zones-pubkey-dock2x), host
 tests test_lot152_*.c, docs/lot152_plan.md.
 

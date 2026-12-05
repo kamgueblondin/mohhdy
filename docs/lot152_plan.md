@@ -54,6 +54,28 @@ generation with CRT), wf_jsasn1.c (the DER of spki, pkcs8 and
 PKCS#1, strict: malformed lengths, trailing bytes and wrong OIDs
 are a DataError).
 
+### JavaScript: byte streams (wf_jsstream.c, wf_jsblob.c)
+
+The first Lot 151 streams partial is closed. `new ReadableStream({type:
+'bytes', autoAllocateChunkSize})` builds a ReadableByteStreamController
+(byobRequest, desiredSize, close, enqueue, error); getReader({mode:
+'byob'}) and `new ReadableStreamBYOBReader(stream)` give a BYOB reader
+(read(view, {min}), releaseLock, cancel, closed); the
+ReadableStreamBYOBRequest has view, respond and respondWithNewView.
+The abstract operations of the Streams Standard are written out
+(pull-into descriptors, filling from the queue, the remainder of a
+partial element re-queued, the closed and readable respond paths, the
+release steps that keep a descriptor without a reader, cancel), with
+node's messages for every check. Uint8Array, the other typed arrays
+and DataView views are accepted. Blob.stream() and Response.body are
+byte streams, and a blob gives one chunk per part (nested blobs,
+empty parts and slices as node; the part lengths ride on the blob's
+internal buffer, at most 1024). Kept differences (the guest has no
+ArrayBuffer detach): enqueue() copies the chunk, a BYOB read fills the
+caller's view instead of a transferred buffer, the tee of a byte
+stream is the default tee, and Response(blob).body is one chunk (a
+Response keeps its body as one string). All are pinned by tests.
+
 ### GUI: editor minimize and dock restore at 2x
 
 `make qemu-lot152` boots at ui-scale 8 (2x) and runs the shared
@@ -82,13 +104,21 @@ s >= L rejection, RFC 7748 vectors including 1000 iterations, node
 signatures verified, DER forms and malformed DER, bignum bounds,
 RSA generation, ECDSA edge cases), test_lot152_page.c (the
 fixture page tests/fixtures/lot152/app.html through wf_jspage_run,
-twice in one arena, key errors in a page).
+twice in one arena, key errors in a page, byte streams as Response
+bodies), test_lot152_stream.c (45 byte stream and Blob.stream cases
+against node v24: every view kind, BYOB {min}, byobRequest respond and
+respondWithNewView, autoAllocateChunkSize, node's errors, release and
+cancel with pending reads, blob parts; C tests pin the copy on
+enqueue, the BYOB buffer, large parts, the part bound and the
+collector). test_lot151_stream.c: the two tests that pinned the Lot
+151 refusals (byte streams, one Blob.stream chunk) now check node's
+results.
 
 QEMU (make qemu-lot152, CI job lot152-zones-pubkey-dock2x): one
 boot at scale 8. web-js on and /lot152/app.html shows the zone
-history, generic name, Ed25519, ECDSA and ECDH line the host test
-checks; the js REPL answers a 1975 and a 2026 Paris hour and the
-key methods; the chat and editor windows pass the chrome check
+history, generic name, Ed25519, ECDSA, ECDH and byte stream line
+the host test checks; the js REPL answers a 1975 and a 2026 Paris
+hour, the key methods and ReadableStreamBYOBReader; the chat and editor windows pass the chrome check
 with minimize and dock restore at q=8. Local run: 243 s.
 
 ## Not in this lot (honest)
@@ -104,29 +134,24 @@ with minimize and dock restore at q=8. Local run: 243 s.
   operations are not constant-time; Ed25519 does not refuse a
   non-canonical y >= p in a public key; the operations settle in
   the same job (a browser uses a worker).
-- Streams partials of Lot 151 are still open: byte streams (type
-  'bytes', BYOB readers, autoAllocateChunkSize; a RangeError), the
-  pipeTo signal and WritableStreamDefaultController.signal,
-  Blob.stream gives one chunk (node: one per part), fetch with a
+- Streams partials of Lot 151 still open: the pipeTo signal and
+  WritableStreamDefaultController.signal, fetch with a
   ReadableStream request body, the FormData and URLSearchParams
-  iterators are snapshots. A byte stream draft (the controller,
-  the BYOB reader and request after the Streams Standard, node's
-  messages probed) was started but is not in this lot.
+  iterators are snapshots. The byte stream differences above
+  (no detach) stay.
 - US-068/US-073, US-076, US-080 and US-081 are unchanged and stay
   partial. US-078 and US-097 stay simule.
 
 ## First gap for Lot 153
 
-Byte streams. `new ReadableStream({type: 'bytes'})` is a
-RangeError, getReader({mode: 'byob'}) a TypeError, and
-Blob.stream / Response.body are default streams with one chunk, so
-a page that reads a download into its own buffer (the common BYOB
-loop) fails. Lot 153 should add ReadableByteStreamController,
-ReadableStreamBYOBReader and ReadableStreamBYOBRequest after the
-Streams Standard (pull-into descriptors, autoAllocateChunkSize,
-read(view, {min}), respond and respondWithNewView, the release and
-cancel steps), make Blob.stream and Response.body byte streams with
-one chunk per blob part as node does, and compare with node v24.
-The guest has no ArrayBuffer detach: enqueue copies the chunk and
-a BYOB read fills the view's own buffer; that difference should be
-documented and tested.
+The abort signal of streams. pipeTo(dest, {signal}) ignores the
+signal and WritableStreamDefaultController has no signal, so a page
+that aborts a download piped into a sink (AbortController, the
+common "cancel upload" button) keeps piping until the end. Lot 153
+should take the signal option of pipeTo (abort with the signal's
+reason: abort the destination and cancel the source unless
+prevented, reject the pipe promise) and give
+WritableStreamDefaultController.signal (aborted by
+WritableStream.abort before the sink's abort runs), after the
+Streams Standard and compared with node v24, then fetch with a
+ReadableStream request body (duplex: 'half').

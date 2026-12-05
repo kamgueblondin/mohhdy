@@ -8,10 +8,12 @@ enlarged text scale, in one boot at scale 8 (2x).
    rule history (Paris without summer time in 1975, New York with summer
    time in January 1974) and the generic zone names, signs with Ed25519
    (RFC 8032 test 1) and checks the signature, signs and verifies with
-   ECDSA P-256 and agrees on an ECDH P-256 secret; web-read shows the line
+   ECDSA P-256, agrees on an ECDH P-256 secret, and reads Blob.stream()
+   by part and with a BYOB reader (byte streams); web-read shows the line
    that test_lot152_page.c checks on the host (node prints the same).
 2. The js REPL (the same shell path as the GUI's web command) answers a
-   1975 and a 2026 Paris hour and the public-key SubtleCrypto methods.
+   1975 and a 2026 Paris hour, the public-key SubtleCrypto methods and
+   ReadableStreamBYOBReader.
 3. The window chrome at 2x (q=8): the chat window, then the text editor
    (/edit), each with the shared
    chrome (maximize and back, grip resize), then minimize hides it and the
@@ -54,7 +56,7 @@ lw.ALIASES.update({"\\": "backslash", "{": "shift-bracket_left", "}": "shift-bra
 CHAT_DOCK = 0
 EDITOR_DOCK = 7
 WANT_PAGE = ("js152 tz 1 PM GMT+1 / 8 AM EDT / 12/31/2025, PT / Central European Time "
-             "ed25519 e5564300 true ecdsa 64 true public false ecdh 32 true")
+             "ed25519 e5564300 true ecdsa 64 true public false ecdh 32 true bytes 2,3 hel")
 
 
 def say(msg):
@@ -69,7 +71,7 @@ def step_page_js(mon, proc, u):
     refuse(read, ["js152 wait", "js152 fail"], "web-read of the Lot 152 page")
     out = lw.run(mon, proc, "web-js status", "osui web-js on", 20)
     need(out, [" failed 0"], "web-js status after the Lot 152 page")
-    say("zone history, generic names, Ed25519, ECDSA and ECDH ran in the page script")
+    say("zone history, generic names, Ed25519, ECDSA, ECDH and byte streams ran in the page script")
 
 
 def js(mon, proc, code, want):
@@ -79,8 +81,8 @@ def js(mon, proc, code, want):
 
 
 # the key echo check of type_line compares lower case: capitals are spelled
-# as \\x escapes inside strings (B 42, D 44, E 45, F 46, G 47, I 49, P 50,
-# T 54, Z 5a)
+# as \\x escapes inside strings (B 42, D 44, E 45, F 46, G 47, I 49,
+# O 4f, P 50, R 52, S 53, T 54, Y 59, Z 5a)
 DTF = "new this['\\x49ntl']['\\x44ate\\x54ime\\x46ormat']"
 PARIS = "{'time\\x5aone':'\\x45urope/\\x50aris',hour:'2-digit'}"
 REPL = (
@@ -88,6 +90,7 @@ REPL = (
     (DTF + "('en-\\x47\\x42'," + PARIS + ").format(1782907200000)", "'14'"),
     ("typeof crypto.subtle['derive\\x42its']", "'function'"),
     ("typeof crypto.subtle['generate\\x4bey']", "'function'"),
+    ("typeof this['\\x52eadable\\x53tream\\x42\\x59\\x4f\\x42\\x52eader']", "'function'"),
 )
 
 

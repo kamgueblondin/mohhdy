@@ -2,8 +2,10 @@
  * test_qemu_lot152.py (tests/fixtures/lot152/app.html, served by
  * scripts/lot67_web_server.py) run through wf_jspage_run on the host: the
  * Intl zone rule history and generic zone names, Ed25519 (RFC 8032
- * test 1), ECDSA and ECDH P-256 in one page script. Node v24 prints the
- * same line for the script with a stub document. */
+ * test 1), ECDSA and ECDH P-256, Blob.stream() by part and a BYOB read
+ * in one page script. Node v24 prints the
+ * same line for the script with a stub document. Also byte streams in a
+ * page (Response bodies). */
 #include "../../framework/unity.h"
 #include <string.h>
 #include <stdio.h>
@@ -56,7 +58,40 @@ static int load_fixture(void) {
 }
 
 #define WANT152 "js152 tz 1 PM GMT+1 / 8 AM EDT / 12/31/2025, PT / Central European Time " \
-                "ed25519 e5564300 true ecdsa 64 true public false ecdh 32 true"
+                "ed25519 e5564300 true ecdsa 64 true public false ecdh 32 true bytes 2,3 hel"
+
+/* byte streams in a page: a byte stream as a Response body,
+ * Response.body by blob part and read with a BYOB reader (node v24
+ * prints the same lines; test_lot152_stream.c has the rest) */
+typedef struct { const char *src, *want; } acase_t;
+
+static const acase_t k_page_page[] = {
+    { "const s = new ReadableStream({ type: 'bytes', start(c) { c.enqueue(new TextEncoder().encode('h\\u00e9')); "
+      "c.close(); } }); new Response(s).text().then(t => console.log(t, t.length))",
+      "h\303\251 2" },
+    { "(async () => { const r = new Response('abc').body.getReader({ mode: 'byob' }); const x = await r.read(new "
+      "Uint8Array(2)); console.log(x.value.join(), x.done); })()",
+      "97,98 false" },
+    { 0, 0 }
+};
+
+static char g_src[16 * 1024];
+
+static void test_byte_streams_in_page(void) {
+    int i;
+    for (i = 0; k_page_page[i].src; i++) {
+        snprintf(g_src, sizeof(g_src), "<script>%s</script>", k_page_page[i].src);
+        EXPECT(g_src, k_page_page[i].want);
+    }
+}
+
+/* kept difference: a Response keeps its body as one byte string, so
+ * Response(blob).body is one chunk (node: one per blob part, "1,1") */
+static void test_response_blob_one_chunk(void) {
+    EXPECT("<script>(async () => { const r = new Response(new Blob(['a', 'b'])).body.getReader(); const o = [];"
+           " for (;;) { const x = await r.read(); if (x.done) break; o.push(x.value.length); } console.log(o.join(',')); })()</script>",
+           "2");
+}
 
 static void test_guest_fixture_page(void) {
     TEST_ASSERT_TRUE(load_fixture() > 0);
@@ -87,6 +122,8 @@ int main(void) {
     RUN_TEST(test_guest_fixture_page);
     RUN_TEST(test_fixture_page_again);
     RUN_TEST(test_key_error_in_page);
+    RUN_TEST(test_byte_streams_in_page);
+    RUN_TEST(test_response_blob_one_chunk);
     unity_print_results();
     unity_cleanup();
     return unity_stats.tests_failed == 0 ? 0 : 1;

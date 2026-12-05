@@ -38,7 +38,18 @@ var dh = Promise.all([S.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false
   return Promise.all([S.deriveBits({ name: 'ECDH', public: k[1].publicKey }, k[0].privateKey, 256),
                       S.deriveBits({ name: 'ECDH', public: k[0].publicKey }, k[1].privateKey, 256)]);
 }).then(function (b) { return 'ecdh ' + b[0].byteLength + ' ' + (hex(b[0], 32) === hex(b[1], 32)); });
-Promise.all([ed, ec, dh]).then(function (r) {
+// byte streams: Blob.stream() by part, and a BYOB read into a 3-byte view
+var bytes = (function () {
+  var r = new Blob(['ab', 'cde']).stream().getReader(), lens = [];
+  function step() {
+    return r.read().then(function (x) { if (x.done) return lens.join(','); lens.push(x.value.length); return step(); });
+  }
+  return step().then(function (l) {
+    var b = new Blob(['hello']).stream().getReader({ mode: 'byob' });
+    return b.read(new Uint8Array(3)).then(function (x) { return 'bytes ' + l + ' ' + new TextDecoder().decode(x.value); });
+  });
+})();
+Promise.all([ed, ec, dh, bytes]).then(function (r) {
   var line = 'js152 ' + tz + ' ' + r.join(' ');
   out.textContent = line;
   console.log(line);
