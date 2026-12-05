@@ -119,7 +119,7 @@ boot at scale 8. web-js on and /lot152/app.html shows the zone
 history, generic name, Ed25519, ECDSA, ECDH and byte stream line
 the host test checks; the js REPL answers a 1975 and a 2026 Paris
 hour, the key methods and ReadableStreamBYOBReader; the chat and editor windows pass the chrome check
-with minimize and dock restore at q=8. Local run: 243 s.
+with minimize and dock restore at q=8. Local run: 263 s.
 
 ## Not in this lot (honest)
 

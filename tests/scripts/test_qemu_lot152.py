@@ -98,7 +98,7 @@ def step_repl(mon, proc):
     # the REPL prints a string result quoted
     for code, want in REPL:
         js(mon, proc, code, want)
-    say("the js REPL keeps the Paris rule history (13 h in 1975, 14 h in 2026) and the key methods")
+    say("the js REPL keeps the Paris rule history (13 h in 1975, 14 h in 2026), the key methods and BYOB readers")
 
 
 def step_gui(qmp, mon, proc):

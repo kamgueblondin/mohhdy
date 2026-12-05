@@ -34,7 +34,7 @@
   change 1970-2037, test_lot152_pk against node v24 output plus RFC
   8032 / RFC 7748 vectors and malformed DER, test_lot152_stream
   against node v24, test_lot152_page through wf_jspage_run), make qemu-lot152 (one boot at scale 8,
-  243 s locally).
+  263 s locally).
 - Not covered (honest): offsets before 1970 (first period used);
   the generic names use today's metazone for every year; no
   secure-context gate, Ed448, X448 or multi-prime RSA, private key
