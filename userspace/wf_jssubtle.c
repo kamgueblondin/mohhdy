@@ -37,12 +37,15 @@
  * to 10^6 per derived block (OperationError beyond, a guest bound), HKDF
  * up to 255 hash blocks as in RFC 5869. Freestanding C, no libc. */
 #include "wf_jsi.h"
+#include "wf_jspk.h"
 
 static int cslen(const char *s) { int n = 0; while (s[n]) n++; return n; }
 #define KEY(vm, s) js_intern((vm), (s), cslen(s))
 
-enum { A_NONE = 0, A_HMAC, A_GCM, A_CBC, A_CTR, A_KW, A_PBKDF2, A_HKDF, A_COUNT };
-static const char *const k_alg_names[A_COUNT] = { "", "HMAC", "AES-GCM", "AES-CBC", "AES-CTR", "AES-KW", "PBKDF2", "HKDF" };
+enum { A_NONE = 0, A_HMAC, A_GCM, A_CBC, A_CTR, A_KW, A_PBKDF2, A_HKDF,
+       A_RSASSA, A_RSAPSS, A_RSAOAEP, A_ECDSA, A_ECDH, A_ED25519, A_X25519, A_COUNT };
+static const char *const k_alg_names[A_COUNT] = { "", "HMAC", "AES-GCM", "AES-CBC", "AES-CTR", "AES-KW", "PBKDF2", "HKDF",
+    "RSASSA-PKCS1-v1_5", "RSA-PSS", "RSA-OAEP", "ECDSA", "ECDH", "Ed25519", "X25519" };
 static const char *const k_hash_names[5] = { "", "SHA-1", "SHA-256", "SHA-384", "SHA-512" };
 
 enum { SOP_ENC = 0, SOP_DEC, SOP_SIGN, SOP_VERIFY, SOP_GEN, SOP_IMPORT, SOP_BITS, SOP_LEN, SOP_WRAP, SOP_UNWRAP };
@@ -56,12 +59,21 @@ static const uint16_t k_ops[A_COUNT] = {
     (1u << SOP_GEN) | (1u << SOP_IMPORT) | (1u << SOP_LEN) | (1u << SOP_WRAP) | (1u << SOP_UNWRAP),
     (1u << SOP_IMPORT) | (1u << SOP_BITS),
     (1u << SOP_IMPORT) | (1u << SOP_BITS),
+    /* Lot 152: RSASSA-PKCS1-v1_5, RSA-PSS, RSA-OAEP, ECDSA, ECDH, Ed25519, X25519 */
+    (1u << SOP_SIGN) | (1u << SOP_VERIFY) | (1u << SOP_GEN) | (1u << SOP_IMPORT),
+    (1u << SOP_SIGN) | (1u << SOP_VERIFY) | (1u << SOP_GEN) | (1u << SOP_IMPORT),
+    0x3u | (1u << SOP_GEN) | (1u << SOP_IMPORT) | (1u << SOP_WRAP) | (1u << SOP_UNWRAP),
+    (1u << SOP_SIGN) | (1u << SOP_VERIFY) | (1u << SOP_GEN) | (1u << SOP_IMPORT),
+    (1u << SOP_GEN) | (1u << SOP_IMPORT) | (1u << SOP_BITS),
+    (1u << SOP_SIGN) | (1u << SOP_VERIFY) | (1u << SOP_GEN) | (1u << SOP_IMPORT),
+    (1u << SOP_GEN) | (1u << SOP_IMPORT) | (1u << SOP_BITS),
 };
 
 enum { U_ENCRYPT = 1, U_DECRYPT = 2, U_SIGN = 4, U_VERIFY = 8, U_DERIVEKEY = 16, U_DERIVEBITS = 32, U_WRAP = 64, U_UNWRAP = 128 };
 static const char *const k_usage_names[8] = { "encrypt", "decrypt", "sign", "verify", "deriveKey", "deriveBits", "wrapKey", "unwrapKey" };
 static const uint8_t k_allowed[A_COUNT] = {
-    0, U_SIGN | U_VERIFY, 0xC3, 0xC3, 0xC3, U_WRAP | U_UNWRAP, U_DERIVEKEY | U_DERIVEBITS, U_DERIVEKEY | U_DERIVEBITS
+    0, U_SIGN | U_VERIFY, 0xC3, 0xC3, 0xC3, U_WRAP | U_UNWRAP, U_DERIVEKEY | U_DERIVEBITS, U_DERIVEKEY | U_DERIVEBITS,
+    U_SIGN | U_VERIFY, U_SIGN | U_VERIFY, 0xC3, U_SIGN | U_VERIFY, U_DERIVEKEY | U_DERIVEBITS, U_SIGN | U_VERIFY, U_DERIVEKEY | U_DERIVEBITS
 };
 
 /* x2 of a CryptoKey */
@@ -69,6 +81,11 @@ static const uint8_t k_allowed[A_COUNT] = {
 #define K_HASH(x)   ((int)(((x) >> 8) & 0xFu))
 #define K_EXT       0x1000u
 #define K_USAGES(x) ((int)(((x) >> 16) & 0xFFu))
+/* Lot 152: the key type (secret, public, private) in bits 13-14 */
+#define K_TYPE(x)   ((int)(((x) >> 13) & 3u))
+enum { KT_SECRET = 0, KT_PUBLIC = 1, KT_PRIVATE = 2 };
+static int pk_alg(int a) { return a >= A_RSASSA && a < A_COUNT; }
+static jv pk_export(js_vm_t *vm, int fmt, jv key);
 
 /* ---- small helpers ---- */
 
@@ -485,7 +502,8 @@ static int norm_alg(js_vm_t *vm, jv alg, int op, jv *dict) {
     return a;
 }
 
-static const char *const k_params[A_COUNT] = { "", "HmacImportParams", "AesGcmParams", "AesCbcParams", "AesCtrParams", "", "Pbkdf2Params", "HkdfParams" };
+static const char *const k_params[A_COUNT] = { "", "HmacImportParams", "AesGcmParams", "AesCbcParams", "AesCtrParams", "", "Pbkdf2Params", "HkdfParams",
+    "RsaHashedImportParams", "RsaHashedImportParams", "RsaHashedImportParams", "EcKeyImportParams", "EcKeyImportParams", "", "" };
 
 static jv missing(js_vm_t *vm, const char *dict, const char *member) {
     char m[200];
@@ -680,7 +698,11 @@ static uint32_t key_new(js_vm_t *vm, int alg, int hash, uint32_t bits, int ext, 
 static jv key_get(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     (void)argv; (void)argc;
     if (!is_key(vm, thisv)) return js_throw_err(vm, JE_TYPE, "Illegal invocation");
-    if (m == 0) return jv_str(KEY(vm, "secret"));
+    if (m == 0) {
+        static const char *const types[3] = { "secret", "public", "private" };
+        int t = K_TYPE(JOBJ(vm, thisv.a)->x2);
+        return jv_str(KEY(vm, types[t < 3 ? t : 0]));
+    }
     if (m == 1) return jv_bool((JOBJ(vm, thisv.a)->x2 & K_EXT) != 0);
     return js_get_c(vm, jv_obj(JOBJ(vm, thisv.a)->x1), m == 2 ? "algorithm" : "usages");
 }
@@ -903,7 +925,7 @@ static uint32_t import_jwk(js_vm_t *vm, int alg, jv dict, int ext, int usages, j
     return import_raw(vm, alg, dict, ext, usages, raw, (uint32_t)n, 1);
 }
 
-/* format: 1 raw, 2 jwk; 0 after a throw (a TypeError for a bad enum) */
+/* format: 1 raw, 2 jwk, 3 spki, 4 pkcs8; 0 after a throw (a TypeError for a bad enum) */
 static int format_of(js_vm_t *vm, jv v, const char *op) {
     uint32_t s = js_to_string(vm, v);
     char t[120];
@@ -912,7 +934,8 @@ static int format_of(js_vm_t *vm, jv v, const char *op) {
     if (vm->ctl) return 0;
     if (c_eq(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, "raw")) return 1;
     if (c_eq(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, "jwk")) return 2;
-    if (c_eq(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, "spki") || c_eq(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, "pkcs8")) return 3;
+    if (c_eq(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, "spki")) return 3;
+    if (c_eq(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, "pkcs8")) return 4;
     for (a = "1st argument '"; *a; a++) t[k++] = *a;
     for (j = 0; j < (int)JSTR(vm, s)->len && j < 40; j++) t[k++] = JSTR(vm, s)->s[j];
     for (a = "' is not a valid enum value of type KeyFormat."; *a; a++) t[k++] = *a;
@@ -926,10 +949,11 @@ static jv export_key(js_vm_t *vm, int fmt, jv key) {
     uint32_t x = JOBJ(vm, key.a)->x2, len, o, ops;
     uint8_t *d;
     int alg = K_ALG(x), i;
+    if (pk_alg(alg)) return pk_export(vm, fmt, key);
     if (alg == A_PBKDF2 || alg == A_HKDF) {
         return dom(vm, "NotSupportedError", alg == A_PBKDF2 ? "PBKDF2 key export is not supported" : "HKDF key export is not supported");
     }
-    if (fmt == 3) return dom(vm, "NotSupportedError", "Unable to export a raw secret key in this format");
+    if (fmt >= 3) return dom(vm, "NotSupportedError", "Unable to export a raw secret key in this format");
     if (!(x & K_EXT)) return dom(vm, "InvalidAccessError", "key is not extractable");
     d = key_bytes(vm, key, &len);
     if (fmt == 1) {
@@ -1091,6 +1115,594 @@ static jv aes_crypt(js_vm_t *vm, int alg, jv dict, jv key, const uint8_t *d, uin
     }
 }
 
+/* ---- the public-key algorithms (Lot 152) ----
+ *
+ * Key store (x0): ECDSA/ECDH private d || X || Y, public X || Y; Ed25519
+ * and X25519 private seed || public, public the 32 bytes; RSA the PKCS #1
+ * DER (RSAPrivateKey or RSAPublicKey). x2 keeps the curve (EC) or the
+ * hash (RSA) in the hash field and the key type in bits 13-14. The
+ * arithmetic is wf_jsbn.c, wf_jsec.c, wf_jsed.c, wf_jsrsa.c and the DER
+ * forms wf_jsasn1.c. Messages follow node 24. */
+
+static const char *const k_curve_names[4] = { "", "P-256", "P-384", "P-521" };
+static const uint8_t k_pub_usages[A_COUNT] = { 0, 0, 0, 0, 0, 0, 0, 0,
+    U_VERIFY, U_VERIFY, U_ENCRYPT | U_WRAP, U_VERIFY, 0, U_VERIFY, 0 };
+static const uint8_t k_priv_usages[A_COUNT] = { 0, 0, 0, 0, 0, 0, 0, 0,
+    U_SIGN, U_SIGN, U_DECRYPT | U_UNWRAP, U_SIGN, U_DERIVEKEY | U_DERIVEBITS, U_SIGN, U_DERIVEKEY | U_DERIVEBITS };
+
+static int rsa_family(int a) { return a >= A_RSASSA && a <= A_RSAOAEP; }
+static int ec_family(int a) { return a == A_ECDSA || a == A_ECDH; }
+
+static pk_rsa g_rsa;
+static pk_key g_pk;
+static uint8_t g_der[2800], g_store[2800];
+
+static void pk_rnd(void *ctx, uint8_t *out, uint32_t n) { js_crypto_random((js_vm_t *)ctx, out, n); }
+
+static jv op_error(js_vm_t *vm) { return dom(vm, "OperationError", "The operation failed for an operation-specific reason"); }
+
+/* "Unsupported key usage for <alg> key" */
+static jv usage_error(js_vm_t *vm, int alg) {
+    char m[80];
+    int k = 0;
+    const char *a;
+    for (a = "Unsupported key usage for "; *a; a++) m[k++] = *a;
+    for (a = k_alg_names[alg]; *a; a++) m[k++] = *a;
+    for (a = " key"; *a; a++) m[k++] = *a;
+    m[k] = 0;
+    return dom(vm, "SyntaxError", m);
+}
+
+/* the namedCurve member: 1..3, 0 after a throw */
+static int named_curve(js_vm_t *vm, jv dict, const char *dname) {
+    jv v = member(vm, dict, "namedCurve", dname);
+    uint32_t s;
+    int c;
+    if (vm->ctl) return 0;
+    s = js_to_string(vm, v);
+    if (vm->ctl) return 0;
+    for (c = 1; c <= 3; c++) if (c_eq(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, k_curve_names[c])) return c;
+    dom(vm, "NotSupportedError", "Unrecognized namedCurve");
+    return 0;
+}
+
+/* a new public-key CryptoKey; the algorithm object gets the curve or the
+ * RSA members */
+static uint32_t pk_key_new(js_vm_t *vm, int alg, int aux, int type, int ext, int usages, const uint8_t *d, uint32_t n, const pk_rsa *rsa) {
+    uint32_t k = key_new(vm, alg, aux, 0, ext, usages, d, n), ao;
+    jv av;
+    if (!k) return 0;
+    JOBJ(vm, k)->x2 |= (uint32_t)type << 13;
+    av = js_get_c(vm, jv_obj(JOBJ(vm, k)->x1), "algorithm");
+    if (vm->ctl || av.t != JT_OBJ) return 0;
+    ao = av.a;
+    if (ec_family(alg)) js_define(vm, ao, KEY(vm, "namedCurve"), jv_str(KEY(vm, k_curve_names[aux])), P_DEFAULT);
+    if (rsa_family(alg) && rsa) {
+        uint32_t e = js_typed_new(vm, 1, bn_bytes(&rsa->e)), h = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object), l;
+        uint8_t *q;
+        if (!e || !h) return 0;
+        q = js_buffer_bytes(vm, jv_obj(e), &l);
+        if (q) bn_to_be(&rsa->e, q, l);
+        js_define(vm, h, KEY(vm, "name"), jv_str(KEY(vm, k_hash_names[aux])), P_DEFAULT);
+        js_define(vm, ao, KEY(vm, "modulusLength"), jv_int(bn_bits(&rsa->n)), P_DEFAULT);
+        js_define(vm, ao, KEY(vm, "publicExponent"), jv_obj(e), P_DEFAULT);
+        js_define(vm, ao, KEY(vm, "hash"), jv_obj(h), P_DEFAULT);
+    }
+    return k;
+}
+
+static uint32_t rsa_key_new(js_vm_t *vm, int alg, int hash, int ext, int usages, pk_rsa *r) {
+    uint32_t n = der_write_rsa(r, g_store, sizeof(g_store));
+    if (!n) { op_error(vm); return 0; }
+    return pk_key_new(vm, alg, hash, r->priv ? KT_PRIVATE : KT_PUBLIC, ext, usages, g_store, n, r);
+}
+
+static uint32_t pair_of(js_vm_t *vm, uint32_t pub, uint32_t priv) {
+    uint32_t o = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
+    if (!o || !pub || !priv) return 0;
+    js_define(vm, o, KEY(vm, "publicKey"), jv_obj(pub), P_DEFAULT);
+    js_define(vm, o, KEY(vm, "privateKey"), jv_obj(priv), P_DEFAULT);
+    return o;
+}
+
+/* generateKey for the public-key algorithms: a CryptoKeyPair */
+static jv pk_generate(js_vm_t *vm, int alg, jv dict, int ext, int usages) {
+    int curve = 0, hash = 0, pu, qu;
+    uint32_t bits = 0, pub, priv, o;
+    pk_bn e;
+    if (ec_family(alg)) {
+        curve = named_curve(vm, dict, "EcKeyGenParams");
+        if (!curve) return jv_undef();
+    } else if (rsa_family(alg)) {
+        jv l = member(vm, dict, "modulusLength", "RsaHashedKeyGenParams");
+        const uint8_t *eb;
+        uint32_t el;
+        if (vm->ctl) return jv_undef();
+        bits = js_to_uint32(vm, l);
+        if (vm->ctl) return jv_undef();
+        eb = bytes_member(vm, dict, "publicExponent", "RsaHashedKeyGenParams", 1, &el);
+        if (!eb) return jv_undef();
+        hash = hash_of(vm, dict, "RsaHashedKeyGenParams");
+        if (!hash) return jv_undef();
+        if (el > 8 || !bn_from_be(&e, eb, el)) return op_error(vm);
+    }
+    if (usages & ~(k_pub_usages[alg] | k_priv_usages[alg])) return usage_error(vm, alg);
+    pu = usages & k_pub_usages[alg];
+    qu = usages & k_priv_usages[alg];
+    if (!qu) return dom(vm, "SyntaxError", "Usages cannot be empty when creating a key.");
+    if (ec_family(alg)) {
+        int sz = ec_size(curve);
+        uint8_t st[200];
+        if (!ec_generate(curve, st, st + sz, pk_rnd, vm)) return op_error(vm);
+        pub = pk_key_new(vm, alg, curve, KT_PUBLIC, 1, pu, st + sz, (uint32_t)(2 * sz), 0);
+        priv = pk_key_new(vm, alg, curve, KT_PRIVATE, ext, qu, st, (uint32_t)(3 * sz), 0);
+        mset(st, 0, sizeof(st));
+    } else if (alg == A_ED25519 || alg == A_X25519) {
+        uint8_t st[64];
+        js_crypto_random(vm, st, 32);
+        if (alg == A_ED25519) ed25519_public(st + 32, st);
+        else x25519_base(st + 32, st);
+        pub = pk_key_new(vm, alg, 0, KT_PUBLIC, 1, pu, st + 32, 32, 0);
+        priv = pk_key_new(vm, alg, 0, KT_PRIVATE, ext, qu, st, 64, 0);
+        mset(st, 0, sizeof(st));
+    } else {
+        if (bits < 512) return dom(vm, "OperationError", "algorithm.modulusLength must be at least 512");
+        if (bits > PK_MAX_BITS || (bits & 1u)) return dom(vm, "OperationError", "algorithm.modulusLength must be even and at most 4096 (a guest bound)");
+        if (bn_bits(&e) < 2 || (bn_bits(&e) == 2 && e.d[0] < 3)) return dom(vm, "OperationError", "algorithm.publicExponent must be at least 3");
+        if (!bn_is_odd(&e)) return op_error(vm);
+        if (!rsa_generate(&g_rsa, (int)bits, &e, pk_rnd, vm)) return op_error(vm);
+        priv = rsa_key_new(vm, alg, hash, ext, qu, &g_rsa);
+        g_rsa.priv = 0;
+        pub = rsa_key_new(vm, alg, hash, 1, pu, &g_rsa);
+        mset((uint8_t *)&g_rsa, 0, sizeof(g_rsa));
+    }
+    o = pair_of(vm, pub, priv);
+    return o ? jv_obj(o) : jv_undef();
+}
+
+/* the JWK members of a key: a base64url member into out, its length or -1
+ * after a throw (0 when absent and not required) */
+static int jwk_bytes(js_vm_t *vm, jv jwk, const char *name, uint8_t *out, int cap, int required) {
+    uint32_t s;
+    int r = str_member(vm, jwk, name, &s), n;
+    if (r < 0) return -1;
+    if (r == 0) {
+        if (!required) return 0;
+        {
+            char m[48];
+            int k = 0;
+            const char *a;
+            for (a = "Invalid JWK \""; *a; a++) m[k++] = *a;
+            for (a = name; *a; a++) m[k++] = *a;
+            for (a = "\" Parameter"; *a; a++) m[k++] = *a;
+            m[k] = 0;
+            dom(vm, "DataError", m);
+        }
+        return -1;
+    }
+    n = b64u_decode(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, out, cap);
+    if (n < 0) { dom(vm, "DataError", "Invalid keyData"); return -1; }
+    return n;
+}
+
+static int jwk_bn(js_vm_t *vm, jv jwk, const char *name, pk_bn *v) {
+    static uint8_t b[PK_MAX_BITS / 8 + 8];
+    int n = jwk_bytes(vm, jwk, name, b, (int)sizeof(b), 1);
+    if (n < 0) return 0;
+    if (!bn_from_be(v, b, (uint32_t)n)) { dom(vm, "DataError", "Invalid keyData"); return 0; }
+    return 1;
+}
+
+/* the JWK "alg" of an RSA key (and Ed25519) */
+static const char *rsa_jwk_alg(int alg, int hash) {
+    static const char *const rs[5] = { "", "RS1", "RS256", "RS384", "RS512" };
+    static const char *const ps[5] = { "", "PS1", "PS256", "PS384", "PS512" };
+    static const char *const oa[5] = { "", "RSA-OAEP", "RSA-OAEP-256", "RSA-OAEP-384", "RSA-OAEP-512" };
+    if (alg == A_RSASSA) return rs[hash];
+    if (alg == A_RSAPSS) return ps[hash];
+    return oa[hash];
+}
+
+/* the common checks of a JWK (use, key_ops, ext); 0 after a throw */
+static int jwk_common(js_vm_t *vm, int alg, int ext, int usages, jv jwk) {
+    uint32_t s;
+    int r = str_member(vm, jwk, "use", &s);
+    if (r < 0) return 0;
+    if (r == 1 && usages) {
+        const char *want = (alg == A_RSAOAEP || alg == A_ECDH || alg == A_X25519) ? "enc" : "sig";
+        if (!c_eq(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, want)) { dom(vm, "DataError", "Invalid JWK \"use\" Parameter"); return 0; }
+    }
+    {
+        jv ops = js_get_c(vm, jwk, "key_ops");
+        if (vm->ctl) return 0;
+        if (ops.t != JT_UNDEF) {
+            int have = usages_of(vm, ops, "importKey", "jwk.key_ops");
+            if (have < 0) return 0;
+            if ((usages & have) != usages) { dom(vm, "DataError", "Key operations and usage mismatch"); return 0; }
+        }
+    }
+    {
+        jv e = js_get_c(vm, jwk, "ext");
+        if (vm->ctl) return 0;
+        if (e.t != JT_UNDEF && !js_truthy(vm, e) && ext) { dom(vm, "DataError", "JWK \"ext\" Parameter and extractable mismatch"); return 0; }
+    }
+    return 1;
+}
+
+/* the usages of an import against the key type; 0 after a throw */
+static int import_usages(js_vm_t *vm, int alg, int type, int usages) {
+    if (usages & ~(type == KT_PRIVATE ? k_priv_usages[alg] : k_pub_usages[alg])) { usage_error(vm, alg); return 0; }
+    if (type == KT_PRIVATE && !usages) { dom(vm, "SyntaxError", "Usages cannot be empty when importing a private key."); return 0; }
+    return 1;
+}
+
+static uint32_t import_pk_jwk(js_vm_t *vm, int alg, int aux, int ext, int usages, jv jwk) {
+    uint32_t s;
+    int r, priv;
+    const char *kty = rsa_family(alg) ? "RSA" : ec_family(alg) ? "EC" : "OKP";
+    if (jwk.t != JT_OBJ) { js_throw_err(vm, JE_TYPE, "The \"keyData\" argument must be of type object."); return 0; }
+    r = str_member(vm, jwk, "kty", &s);
+    if (r < 0) return 0;
+    if (r == 0 || !c_eq(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, kty)) { dom(vm, "DataError", "Invalid JWK \"kty\" Parameter"); return 0; }
+    {
+        jv dv = js_get_c(vm, jwk, "d");
+        if (vm->ctl) return 0;
+        priv = dv.t != JT_UNDEF;
+    }
+    if (!import_usages(vm, alg, priv ? KT_PRIVATE : KT_PUBLIC, usages)) return 0;
+    if (!jwk_common(vm, alg, ext, usages, jwk)) return 0;
+    if (!rsa_family(alg)) {
+        r = str_member(vm, jwk, "crv", &s);
+        if (r < 0) return 0;
+        if (r == 0 || !c_eq(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, ec_family(alg) ? k_curve_names[aux] : k_alg_names[alg])) {
+            dom(vm, "DataError", "JWK \"crv\" does not match the requested algorithm");
+            return 0;
+        }
+    }
+    if (ec_family(alg)) {
+        int sz = ec_size(aux);
+        uint8_t st[200], xy[132];
+        if (jwk_bytes(vm, jwk, "x", st + sz, sz + 1, 1) != sz) { if (!vm->ctl) dom(vm, "DataError", "Invalid keyData"); return 0; }
+        if (jwk_bytes(vm, jwk, "y", st + 2 * sz, sz + 1, 1) != sz) { if (!vm->ctl) dom(vm, "DataError", "Invalid keyData"); return 0; }
+        if (!ec_point_valid(aux, st + sz)) { dom(vm, "DataError", "Invalid keyData"); return 0; }
+        if (priv) {
+            uint32_t k;
+            int i, diff = 0;
+            if (jwk_bytes(vm, jwk, "d", st, sz + 1, 1) != sz) { if (!vm->ctl) dom(vm, "DataError", "Invalid keyData"); return 0; }
+            if (!ec_public(aux, st, xy)) { dom(vm, "DataError", "Invalid keyData"); return 0; }
+            for (i = 0; i < 2 * sz; i++) diff |= xy[i] ^ st[sz + i];
+            if (diff) { dom(vm, "DataError", "Invalid keyData"); return 0; }
+            k = pk_key_new(vm, alg, aux, KT_PRIVATE, ext, usages, st, (uint32_t)(3 * sz), 0);
+            mset(st, 0, sizeof(st));
+            return k;
+        }
+        return pk_key_new(vm, alg, aux, KT_PUBLIC, ext, usages, st + sz, (uint32_t)(2 * sz), 0);
+    }
+    if (!rsa_family(alg)) {
+        uint8_t st[64], pub[32];
+        int i, diff = 0;
+        uint32_t k;
+        if (alg == A_ED25519) {
+            r = str_member(vm, jwk, "alg", &s);
+            if (r < 0) return 0;
+            if (r == 1 && !c_eq(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, "Ed25519") && !c_eq(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, "EdDSA")) {
+                dom(vm, "DataError", "JWK \"alg\" does not match the requested algorithm");
+                return 0;
+            }
+        }
+        if (jwk_bytes(vm, jwk, "x", st + 32, 33, 1) != 32) { if (!vm->ctl) dom(vm, "DataError", "Invalid keyData"); return 0; }
+        if (!priv) return pk_key_new(vm, alg, 0, KT_PUBLIC, ext, usages, st + 32, 32, 0);
+        if (jwk_bytes(vm, jwk, "d", st, 33, 1) != 32) { if (!vm->ctl) dom(vm, "DataError", "Invalid keyData"); return 0; }
+        if (alg == A_ED25519) ed25519_public(pub, st);
+        else x25519_base(pub, st);
+        for (i = 0; i < 32; i++) diff |= pub[i] ^ st[32 + i];
+        if (diff) { dom(vm, "DataError", "Invalid keyData"); return 0; }
+        k = pk_key_new(vm, alg, 0, KT_PRIVATE, ext, usages, st, 64, 0);
+        mset(st, 0, sizeof(st));
+        return k;
+    }
+    /* RSA */
+    r = str_member(vm, jwk, "alg", &s);
+    if (r < 0) return 0;
+    if (r == 1 && !c_eq(JSTR(vm, s)->s, (int)JSTR(vm, s)->len, rsa_jwk_alg(alg, aux))) {
+        dom(vm, "DataError", "JWK \"alg\" does not match the requested algorithm");
+        return 0;
+    }
+    mset((uint8_t *)&g_rsa, 0, sizeof(g_rsa));
+    if (!jwk_bn(vm, jwk, "n", &g_rsa.n) || !jwk_bn(vm, jwk, "e", &g_rsa.e)) return 0;
+    if (!rsa_check(&g_rsa)) { dom(vm, "DataError", "Invalid keyData"); return 0; }
+    if (priv) {
+        jv oth = js_get_c(vm, jwk, "oth");
+        if (vm->ctl) return 0;
+        if (oth.t != JT_UNDEF) { dom(vm, "NotSupportedError", "Multi-prime RSA keys are not supported"); return 0; }
+        if (!jwk_bn(vm, jwk, "d", &g_rsa.d) || !jwk_bn(vm, jwk, "p", &g_rsa.p) || !jwk_bn(vm, jwk, "q", &g_rsa.q)) return 0;
+        if (!rsa_complete(&g_rsa)) { dom(vm, "DataError", "Invalid keyData"); return 0; }
+    }
+    {
+        uint32_t k = rsa_key_new(vm, alg, aux, ext, usages, &g_rsa);
+        mset((uint8_t *)&g_rsa, 0, sizeof(g_rsa));
+        return k;
+    }
+}
+
+/* importKey for the public-key algorithms: fmt 1 raw, 2 jwk, 3 spki, 4 pkcs8 */
+static uint32_t pk_import(js_vm_t *vm, int fmt, int alg, jv dict, int ext, int usages, jv data) {
+    int aux = 0, type = fmt == 4 ? KT_PRIVATE : KT_PUBLIC, want;
+    const uint8_t *d;
+    uint32_t n;
+    if (ec_family(alg)) {
+        aux = named_curve(vm, dict, "EcKeyImportParams");
+        if (!aux) return 0;
+    } else if (rsa_family(alg)) {
+        aux = hash_of(vm, dict, "RsaHashedImportParams");
+        if (!aux) return 0;
+    }
+    if (fmt == 2) return import_pk_jwk(vm, alg, aux, ext, usages, data);
+    if (fmt == 1 && rsa_family(alg)) {
+        char m[64];
+        int k = 0;
+        const char *a;
+        for (a = "Unable to import "; *a; a++) m[k++] = *a;
+        for (a = k_alg_names[alg]; *a; a++) m[k++] = *a;
+        for (a = " using raw format"; *a; a++) m[k++] = *a;
+        m[k] = 0;
+        dom(vm, "NotSupportedError", m);
+        return 0;
+    }
+    if (!import_usages(vm, alg, type, usages)) return 0;
+    d = data_arg(vm, data, "importKey", "2nd", &n);
+    if (!d) return 0;
+    if (fmt == 1) {
+        uint8_t xy[132];
+        if (ec_family(alg)) {
+            if (!ec_decode_point(aux, d, n, xy)) { dom(vm, "DataError", "Invalid keyData"); return 0; }
+            return pk_key_new(vm, alg, aux, KT_PUBLIC, ext, usages, xy, (uint32_t)(2 * ec_size(aux)), 0);
+        }
+        if (n != 32) { dom(vm, "DataError", "Invalid keyData"); return 0; }
+        return pk_key_new(vm, alg, 0, KT_PUBLIC, ext, usages, d, 32, 0);
+    }
+    mset((uint8_t *)&g_pk, 0, sizeof(g_pk));
+    g_pk.rsa = &g_rsa;
+    if (n > sizeof(g_der)) { dom(vm, "DataError", "Invalid keyData"); return 0; }
+    mcpy(g_der, d, n);
+    if (!(fmt == 3 ? der_parse_spki(g_der, n, &g_pk) : der_parse_pkcs8(g_der, n, &g_pk))) { dom(vm, "DataError", "Invalid keyData"); return 0; }
+    want = rsa_family(alg) ? PKT_RSA : ec_family(alg) ? PKT_EC : alg == A_ED25519 ? PKT_ED25519 : PKT_X25519;
+    if (g_pk.type != want) { dom(vm, "DataError", "Invalid key type"); return 0; }
+    if (want == PKT_EC && g_pk.curve != aux) { dom(vm, "DataError", "Named curve mismatch"); return 0; }
+    if (want == PKT_RSA) {
+        uint32_t k = rsa_key_new(vm, alg, aux, ext, usages, &g_rsa);
+        mset((uint8_t *)&g_rsa, 0, sizeof(g_rsa));
+        return k;
+    }
+    {
+        uint8_t st[200];
+        uint32_t k, l = 0;
+        if (type == KT_PRIVATE) { mcpy(st, g_pk.d, g_pk.dlen); l = g_pk.dlen; }
+        mcpy(st + l, g_pk.pub, g_pk.publen);
+        k = pk_key_new(vm, alg, aux, type, ext, usages, st, l + g_pk.publen, 0);
+        mset(st, 0, sizeof(st));
+        mset((uint8_t *)&g_pk, 0, sizeof(g_pk));
+        return k;
+    }
+}
+
+/* "Unable to export <alg> <type> key using raw format" */
+static jv raw_export_error(js_vm_t *vm, int alg, int type) {
+    char m[96];
+    int k = 0;
+    const char *a;
+    for (a = "Unable to export "; *a; a++) m[k++] = *a;
+    for (a = k_alg_names[alg]; *a; a++) m[k++] = *a;
+    for (a = type == KT_PRIVATE ? " private" : " public"; *a; a++) m[k++] = *a;
+    for (a = " key using raw format"; *a; a++) m[k++] = *a;
+    m[k] = 0;
+    return dom(vm, "NotSupportedError", m);
+}
+
+static void put_b64(js_vm_t *vm, uint32_t o, const char *name, const uint8_t *d, uint32_t n) {
+    uint32_t s = b64u_encode(vm, d, n);
+    if (s) js_define(vm, o, KEY(vm, name), jv_str(s), P_DEFAULT);
+}
+
+static void put_bn(js_vm_t *vm, uint32_t o, const char *name, const pk_bn *v) {
+    static uint8_t b[PK_MAX_BITS / 8 + 8];
+    uint32_t n = bn_bytes(v);
+    if (!n) { b[0] = 0; n = 1; } else bn_to_be(v, b, n);
+    put_b64(vm, o, name, b, n);
+}
+
+/* exportKey for the public-key algorithms */
+static jv pk_export(js_vm_t *vm, int fmt, jv key) {
+    uint32_t x = JOBJ(vm, key.a)->x2, n, o;
+    int alg = K_ALG(x), type = K_TYPE(x), aux = K_HASH(x), i;
+    uint8_t *d = key_bytes(vm, key, &n);
+    if (!(x & K_EXT)) return dom(vm, "InvalidAccessError", "key is not extractable");
+    if (!d) return op_error(vm);
+    if (fmt == 1) {
+        if (type == KT_PRIVATE || rsa_family(alg)) return raw_export_error(vm, alg, type);
+        if (ec_family(alg)) {
+            uint8_t pt[134];
+            pt[0] = 4;
+            mcpy(pt + 1, d, n);
+            o = abuf_of(vm, pt, n + 1);
+        } else o = abuf_of(vm, d, n);
+        return o ? jv_obj(o) : jv_undef();
+    }
+    if (fmt == 3 && type != KT_PUBLIC) return dom(vm, "InvalidAccessError", "Key must be a public key");
+    if (fmt == 4 && type != KT_PRIVATE) return dom(vm, "InvalidAccessError", "Key must be a private key");
+    if (rsa_family(alg) && !der_parse_rsa(d, n, &g_rsa)) return op_error(vm);
+    if (fmt >= 3) {
+        uint32_t l;
+        mset((uint8_t *)&g_pk, 0, sizeof(g_pk));
+        g_pk.priv = type == KT_PRIVATE;
+        g_pk.rsa = &g_rsa;
+        g_pk.type = rsa_family(alg) ? PKT_RSA : ec_family(alg) ? PKT_EC : alg == A_ED25519 ? PKT_ED25519 : PKT_X25519;
+        g_pk.curve = aux;
+        if (ec_family(alg)) {
+            uint32_t sz = (uint32_t)ec_size(aux), off = g_pk.priv ? sz : 0;
+            if (g_pk.priv) { mcpy(g_pk.d, d, sz); g_pk.dlen = sz; }
+            mcpy(g_pk.pub, d + off, 2 * sz);
+            g_pk.publen = 2 * sz;
+        } else if (!rsa_family(alg)) {
+            uint32_t off = g_pk.priv ? 32 : 0;
+            if (g_pk.priv) { mcpy(g_pk.d, d, 32); g_pk.dlen = 32; }
+            mcpy(g_pk.pub, d + off, 32);
+            g_pk.publen = 32;
+        }
+        l = fmt == 3 ? der_write_spki(&g_pk, g_der, sizeof(g_der)) : der_write_pkcs8(&g_pk, g_der, sizeof(g_der));
+        mset((uint8_t *)&g_pk, 0, sizeof(g_pk));
+        mset((uint8_t *)&g_rsa, 0, sizeof(g_rsa));
+        if (!l) return op_error(vm);
+        o = abuf_of(vm, g_der, l);
+        mset(g_der, 0, l);
+        return o ? jv_obj(o) : jv_undef();
+    }
+    /* jwk, in node's member order */
+    {
+        uint32_t ops = js_array_new(vm, 8);
+        o = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
+        if (!o || !ops) return jv_undef();
+        for (i = 0; i < 8; i++) if (K_USAGES(x) & (1 << i)) js_array_push(vm, ops, jv_str(KEY(vm, k_usage_names[i])));
+        js_define(vm, o, KEY(vm, "key_ops"), jv_obj(ops), P_DEFAULT);
+        js_define(vm, o, KEY(vm, "ext"), jv_bool(1), P_DEFAULT);
+        if (rsa_family(alg)) {
+            js_define(vm, o, KEY(vm, "alg"), jv_str(KEY(vm, rsa_jwk_alg(alg, aux))), P_DEFAULT);
+            js_define(vm, o, KEY(vm, "kty"), jv_str(KEY(vm, "RSA")), P_DEFAULT);
+            put_bn(vm, o, "n", &g_rsa.n);
+            put_bn(vm, o, "e", &g_rsa.e);
+            if (type == KT_PRIVATE) {
+                put_bn(vm, o, "d", &g_rsa.d);
+                put_bn(vm, o, "p", &g_rsa.p);
+                put_bn(vm, o, "q", &g_rsa.q);
+                put_bn(vm, o, "dp", &g_rsa.dp);
+                put_bn(vm, o, "dq", &g_rsa.dq);
+                put_bn(vm, o, "qi", &g_rsa.qi);
+            }
+            mset((uint8_t *)&g_rsa, 0, sizeof(g_rsa));
+        } else if (ec_family(alg)) {
+            uint32_t sz = (uint32_t)ec_size(aux), off = type == KT_PRIVATE ? sz : 0;
+            js_define(vm, o, KEY(vm, "kty"), jv_str(KEY(vm, "EC")), P_DEFAULT);
+            put_b64(vm, o, "x", d + off, sz);
+            put_b64(vm, o, "y", d + off + sz, sz);
+            js_define(vm, o, KEY(vm, "crv"), jv_str(KEY(vm, k_curve_names[aux])), P_DEFAULT);
+            if (type == KT_PRIVATE) put_b64(vm, o, "d", d, sz);
+        } else {
+            uint32_t off = type == KT_PRIVATE ? 32 : 0;
+            if (alg == A_ED25519) js_define(vm, o, KEY(vm, "alg"), jv_str(KEY(vm, "Ed25519")), P_DEFAULT);
+            js_define(vm, o, KEY(vm, "kty"), jv_str(KEY(vm, "OKP")), P_DEFAULT);
+            js_define(vm, o, KEY(vm, "crv"), jv_str(KEY(vm, k_alg_names[alg])), P_DEFAULT);
+            put_b64(vm, o, "x", d + off, 32);
+            if (type == KT_PRIVATE) put_b64(vm, o, "d", d, 32);
+        }
+        return jv_obj(o);
+    }
+}
+
+static int digest_of(int hash, const uint8_t *d, uint32_t n, uint8_t *out) {
+    js_hash_t h;
+    js_hash_init(&h, hash);
+    js_hash_update(&h, d, n);
+    return js_hash_final(&h, out);
+}
+
+/* sign (sig 0) or verify for ECDSA, Ed25519, RSASSA-PKCS1-v1_5, RSA-PSS */
+static jv pk_sign(js_vm_t *vm, int alg, jv dict, jv key, const uint8_t *d, uint32_t n, const uint8_t *sig, uint32_t sl, int verify) {
+    uint32_t x = JOBJ(vm, key.a)->x2, kl, o;
+    uint8_t *kd = key_bytes(vm, key, &kl), dig[64], out[PK_MAX_BITS / 8];
+    int aux = K_HASH(x), hash = aux, ok = 0;
+    uint32_t salt = 0;
+    if (alg == A_ECDSA) {
+        hash = hash_of(vm, dict, "EcdsaParams");
+        if (!hash) return jv_undef();
+    } else if (alg == A_RSAPSS) {
+        jv sv = member(vm, dict, "saltLength", "RsaPssParams");
+        if (vm->ctl) return jv_undef();
+        salt = js_to_uint32(vm, sv);
+        if (vm->ctl) return jv_undef();
+    }
+    if (!kd) return op_error(vm);
+    if (alg == A_ED25519) {
+        if (verify) return jv_bool(sl == 64 && ed25519_verify(sig, d, n, kd));
+        ed25519_sign(out, d, n, kd, kd + 32);
+        o = abuf_of(vm, out, 64);
+        return o ? jv_obj(o) : jv_undef();
+    }
+    digest_of(hash, d, n, dig);
+    if (alg == A_ECDSA) {
+        int sz = ec_size(aux);
+        if (verify) return jv_bool(sl == (uint32_t)(2 * sz) && ecdsa_verify(aux, kd, dig, (uint32_t)js_hash_size(hash), sig, sl));
+        if (!ecdsa_sign(aux, kd, dig, (uint32_t)js_hash_size(hash), out, pk_rnd, vm)) return op_error(vm);
+        o = abuf_of(vm, out, (uint32_t)(2 * sz));
+        return o ? jv_obj(o) : jv_undef();
+    }
+    if (!der_parse_rsa(kd, kl, &g_rsa)) return op_error(vm);
+    if (verify) {
+        ok = alg == A_RSASSA ? rsa_pkcs1_verify(&g_rsa, hash, dig, sig, sl) : rsa_pss_verify(&g_rsa, hash, dig, salt, sig, sl);
+        mset((uint8_t *)&g_rsa, 0, sizeof(g_rsa));
+        return jv_bool(ok);
+    }
+    ok = alg == A_RSASSA ? rsa_pkcs1_sign(&g_rsa, hash, dig, out) : rsa_pss_sign(&g_rsa, hash, dig, salt, out, pk_rnd, vm);
+    kl = (uint32_t)rsa_bytes(&g_rsa);
+    mset((uint8_t *)&g_rsa, 0, sizeof(g_rsa));
+    if (!ok) return op_error(vm);
+    o = abuf_of(vm, out, kl);
+    return o ? jv_obj(o) : jv_undef();
+}
+
+/* RSA-OAEP encrypt (dir 0) or decrypt */
+static jv pk_crypt(js_vm_t *vm, jv dict, jv key, const uint8_t *d, uint32_t n, int dir) {
+    uint32_t x = JOBJ(vm, key.a)->x2, kl, ll, o;
+    uint8_t *kd = key_bytes(vm, key, &kl);
+    static uint8_t out[PK_MAX_BITS / 8];
+    const uint8_t *label = bytes_member(vm, dict, "label", "RsaOaepParams", 0, &ll);
+    int r;
+    if (!label) return jv_undef();
+    if (!kd || !der_parse_rsa(kd, kl, &g_rsa)) return op_error(vm);
+    if (dir == 0) r = rsa_oaep_encrypt(&g_rsa, K_HASH(x), label, ll, d, n, out, pk_rnd, vm) ? rsa_bytes(&g_rsa) : -1;
+    else r = rsa_oaep_decrypt(&g_rsa, K_HASH(x), label, ll, d, n, out);
+    mset((uint8_t *)&g_rsa, 0, sizeof(g_rsa));
+    if (r < 0) return op_error(vm);
+    o = abuf_of(vm, out, (uint32_t)r);
+    mset(out, 0, sizeof(out));
+    return o ? jv_obj(o) : jv_undef();
+}
+
+/* ECDH / X25519 deriveBits: the shared secret, cut to lenv bits */
+static jv pk_derive(js_vm_t *vm, int alg, jv dict, jv key, jv lenv) {
+    jv pubv = member(vm, dict, "public", "EcdhKeyDeriveParams");
+    uint32_t x = JOBJ(vm, key.a)->x2, px, kl, pl, full, bits, o;
+    uint8_t *kd, *pd, sec[66];
+    if (vm->ctl) return jv_undef();
+    if (!is_key(vm, pubv)) return js_throw_err(vm, JE_TYPE, "Failed to normalize algorithm: public in passed algorithm is not of type CryptoKey.");
+    px = JOBJ(vm, pubv.a)->x2;
+    if (K_TYPE(px) != KT_PUBLIC) return dom(vm, "InvalidAccessError", "algorithm.public must be a public key");
+    if (K_ALG(px) != alg) return dom(vm, "InvalidAccessError", "key algorithm mismatch");
+    if (alg == A_ECDH && K_HASH(px) != K_HASH(x)) return dom(vm, "InvalidAccessError", "Named curve mismatch");
+    kd = key_bytes(vm, key, &kl);
+    pd = key_bytes(vm, pubv, &pl);
+    if (!kd || !pd) return op_error(vm);
+    if (alg == A_ECDH) {
+        full = (uint32_t)ec_size(K_HASH(x));
+        if (!ecdh_shared(K_HASH(x), kd, pd, sec)) return op_error(vm);
+    } else {
+        int i, z = 0;
+        full = 32;
+        x25519(sec, kd, pd);
+        for (i = 0; i < 32; i++) z |= sec[i];
+        if (!z) return op_error(vm);
+    }
+    if (lenv.t == JT_NULL || lenv.t == JT_UNDEF) bits = full * 8u;
+    else {
+        bits = js_to_uint32(vm, lenv);
+        if (vm->ctl) return jv_undef();
+    }
+    if (bits > full * 8u) { mset(sec, 0, sizeof(sec)); return dom(vm, "OperationError", "derived bit length is too small"); }
+    if (bits & 7u) sec[bits / 8u] &= (uint8_t)(0xFFu << (8u - (bits & 7u)));
+    o = abuf_of(vm, sec, (bits + 7u) / 8u);
+    mset(sec, 0, sizeof(sec));
+    return o ? jv_obj(o) : jv_undef();
+}
+
 /* ---- the methods ---- */
 
 static int is_subtle(js_vm_t *vm, jv v) { return v.t == JT_OBJ && JOBJ(vm, v.a)->cls == JS_CLASS_CRYPTO && JOBJ(vm, v.a)->x0 == 1; }
@@ -1126,7 +1738,7 @@ static jv m_crypt(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     d = data_arg(vm, argv[2], op, "3rd", &n);
     if (!d) return rejected(vm, p);
     if (!key_ok(vm, argv[1], alg, m ? U_DECRYPT : U_ENCRYPT)) return rejected(vm, p);
-    r = aes_crypt(vm, alg, dict, argv[1], d, n, (int)m);
+    r = alg == A_RSAOAEP ? pk_crypt(vm, dict, argv[1], d, n, (int)m) : aes_crypt(vm, alg, dict, argv[1], d, n, (int)m);
     return resolved(vm, p, r);
 }
 
@@ -1153,6 +1765,7 @@ static jv m_sign(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     d = data_arg(vm, argv[m ? 3 : 2], op, m ? "4th" : "3rd", &n);
     if (!d) return rejected(vm, p);
     if (!key_ok(vm, argv[1], alg, m ? U_VERIFY : U_SIGN)) return rejected(vm, p);
+    if (pk_alg(alg)) return resolved(vm, p, pk_sign(vm, alg, dict, argv[1], d, n, sig, sl, (int)m));
     kd = key_bytes(vm, argv[1], &kl);
     hmac_init(&h, K_HASH(JOBJ(vm, argv[1].a)->x2), kd ? kd : (const uint8_t *)"", kd ? kl : 0);
     hl = hmac_run(&h, d, n, 0, 0, mac);
@@ -1182,6 +1795,7 @@ static jv m_generate(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     ext = bool_arg(vm, argv[1]);
     usages = usages_of(vm, argv[2], "generateKey", "3rd");
     if (usages < 0) return rejected(vm, p);
+    if (pk_alg(alg)) return resolved(vm, p, pk_generate(vm, alg, dict, ext, usages));
     if (usages & ~k_allowed[alg]) {
         import_raw(vm, alg, dict, ext, usages, (const uint8_t *)"", 0, 0);
         return rejected(vm, p);
@@ -1213,7 +1827,11 @@ static jv m_import(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     ext = bool_arg(vm, argv[3]);
     usages = usages_of(vm, argv[4], "importKey", "5th");
     if (usages < 0) return rejected(vm, p);
-    if (fmt == 3) { dom(vm, "NotSupportedError", "Unable to import a secret key in this format"); return rejected(vm, p); }
+    if (pk_alg(alg)) {
+        k = pk_import(vm, fmt, alg, dict, ext, usages, argv[1]);
+        return k ? resolved(vm, p, jv_obj(k)) : rejected(vm, p);
+    }
+    if (fmt >= 3) { dom(vm, "NotSupportedError", "Unable to import a secret key in this format"); return rejected(vm, p); }
     if (fmt == 1) {
         const uint8_t *d = data_arg(vm, argv[1], "importKey", "2nd", &n);
         if (!d) return rejected(vm, p);
@@ -1293,7 +1911,8 @@ static jv m_derive_bits(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     if (!alg) return rejected(vm, p);
     if (!is_key(vm, argv[1])) { key_arg_err(vm, "deriveBits", "2nd"); return rejected(vm, p); }
     if (!key_ok(vm, argv[1], alg, U_DERIVEBITS)) return rejected(vm, p);
-    r = derive(vm, alg, dict, argv[1], argc > 2 ? argv[2] : jv_null());
+    if (pk_alg(alg)) r = pk_derive(vm, alg, dict, argv[1], argc > 2 ? argv[2] : jv_null());
+    else r = derive(vm, alg, dict, argv[1], argc > 2 ? argv[2] : jv_null());
     return resolved(vm, p, r);
 }
 
@@ -1319,7 +1938,8 @@ static jv m_derive_key(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     bits = key_length(vm, kalg, kdict, &hash);
     if (!bits) return rejected(vm, p);
     if (bits > KEY_MAX * 8u) { dom(vm, "OperationError", "The key is too long for the guest (4096 bits at most)"); return rejected(vm, p); }
-    r = derive(vm, alg, dict, argv[1], jv_int((int32_t)(((bits + 7u) / 8u) * 8u)));
+    if (pk_alg(alg)) r = pk_derive(vm, alg, dict, argv[1], jv_int((int32_t)(((bits + 7u) / 8u) * 8u)));
+    else r = derive(vm, alg, dict, argv[1], jv_int((int32_t)(((bits + 7u) / 8u) * 8u)));
     if (vm->ctl) return rejected(vm, p);
     {
         uint32_t len;
@@ -1386,7 +2006,8 @@ static jv m_wrap(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         kw_wrap(&a, d, n, abuf_ptr(vm, o));
         return resolved(vm, p, jv_obj(o));
     }
-    r = aes_crypt(vm, alg, dict, argv[2], d, n, 0);
+    if (alg == A_RSAOAEP) r = pk_crypt(vm, dict, argv[2], d, n, 0);
+    else r = aes_crypt(vm, alg, dict, argv[2], d, n, 0);
     return resolved(vm, p, r);
 }
 
@@ -1432,10 +2053,14 @@ static jv m_unwrap(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         }
         plain = jv_obj(o);
     } else {
-        plain = aes_crypt(vm, alg, dict, argv[2], d, n, 1);
+        plain = alg == A_RSAOAEP ? pk_crypt(vm, dict, argv[2], d, n, 1) : aes_crypt(vm, alg, dict, argv[2], d, n, 1);
         if (vm->ctl) return rejected(vm, p);
     }
-    if (fmt == 3) { dom(vm, "NotSupportedError", "Unable to import a secret key in this format"); return rejected(vm, p); }
+    if (pk_alg(kalg) && fmt != 2) {
+        k = pk_import(vm, fmt, kalg, kdict, ext, usages, plain);
+        return k ? resolved(vm, p, jv_obj(k)) : rejected(vm, p);
+    }
+    if (fmt >= 3) { dom(vm, "NotSupportedError", "Unable to import a secret key in this format"); return rejected(vm, p); }
     if (fmt == 1) {
         uint32_t len;
         uint8_t *b = js_buffer_bytes(vm, plain, &len);
@@ -1453,7 +2078,7 @@ static jv m_unwrap(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
             dom(vm, "DataError", "The provided data is not a JSON Web Key");
             return rejected(vm, p);
         }
-        k = import_jwk(vm, kalg, kdict, ext, usages, jwk);
+        k = pk_alg(kalg) ? pk_import(vm, 2, kalg, kdict, ext, usages, jwk) : import_jwk(vm, kalg, kdict, ext, usages, jwk);
     }
     return k ? resolved(vm, p, jv_obj(k)) : rejected(vm, p);
 }
