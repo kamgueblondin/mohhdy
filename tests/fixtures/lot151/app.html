@@ -1,0 +1,60 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Lot 151 js</title></head>
+<body>
+<p id="o">js151 wait</p>
+<script>
+var out = document.getElementById('o'), enc = new TextEncoder();
+function hex(buf, n) {
+  return Array.from(new Uint8Array(buf).slice(0, n), function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+}
+// streams: bytes (an e-acute split over two chunks) through TextDecoderStream
+// and an upper-casing TransformStream
+var streams = (function () {
+  var src = new ReadableStream({ start: function (c) { c.enqueue(new Uint8Array([0x61, 0xc3])); c.enqueue(new Uint8Array([0xa9, 0x62])); c.close(); } });
+  var up = new TransformStream({ transform: function (ch, c) { c.enqueue(ch.toUpperCase()); } });
+  var r = src.pipeThrough(new TextDecoderStream()).pipeThrough(up).getReader(), acc = [];
+  function step() {
+    return r.read().then(function (x) { if (x.done) return encodeURIComponent(acc.join('+')); acc.push(x.value); return step(); });
+  }
+  return step();
+})();
+// Blob.stream and Response.body
+var blobStream = new Response(new Blob(['xy', 'z']).stream()).text().then(function (t) {
+  var res = new Response('q');
+  return 'blob ' + t + ' ' + (res.body instanceof ReadableStream) + ' ' + res.bodyUsed;
+});
+// Response.formData: urlencoded and multipart
+var fd = new FormData();
+fd.append('k', 'v1');
+fd.append('f', new Blob(['hi'], { type: 'text/plain' }), 'a.txt');
+var form = new Response(fd).formData().then(function (g) {
+  var f = g.get('f');
+  return new Response('a=1&b=x+y', { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }).formData()
+    .then(function (u) { return 'form ' + g.get('k') + ' ' + f.name + ' ' + f.size + ' ' + u.get('b'); });
+});
+// SubtleCrypto: HMAC-SHA-256 and AES-GCM round trip
+var subtle = crypto.subtle.importKey('raw', enc.encode('key'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  .then(function (k) { return crypto.subtle.sign('HMAC', k, enc.encode('The quick brown fox jumps over the lazy dog')); })
+  .then(function (mac) {
+    var iv = new Uint8Array(12);
+    return crypto.subtle.importKey('raw', new Uint8Array(16), 'AES-GCM', false, ['encrypt', 'decrypt']).then(function (k) {
+      return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, k, enc.encode('mohhdy')).then(function (ct) {
+        return crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, k, ct).then(function (pt) {
+          return 'hmac ' + hex(mac, 4) + ' gcm ' + ct.byteLength + ' ' + new TextDecoder().decode(pt);
+        });
+      });
+    });
+  });
+// Intl time zones
+var d = new Date(Date.UTC(2026, 6, 1, 12, 0));
+var tz = 'tz ' + new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', timeZoneName: 'short' }).format(d) +
+  ' ' + new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' }).format(d) +
+  ' ' + new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', timeStyle: 'short' }).format(d);
+Promise.all([streams, blobStream, form, subtle]).then(function (r) {
+  var line = 'js151 stream ' + r[0] + ' ' + r[1] + ' ' + r[2] + ' ' + r[3] + ' ' + tz;
+  out.textContent = line;
+  console.log(line);
+}, function (e) { out.textContent = 'js151 fail ' + e; console.log('js151 fail ' + e); });
+</script>
+<p>end151</p>
+</body></html>

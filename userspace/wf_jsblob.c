@@ -36,7 +36,8 @@
  * are delivered as one microtask after the call, not as tasks of the
  * file reading task source (a promise reaction queued in the same
  * script runs before them in browsers only when it is queued first);
- * Blob.stream() and ReadableStream are not there; endings: "native"
+ * Blob.stream() (Lot 151) is a ReadableStream of one Uint8Array
+ * chunk (node: one per part; wf_jsstream.c); endings: "native"
  * is accepted and leaves line ends as they are (the guest is a Unix).
  *
  * Bounds: a blob is one ArrayBuffer (1 MiB, wf_jstyped.c), at most 256
@@ -113,6 +114,32 @@ uint32_t js_blob_new(js_vm_t *vm, const uint8_t *d, uint32_t n, const char *type
     JOBJ(vm, o)->x1 = type ? norm_type(vm, type, tl) : vm->s_empty;
     JOBJ(vm, o)->x2 = 0;
     return o;
+}
+
+/* Lot 151: a File of the bytes of a blob (shared: blobs are immutable)
+ * with a name and a type string ref (FormData entries, multipart
+ * parts); lastModified is now; 0 after a throw */
+uint32_t js_file_new(js_vm_t *vm, jv blob, uint32_t name, uint32_t type) {
+    uint32_t o, rec;
+    if (!js_is_blob(vm, blob)) return 0;
+    rec = js_obj_new(vm, JS_CLASS_OBJECT, 0);
+    if (!rec) return 0;
+    js_define(vm, rec, KEY(vm, "name"), jv_str(name), P_DEFAULT);
+    js_define(vm, rec, KEY(vm, "lastModified"), jv_num(jf_from_u64(((uint64_t)vm->date_now_hi << 32) | vm->date_now_lo)), P_DEFAULT);
+    o = js_obj_new(vm, JS_CLASS_BLOB, vm->p_file);
+    if (!o) return 0;
+    JOBJ(vm, o)->x0 = JOBJ(vm, blob.a)->x0;
+    JOBJ(vm, o)->x1 = type ? type : vm->s_empty;
+    JOBJ(vm, o)->x2 = rec;
+    return o;
+}
+
+/* Lot 151: the name of a File, 0 for a plain Blob */
+uint32_t js_file_name(js_vm_t *vm, jv v) {
+    jv n;
+    if (!js_is_blob(vm, v) || !JOBJ(vm, v.a)->x2) return 0;
+    n = js_get_c(vm, jv_obj(JOBJ(vm, v.a)->x2), "name");
+    return n.t == JT_STR ? n.a : 0;
 }
 
 /* the bytes of the parts (strings as UTF-8, BufferSources, blobs) into
@@ -267,6 +294,10 @@ static jv blob_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         if (!o) return jv_undef();
         JOBJ(vm, o)->x1 = t;
         return jv_obj(o);
+    }
+    if (m == 4) {                                   /* Lot 151: stream() */
+        uint32_t st = js_rstream_of_bytes(vm, jv_obj(JOBJ(vm, thisv.a)->x0));
+        return st ? jv_obj(st) : jv_undef();
     }
     p = js_promise_new(vm);
     if (!p) return jv_undef();
@@ -708,6 +739,7 @@ int js_blob_init(js_vm_t *vm) {
     js_def_native(vm, vm->p_blob, "text", blob_method, 0, 1);
     js_def_native(vm, vm->p_blob, "arrayBuffer", blob_method, 0, 2);
     js_def_native(vm, vm->p_blob, "bytes", blob_method, 0, 3);
+    js_def_native(vm, vm->p_blob, "stream", blob_method, 0, 4);
     c = ctor(vm, "FileReader", freader_ctor, 0, 0, vm->p_freader);
     if (!c) return -1;
     {

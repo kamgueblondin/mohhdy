@@ -25,9 +25,11 @@
  * hashes are here (the TLS ones of wf_sha512.c pull the network code
  * in; the JS engine stays standalone).
  *
- * Not done (docs/lot150_plan.md): the rest of SubtleCrypto (encrypt,
- * sign, importKey, deriveBits...), CryptoKey, the secure-context gate
- * (crypto.subtle is there on http pages too). Freestanding C, no libc. */
+ * Lot 151: the secret-key methods of SubtleCrypto (encrypt, sign,
+ * importKey, deriveBits...) and CryptoKey are in wf_jssubtle.c, which
+ * uses the streaming form of these hashes (js_hash_*). Not done: the
+ * secure-context gate (crypto.subtle is there on http pages too).
+ * Freestanding C, no libc. */
 #include "wf_jsi.h"
 
 #define RANDOM_MAX 65536u
@@ -261,6 +263,38 @@ int js_crypto_hash(int alg, const uint8_t *d, uint32_t n, uint8_t *out) {
     return -1;
 }
 
+/* Lot 151: the same hashes as a stream (HMAC, PBKDF2 and HKDF in
+ * wf_jssubtle.c); js_hash_t is large enough for each state */
+typedef union { sha1_t a; sha256_t b; sha512_t c; } hstate_t;
+
+int js_hash_size(int alg) { return alg == 1 ? 20 : alg == 2 ? 32 : alg == 3 ? 48 : alg == 4 ? 64 : 0; }
+int js_hash_block(int alg) { return alg == 3 || alg == 4 ? 128 : 64; }
+
+int js_hash_init(js_hash_t *h, int alg) {
+    hstate_t *u = (hstate_t *)(void *)h->st;
+    if (sizeof(hstate_t) > sizeof(h->st) || alg < 1 || alg > 4) return -1;
+    h->alg = alg;
+    if (alg == 1) sha1_init(&u->a);
+    else if (alg == 2) sha256_init(&u->b);
+    else sha512_init(&u->c, alg == 3);
+    return 0;
+}
+
+void js_hash_update(js_hash_t *h, const uint8_t *d, uint32_t n) {
+    hstate_t *u = (hstate_t *)(void *)h->st;
+    if (h->alg == 1) sha1_update(&u->a, d, n);
+    else if (h->alg == 2) sha256_update(&u->b, d, n);
+    else sha512_update(&u->c, d, n);
+}
+
+int js_hash_final(js_hash_t *h, uint8_t *out) {
+    hstate_t *u = (hstate_t *)(void *)h->st;
+    if (h->alg == 1) sha1_final(&u->a, out);
+    else if (h->alg == 2) sha256_final(&u->b, out);
+    else sha512_final(&u->c, out, h->alg == 3 ? 48 : 64);
+    return js_hash_size(h->alg);
+}
+
 /* ---- the ChaCha20 generator ---- */
 
 static uint8_t g_key[32];
@@ -436,14 +470,16 @@ static jv random_uuid(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
 }
 
 /* the digest algorithm of a name (case-insensitive): 1..4, 0 unknown */
-static int alg_of(const js_str_t *s) {
+static int alg_of(const js_str_t *s) { return js_crypto_alg_of(s->s, (int)s->len); }
+
+int js_crypto_alg_of(const char *str, int len) {
     static const char *const names[4] = { "sha-1", "sha-256", "sha-384", "sha-512" };
     int a;
     for (a = 0; a < 4; a++) {
         int n = cslen(names[a]), i;
-        if ((int)s->len != n) continue;
+        if (len != n) continue;
         for (i = 0; i < n; i++) {
-            char c = s->s[i];
+            char c = str[i];
             if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
             if (c != names[a][i]) break;
         }
@@ -536,6 +572,7 @@ int js_crypto_init(js_vm_t *vm) {
     js_def_native(vm, pc, "getRandomValues", get_random_values, 1, 0);
     js_def_native(vm, pc, "randomUUID", random_uuid, 0, 0);
     js_def_native(vm, ps, "digest", digest, 2, 0);
+    if (js_subtle_init(vm, ps) != 0) return -1;       /* Lot 151 */
     s = js_obj_new(vm, JS_CLASS_CRYPTO, ps);
     c = js_obj_new(vm, JS_CLASS_CRYPTO, pc);
     if (!s || !c) return -1;

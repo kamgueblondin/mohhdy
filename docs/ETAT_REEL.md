@@ -8,6 +8,43 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
+## Lot 151 (US-031 table close, streams, SubtleCrypto, time zones; base d95afe7, PR 310)
+
+- ETAT_REEL: the outer table ends where a nested table starts, as
+  an HTML parser does: the cells, rows and sections that followed
+  the inner table leave the outer table and their content is laid
+  out after the inner table, in source order (the DOM is
+  untouched). Page scripts and the `js` REPL have ReadableStream,
+  WritableStream, TransformStream, the queuing strategies,
+  TextEncoderStream and TextDecoderStream, Blob.stream, the
+  secret-key SubtleCrypto (HMAC, AES-GCM, AES-CBC, AES-CTR,
+  AES-KW, PBKDF2, HKDF, importKey/exportKey raw and jwk,
+  generateKey, deriveKey, wrapKey/unwrapKey, CryptoKey) and
+  Intl time zones (UTC, offsets, Etc/GMT+N, about 80 IANA zones,
+  timeZoneName short, long, shortOffset, longOffset), and two more
+  Intl locales, it-IT and pt-BR. useGrouping: true is "always" and mixed
+  numeric date widths follow ICU (both Lot 150 bugs). Pages also
+  have Response.body as a stream, a stream as a Response body,
+  Response.formData (multipart and urlencoded) and FormData with
+  File values and iterators.
+- GUI: the editor window passes the shared Lot 88 chrome check at
+  2x (q=8, 28 px buttons), after the chat window, in the same
+  boot; Lot 150 checked it at 1x only.
+- Proof: make test-all (test_lot151_engine, _subtle, _stream,
+  _intl, _intl_it and _intl_pt against node v24 output and C checks of the
+  zone rules,
+  _page through wf_jspage_run), make qemu-lot151 (one boot at
+  scale 8, 268 s locally).
+- Not covered (honest): the current daylight saving rule is used
+  for every year (first gap for Lot 152); zones outside the table
+  and the generic zone names are a RangeError; locales other than
+  the seven fall back to en-US; byte streams and the pipeTo signal; fetch with a
+  stream request body; RSA, ECDSA, ECDH, Ed25519, X25519, spki,
+  pkcs8 and the secure-context gate; Blob.stream gives one chunk;
+  the FormData iterators are snapshots; minimize of the editor at
+  2x. US-068/US-073, US-076, US-080 and US-081 unchanged
+  (partial); US-078 and US-097 stay simule.
+
 ## Lot 150 (US-031 web APIs and nested tables; base 96af4a5, PR 309)
 
 - ETAT_REEL: the page scripts and the `js` REPL have typed arrays,

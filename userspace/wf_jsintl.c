@@ -17,16 +17,23 @@
  * options) goes through NumberFormat and String.prototype.localeCompare
  * through the collator (wf_jslib2.c).
  *
- * Locale data: en-US, en-GB, fr-FR, de-DE and es-ES, written by hand
+ * Locale data: en-US, en-GB, fr-FR, de-DE and es-ES (Lot 150), written by hand
  * from what node v24 (ICU 77) prints for the same calls (the host test
  * compares strings with node's output byte for byte, including U+00A0
  * and U+202F). Another language falls back to en-US and says so in
  * resolvedOptions().locale. Rounding is half-expand on the shortest
  * decimal form of the binary64 value, as ICU does.
  *
- * Not done (honest, docs/lot150_plan.md): other locales and numbering
- * systems; style 'unit'; currencyDisplay 'name'; time zones (the guest
- * clock is UTC, resolvedOptions().timeZone is always "UTC");
+ * Lot 151: it-IT and pt-BR, written the same way (numbers, compact words, plural
+ * rules, lists, relative time, dates and the zone names); the timeZone
+ * option (UTC, fixed offsets, Etc/GMT+N and about 80 IANA zones with their daylight time rules, wf_jstz.c) and
+ * timeZoneName short / long / shortOffset / longOffset, also in
+ * timeStyle long and full; a 24-hour clock pads the hour as ICU does.
+ *
+ * Not done (honest, docs/lot150_plan.md, docs/lot151_plan.md): other
+ * locales and numbering systems; style 'unit'; currencyDisplay 'name';
+ * the generic zone names; zone history (a zone's current rule is used
+ * for every year);
  * short and narrow list and relative-time styles use the long words;
  * Intl.Segmenter, DisplayNames, DurationFormat; collation is a Latin
  * primary / accent / case key, not the full UCA.
@@ -34,12 +41,13 @@
  * Bounds: digits strings of at most 120 characters, list formats of at
  * most 1024 items. Freestanding C, no FPU. */
 #include "wf_jsi.h"
+#include "wf_jstz.h"
 
 static int cslen(const char *s) { int n = 0; while (s[n]) n++; return n; }
 #define KEY(vm, s) js_intern((vm), (s), cslen(s))
 
-enum { LG_ENUS = 0, LG_ENGB, LG_FR, LG_DE, LG_ES, LG_COUNT };
-static const char *const k_lang_tag[LG_COUNT] = { "en-US", "en-GB", "fr-FR", "de-DE", "es-ES" };
+enum { LG_ENUS = 0, LG_ENGB, LG_FR, LG_DE, LG_ES, LG_IT, LG_PT, LG_COUNT };
+static const char *const k_lang_tag[LG_COUNT] = { "en-US", "en-GB", "fr-FR", "de-DE", "es-ES", "it-IT", "pt-BR" };
 
 enum { IK_NUMBER = 0, IK_PLURAL, IK_LIST, IK_RELTIME, IK_DATE, IK_COLLATOR, IK_COUNT };
 static const char *const k_ik_names[IK_COUNT] = { "NumberFormat", "PluralRules", "ListFormat", "RelativeTimeFormat", "DateTimeFormat", "Collator" };
@@ -61,6 +69,9 @@ typedef struct {
     uint8_t date_style, time_style, weekday, year, month, day, hour, minute, second, hour12;
     /* Collator */
     uint8_t sensitivity, coll_numeric, ignore_punct, usage;
+    /* Lot 151: DateTimeFormat timeZone and timeZoneName (TZN_*) */
+    uint8_t tzname;
+    js_tz_t tz;
 } ir_t;
 
 enum { ST_DECIMAL = 0, ST_PERCENT, ST_CURRENCY };
@@ -116,6 +127,8 @@ static int lang_of(const char *tag, char *resolved) {
     else if (l0 == 'f' && l1 == 'r') lg = LG_FR;
     else if (l0 == 'd' && l1 == 'e') lg = LG_DE;
     else if (l0 == 'e' && l1 == 's') lg = LG_ES;
+    else if (l0 == 'i' && l1 == 't') lg = LG_IT;
+    else if (l0 == 'p' && l1 == 't') lg = LG_PT;
     if (lg < 0) goto dflt;
     if (!resolved) return lg;
     /* the language, and the region when it is the one the data is for */
@@ -124,7 +137,8 @@ static int lang_of(const char *tag, char *resolved) {
     resolved[2] = 0;
     if (reg && ((lg == LG_ENUS && reg[0] == 'U' && reg[1] == 'S') || lg == LG_ENGB ||
                 (lg == LG_FR && reg[0] == 'F' && reg[1] == 'R') || (lg == LG_DE && reg[0] == 'D' && reg[1] == 'E') ||
-                (lg == LG_ES && reg[0] == 'E' && reg[1] == 'S'))) {
+                (lg == LG_ES && reg[0] == 'E' && reg[1] == 'S') || (lg == LG_IT && reg[0] == 'I' && reg[1] == 'T') ||
+                (lg == LG_PT && reg[0] == 'B' && reg[1] == 'R'))) {
         resolved[2] = '-';
         resolved[3] = reg[0];
         resolved[4] = reg[1];
@@ -132,7 +146,7 @@ static int lang_of(const char *tag, char *resolved) {
     }
     return lg;
 dflt:
-    if (!resolved) return -1;      /* a probe: not one of the five */
+    if (!resolved) return -1;      /* a probe: not one of the seven */
     for (i = 0; k_lang_tag[LG_ENUS][i]; i++) resolved[i] = k_lang_tag[LG_ENUS][i];
     resolved[i] = 0;
     return LG_ENUS;
@@ -292,7 +306,8 @@ static int dec_zero(const dec_t *o) { return o->n == 0; }
 typedef struct {
     const char *dec, *group, *pct;            /* pct: between the number and % */
     int min_group;                            /* 2: no separator in a 4-digit integer */
-    int cur_suffix;                           /* the symbol after the number, with NBSP */
+    int cur_suffix;                           /* 1: the symbol after the number, with NBSP;
+                                                 2 (Lot 151, pt): before it, with NBSP */
     const char *exp;                          /* the scientific exponent separator */
 } nloc_t;
 
@@ -302,24 +317,31 @@ static const nloc_t k_nloc[LG_COUNT] = {
     { ",", NNBSP, NBSP, 1, 1, "E" },
     { ",", ".", NBSP, 1, 1, "E" },
     { ",", ".", NBSP, 2, 1, "E" },
+    { ",", ".", "", 2, 1, "E" },
+    { ",", ".", "", 1, 2, "E" },
 };
 
 static const char *cur_symbol(int lg, const char *code, int disp) {
     int eur = code[0] == 'E' && code[1] == 'U' && code[2] == 'R', usd = code[0] == 'U' && code[1] == 'S' && code[2] == 'D';
     int gbp = code[0] == 'G' && code[1] == 'B' && code[2] == 'P', jpy = code[0] == 'J' && code[1] == 'P' && code[2] == 'Y';
+    int brl = code[0] == 'B' && code[1] == 'R' && code[2] == 'L';     /* Lot 151 */
     if (disp == CD_CODE) return 0;
     if (eur) return "\xE2\x82\xAC";
     if (disp == CD_NARROW) {
         if (usd) return "$";
         if (gbp) return "\xC2\xA3";
         if (jpy) return "\xC2\xA5";
+        if (brl) return "R$";
         return 0;
     }
+    if (brl) return lg == LG_ES || lg == LG_IT ? 0 : "R$";
     switch (lg) {
     case LG_ENUS: return usd ? "$" : gbp ? "\xC2\xA3" : jpy ? "\xC2\xA5" : 0;
     case LG_ENGB: return usd ? "US$" : gbp ? "\xC2\xA3" : jpy ? "JP\xC2\xA5" : 0;
     case LG_FR: return usd ? "$US" : gbp ? "\xC2\xA3GB" : 0;
     case LG_DE: return usd ? "$" : gbp ? "\xC2\xA3" : jpy ? "\xC2\xA5" : 0;
+    case LG_IT: return gbp ? "\xC2\xA3" : 0;      /* USD and JPY: the code */
+    case LG_PT: return usd ? "US$" : gbp ? "\xC2\xA3" : jpy ? "JP\xC2\xA5" : 0;
     default: return usd ? "US$" : 0;
     }
 }
@@ -343,6 +365,10 @@ static const cpat_t k_cshort[LG_COUNT][12] = {
       {12,NBSP "Bio."},{12,NBSP "Bio."},{12,NBSP "Bio."} },
     { {3,NBSP "mil"},{3,NBSP "mil"},{3,NBSP "mil"},{6,NBSP "M"},{6,NBSP "M"},{6,NBSP "M"},{6,NBSP "M"},{9,NBSP "mil" NBSP "M"},
       {9,NBSP "mil" NBSP "M"},{12,NBSP "B"},{12,NBSP "B"},{12,NBSP "B"} },
+    { {3,"K"},{3,"K"},{3,"K"},{6,NBSP "Mln"},{6,NBSP "Mln"},{6,NBSP "Mln"},{9,NBSP "Mld"},{9,NBSP "Mld"},{9,NBSP "Mld"},
+      {12,NBSP "Bln"},{12,NBSP "Bln"},{12,NBSP "Bln"} },
+    { {3,NBSP "mil"},{3,NBSP "mil"},{3,NBSP "mil"},{6,NBSP "mi"},{6,NBSP "mi"},{6,NBSP "mi"},{9,NBSP "bi"},{9,NBSP "bi"},{9,NBSP "bi"},
+      {12,NBSP "tri"},{12,NBSP "tri"},{12,NBSP "tri"} },
 };
 
 /* long words: [lang][group 0..3 thousand, million, billion, trillion][0 one, 1 other] */
@@ -352,6 +378,9 @@ static const char *const k_clong[LG_COUNT][4][2] = {
     { {" millier", " mille"}, {" million", " millions"}, {" milliard", " milliards"}, {" billion", " billions"} },
     { {" Tausend", " Tausend"}, {" Million", " Millionen"}, {" Milliarde", " Milliarden"}, {" Billion", " Billionen"} },
     { {" mil", " mil"}, {" mill\xC3\xB3n", " millones"}, {" mil millones", " mil millones"}, {" bill\xC3\xB3n", " billones"} },
+    { {" mille", " mila"}, {" milione", " milioni"}, {" miliardo", " miliardi"}, {" mille miliardi", " mila miliardi"} },
+    { {" mil", " mil"}, {" milh\xC3\xA3o", " milh\xC3\xB5" "es"}, {" bilh\xC3\xA3o", " bilh\xC3\xB5" "es"},
+      {" trilh\xC3\xA3o", " trilh\xC3\xB5" "es"} },
 };
 
 /* ---- plural rules (CLDR operands from the formatted digits) ---- */
@@ -378,11 +407,21 @@ static int plural_of(int lg, int ordinal, const dec_t *x, int vis_frac) {
             return PL_OTHER;
         }
         if (lg == LG_FR) return (!v && !i_zero && i_mod == 1 && i_digits == 1) ? PL_ONE : PL_OTHER;
+        if (lg == LG_IT)       /* it: many for 8, 11, 80 and 800 (l'8, l'11) */
+            return (!v && i_digits <= 3 && (i_mod == 8 || i_mod == 11 || i_mod == 80 || i_mod == 800)) ? PL_MANY : PL_OTHER;
         return PL_OTHER;
     }
     switch (lg) {
     case LG_FR:
         if (i_zero || (i_mod == 1 && i_digits == 1)) return PL_ONE;
+        if (!v && !i_zero && i_mod == 0) return PL_MANY;
+        return PL_OTHER;
+    case LG_PT:      /* pt: one for an integer part 0 or 1 (0,5 and 1,5 too) */
+        if (i_digits <= 1 && (i_zero || i_mod == 1)) return PL_ONE;
+        if (!v && !i_zero && i_mod == 0) return PL_MANY;
+        return PL_OTHER;
+    case LG_IT:      /* one for 1, many for a non-zero multiple of a million */
+        if (!v && i_mod == 1 && i_digits == 1) return PL_ONE;
         if (!v && !i_zero && i_mod == 0) return PL_MANY;
         return PL_OTHER;
     case LG_ES:
@@ -489,7 +528,7 @@ static int min_frac_shown(const ir_t *r, const dec_t *x, int compact_auto) {
 
 static void fmt_number(const ir_t *r, jf64 x, nparts_t *p) {
     int lg = r->lang, neg = jf_signbit(x), zero, compact_auto, cg = -1, plural_cat, exp10 = 0, i, minfd;
-    int sym_suffix = k_nloc[lg].cur_suffix, show_minus, show_plus;
+    int sym_suffix = k_nloc[lg].cur_suffix == 1, sym_space = k_nloc[lg].cur_suffix == 2, show_minus, show_plus;
     const char *sym = 0;
     char code[4];
     dec_t d;
@@ -557,7 +596,7 @@ static void fmt_number(const ir_t *r, jf64 x, nparts_t *p) {
     if (show_minus) np_adds(p, PT_MINUS, "-");
     if (show_plus) np_adds(p, PT_PLUS, "+");
     if (r->style == ST_CURRENCY && !sym_suffix) {
-        if (sym) np_adds(p, PT_CURRENCY, sym);
+        if (sym) { np_adds(p, PT_CURRENCY, sym); if (sym_space) np_adds(p, PT_LITERAL, NBSP); }
         else { np_add(p, PT_CURRENCY, code, 3); np_adds(p, PT_LITERAL, NBSP); }
     }
     if (jf_isinf(x)) {
@@ -584,8 +623,8 @@ static void fmt_number(const ir_t *r, jf64 x, nparts_t *p) {
     }
     if (cg >= 100) {
         plural_cat = plural_of(lg, 0, &d, p->vis_frac);
-        if (lg == LG_FR && cg == 100 && d.n == 1 && d.d[0] == '1' && d.p == 1 && !p->vis_frac) {
-            /* fr: exactly one thousand is "mille", the number is not written */
+        if ((lg == LG_FR || lg == LG_IT) && cg == 100 && d.n == 1 && d.d[0] == '1' && d.p == 1 && !p->vis_frac) {
+            /* fr, it: exactly one thousand is "mille", the number is not written */
             p->n = 0; p->len = 0;
             if (show_minus) np_adds(p, PT_MINUS, "-");
             np_adds(p, PT_COMPACT, "mille");
@@ -703,7 +742,7 @@ static int read_number_opts(js_vm_t *vm, ir_t *r, jv opts, const char *ctor) {
     if (opts.t == JT_OBJ) {
         g = js_get_c(vm, opts, "useGrouping");
         if (vm->ctl) return 0;
-        if (g.t == JT_BOOL) r->grouping = g.a ? GR_AUTO : GR_OFF;
+        if (g.t == JT_BOOL) r->grouping = g.a ? GR_ALWAYS : GR_OFF;     /* true is "always" (ECMA-402) */
         else if (g.t == JT_STR) {
             if (js_str_eq(vm, g.a, js_str_c(vm, "always"))) r->grouping = GR_ALWAYS;
             else if (js_str_eq(vm, g.a, js_str_c(vm, "min2"))) r->grouping = GR_MIN2;
@@ -711,7 +750,7 @@ static int read_number_opts(js_vm_t *vm, ir_t *r, jv opts, const char *ctor) {
             else if (js_str_eq(vm, g.a, js_str_c(vm, "false")) || js_str_eq(vm, g.a, js_str_c(vm, "")))
                 r->grouping = GR_OFF;
             else { js_throw_err2(vm, JE_RANGE, "Value out of range for Intl.NumberFormat options property useGrouping: ", g.a); return 0; }
-        } else if (g.t != JT_UNDEF) r->grouping = js_truthy(vm, g) ? GR_AUTO : GR_OFF;
+        } else if (g.t != JT_UNDEF) r->grouping = js_truthy(vm, g) ? GR_ALWAYS : GR_OFF;
         if (r->notation == NO_COMPACT && g.t == JT_UNDEF) r->grouping = GR_MIN2;
     }
     return 1;
@@ -726,6 +765,8 @@ static const char *const k_list[LG_COUNT][3][3] = {
     { {" et ", ", ", " et "}, {" ou ", ", ", " ou "}, {" et ", ", ", " et "} },
     { {" und ", ", ", " und "}, {" oder ", ", ", " oder "}, {", ", ", ", " und "} },
     { {" y ", ", ", " y "}, {" o ", ", ", " o "}, {" y ", ", ", " y "} },
+    { {" e ", ", ", " e "}, {" o ", ", ", " o "}, {" e ", ", ", " e "} },
+    { {" e ", ", ", " e "}, {" ou ", ", ", " ou "}, {" e ", ", ", " e "} },
 };
 
 static char lcb(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
@@ -766,10 +807,15 @@ static const char *const k_rt_words[LG_COUNT][RU_COUNT][2] = {
       {"Quartal","Quartalen"},{"Jahr","Jahren"} },
     { {"segundo","segundos"},{"minuto","minutos"},{"hora","horas"},{"d\xC3\xAD" "a","d\xC3\xAD" "as"},{"semana","semanas"},
       {"mes","meses"},{"trimestre","trimestres"},{"a\xC3\xB1o","a\xC3\xB1os"} },
+    { {"secondo","secondi"},{"minuto","minuti"},{"ora","ore"},{"giorno","giorni"},{"settimana","settimane"},{"mese","mesi"},
+      {"trimestre","trimestri"},{"anno","anni"} },
+    { {"segundo","segundos"},{"minuto","minutos"},{"hora","horas"},{"dia","dias"},{"semana","semanas"},
+      {"m\xC3\xAAs","meses"},{"trimestre","trimestres"},{"ano","anos"} },
 };
 /* [lang] future prefix, past prefix, past suffix */
 static const char *const k_rt_frame[LG_COUNT][3] = {
-    { "in ", "", " ago" }, { "in ", "", " ago" }, { "dans ", "il y a ", "" }, { "in ", "vor ", "" }, { "dentro de ", "hace ", "" }
+    { "in ", "", " ago" }, { "in ", "", " ago" }, { "dans ", "il y a ", "" }, { "in ", "vor ", "" }, { "dentro de ", "hace ", "" },
+    { "tra ", "", " fa" }, { "em ", "h\xC3\xA1 ", "" }
 };
 /* numeric:'auto' words: [lang][unit][-2, -1, 0, 1, 2] (0: none) */
 static const char *const k_rt_auto[LG_COUNT][RU_COUNT][5] = {
@@ -791,6 +837,14 @@ static const char *const k_rt_auto[LG_COUNT][RU_COUNT][5] = {
     { {0,0,"ahora",0,0},{0,0,"este minuto",0,0},{0,0,"esta hora",0,0},{"anteayer","ayer","hoy","ma\xC3\xB1" "ana","pasado ma\xC3\xB1" "ana"},
       {0,"la semana pasada","esta semana","la pr\xC3\xB3xima semana",0},{0,"el mes pasado","este mes","el pr\xC3\xB3ximo mes",0},
       {0,"el trimestre pasado","este trimestre","el pr\xC3\xB3ximo trimestre",0},{0,"el a\xC3\xB1o pasado","este a\xC3\xB1o","el pr\xC3\xB3ximo a\xC3\xB1o",0} },
+    { {0,0,"ora",0,0},{0,0,"questo minuto",0,0},{0,0,"quest\xE2\x80\x99ora",0,0},
+      {"l\xE2\x80\x99" "altro ieri","ieri","oggi","domani","dopodomani"},
+      {0,"settimana scorsa","questa settimana","settimana prossima",0},{0,"mese scorso","questo mese","mese prossimo",0},
+      {0,"trimestre scorso","questo trimestre","trimestre prossimo",0},{0,"anno scorso","quest\xE2\x80\x99" "anno","anno prossimo",0} },
+    { {0,0,"agora",0,0},{0,0,"este minuto",0,0},{0,0,"esta hora",0,0},
+      {"anteontem","ontem","hoje","amanh\xC3\xA3","depois de amanh\xC3\xA3"},
+      {0,"semana passada","esta semana","pr\xC3\xB3xima semana",0},{0,"m\xC3\xAAs passado","este m\xC3\xAAs","pr\xC3\xB3ximo m\xC3\xAAs",0},
+      {0,"\xC3\xBAltimo trimestre","este trimestre","pr\xC3\xB3ximo trimestre",0},{0,"ano passado","este ano","pr\xC3\xB3ximo ano",0} },
 };
 
 /* ---- DateTimeFormat data ---- */
@@ -801,6 +855,8 @@ static const char *const k_mon_long[LG_COUNT][12] = {
     { "janvier","f\xC3\xA9vrier","mars","avril","mai","juin","juillet","ao\xC3\xBBt","septembre","octobre","novembre","d\xC3\xA9" "cembre" },
     { "Januar","Februar","M\xC3\xA4rz","April","Mai","Juni","Juli","August","September","Oktober","November","Dezember" },
     { "enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre" },
+    { "gennaio","febbraio","marzo","aprile","maggio","giugno","luglio","agosto","settembre","ottobre","novembre","dicembre" },
+    { "janeiro","fevereiro","mar\xC3\xA7o","abril","maio","junho","julho","agosto","setembro","outubro","novembro","dezembro" },
 };
 static const char *const k_mon_short[LG_COUNT][12] = {
     { "Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec" },
@@ -808,6 +864,8 @@ static const char *const k_mon_short[LG_COUNT][12] = {
     { "janv.","f\xC3\xA9vr.","mars","avr.","mai","juin","juil.","ao\xC3\xBBt","sept.","oct.","nov.","d\xC3\xA9" "c." },
     { "Jan.","Feb.","M\xC3\xA4rz","Apr.","Mai","Juni","Juli","Aug.","Sept.","Okt.","Nov.","Dez." },
     { "ene","feb","mar","abr","may","jun","jul","ago","sept","oct","nov","dic" },
+    { "gen","feb","mar","apr","mag","giu","lug","ago","set","ott","nov","dic" },
+    { "jan.","fev.","mar.","abr.","mai.","jun.","jul.","ago.","set.","out.","nov.","dez." },
 };
 /* de: a month alone (standalone short) */
 static const char *const k_de_mon_alone[12] = { "Jan","Feb","M\xC3\xA4r","Apr","Mai","Jun","Jul","Aug","Sep","Okt","Nov","Dez" };
@@ -817,6 +875,8 @@ static const char *const k_wd_long[LG_COUNT][7] = {
     { "dimanche","lundi","mardi","mercredi","jeudi","vendredi","samedi" },
     { "Sonntag","Montag","Dienstag","Mittwoch","Donnerstag","Freitag","Samstag" },
     { "domingo","lunes","martes","mi\xC3\xA9rcoles","jueves","viernes","s\xC3\xA1" "bado" },
+    { "domenica","luned\xC3\xAC","marted\xC3\xAC","mercoled\xC3\xAC","gioved\xC3\xAC","venerd\xC3\xAC","sabato" },
+    { "domingo","segunda-feira","ter\xC3\xA7" "a-feira","quarta-feira","quinta-feira","sexta-feira","s\xC3\xA1" "bado" },
 };
 static const char *const k_wd_short[LG_COUNT][7] = {
     { "Sun","Mon","Tue","Wed","Thu","Fri","Sat" },
@@ -824,6 +884,8 @@ static const char *const k_wd_short[LG_COUNT][7] = {
     { "dim.","lun.","mar.","mer.","jeu.","ven.","sam." },
     { "So.","Mo.","Di.","Mi.","Do.","Fr.","Sa." },
     { "dom","lun","mar","mi\xC3\xA9","jue","vie","s\xC3\xA1" "b" },
+    { "dom","lun","mar","mer","gio","ven","sab" },
+    { "dom.","seg.","ter.","qua.","qui.","sex.","s\xC3\xA1" "b." },
 };
 static const char *const k_de_wd_alone[7] = { "So","Mo","Di","Mi","Do","Fr","Sa" };
 
@@ -832,10 +894,11 @@ enum { DC_NONE = 0, DC_NUMERIC, DC_2DIGIT, DC_SHORT, DC_LONG, DC_NARROW };
 
 /* the formatted date and its typed parts (formatToParts): a field part
  * is marked by its end offset; the text between two fields is a literal */
-enum { DP_LITERAL = 0, DP_WEEKDAY, DP_YEAR, DP_MONTH, DP_DAY, DP_HOUR, DP_MINUTE, DP_SECOND, DP_PERIOD, DP_COUNT };
-static const char *const k_dp_names[DP_COUNT] = { "literal", "weekday", "year", "month", "day", "hour", "minute", "second", "dayPeriod" };
+enum { DP_LITERAL = 0, DP_WEEKDAY, DP_YEAR, DP_MONTH, DP_DAY, DP_HOUR, DP_MINUTE, DP_SECOND, DP_PERIOD, DP_TZNAME, DP_COUNT };
+static const char *const k_dp_names[DP_COUNT] = { "literal", "weekday", "year", "month", "day", "hour", "minute", "second", "dayPeriod",
+                                                  "timeZoneName" };
 #define SB_MAXP 40
-typedef struct { char b[160]; int n; uint8_t pt[SB_MAXP]; uint8_t pe[SB_MAXP]; int np; } sbuf_t;
+typedef struct { char b[240]; int n; uint8_t pt[SB_MAXP]; uint8_t pe[SB_MAXP]; int np; } sbuf_t;
 static void sb_s(sbuf_t *s, const char *t) { while (*t && s->n < (int)sizeof(s->b) - 1) s->b[s->n++] = *t++; }
 static void sb_i(sbuf_t *s, int v, int pad2) {
     char t[12];
@@ -898,11 +961,15 @@ static int uses_12h(const ir_t *r) {
 static void put_time(sbuf_t *s, const ir_t *r, const dfields_t *f, int secs, int hour_only, int hour2) {
     int lg = r->lang, h12 = uses_12h(r);
     int h = h12 ? (f->h % 12 == 0 ? 12 : f->h % 12) : f->h;
-    int pad_h = h12 ? hour2 : (lg == LG_ES ? hour2 : (hour_only || hour2 || r->time_style || !r->hour12));
-    if (!h12 && r->hour12 == 2 && !r->time_style) pad_h = hour2;
+    /* Lot 151: a 24-hour clock pads the hour (HH) except in Spanish (H),
+     * as ICU's patterns do; a 12-hour clock pads only for 2-digit */
+    int pad_h = h12 ? hour2 : (lg == LG_ES ? hour2 : 1);
+    const char *per = lg == LG_ENGB ? (f->h < 12 ? "am" : "pm") : lg == LG_ES ? (f->h < 12 ? "a." NNBSP "m." : "p." NNBSP "m.")
+                                    : (f->h < 12 ? "AM" : "PM");
+    if (!h12 && secs && r->tzname && !r->time_style && !hour2) pad_h = 0;   /* ICU's "H:mm:ss z" */
     sb_fi(s, DP_HOUR, h, pad_h);
     if (hour_only) {
-        if (h12) { sb_s(s, NNBSP); sb_fs(s, DP_PERIOD, f->h < 12 ? "AM" : "PM"); }
+        if (h12) { sb_s(s, NNBSP); sb_fs(s, DP_PERIOD, per); }
         else if (lg == LG_FR) sb_s(s, " h");
         else if (lg == LG_DE) sb_s(s, " Uhr");
         return;
@@ -912,9 +979,7 @@ static void put_time(sbuf_t *s, const ir_t *r, const dfields_t *f, int secs, int
     if (secs) { sb_s(s, ":"); sb_fi(s, DP_SECOND, f->s, 1); }
     if (h12) {
         sb_s(s, NNBSP);
-        if (lg == LG_ENGB) sb_fs(s, DP_PERIOD, f->h < 12 ? "am" : "pm");
-        else if (lg == LG_ES) sb_fs(s, DP_PERIOD, f->h < 12 ? "a." NNBSP "m." : "p." NNBSP "m.");
-        else sb_fs(s, DP_PERIOD, f->h < 12 ? "AM" : "PM");
+        sb_fs(s, DP_PERIOD, per);
     }
 }
 
@@ -924,31 +989,33 @@ static void put_date_style(sbuf_t *s, int lg, int style, const dfields_t *f) {
     case DS_SHORT:
         switch (lg) {
         case LG_ENUS: sb_fi(s, DP_MONTH, f->mo + 1, 0); sb_s(s, "/"); sb_fi(s, DP_DAY, f->d, 0); sb_s(s, "/"); sb_fi(s, DP_YEAR, f->y % 100, 1); return;
-        case LG_ENGB: case LG_FR: sb_fi(s, DP_DAY, f->d, 1); sb_s(s, "/"); sb_fi(s, DP_MONTH, f->mo + 1, 1); sb_s(s, "/"); sb_fi(s, DP_YEAR, f->y, 0); return;
+        case LG_ENGB: case LG_FR: case LG_PT: sb_fi(s, DP_DAY, f->d, 1); sb_s(s, "/"); sb_fi(s, DP_MONTH, f->mo + 1, 1); sb_s(s, "/"); sb_fi(s, DP_YEAR, f->y, 0); return;
         case LG_DE: sb_fi(s, DP_DAY, f->d, 1); sb_s(s, "."); sb_fi(s, DP_MONTH, f->mo + 1, 1); sb_s(s, "."); sb_fi(s, DP_YEAR, f->y % 100, 1); return;
+        case LG_IT: sb_fi(s, DP_DAY, f->d, 1); sb_s(s, "/"); sb_fi(s, DP_MONTH, f->mo + 1, 1); sb_s(s, "/"); sb_fi(s, DP_YEAR, f->y % 100, 1); return;
         default: sb_fi(s, DP_DAY, f->d, 0); sb_s(s, "/"); sb_fi(s, DP_MONTH, f->mo + 1, 0); sb_s(s, "/"); sb_fi(s, DP_YEAR, f->y % 100, 1); return;
         }
     case DS_MEDIUM:
         switch (lg) {
         case LG_ENUS: sb_fs(s, DP_MONTH, k_mon_short[lg][f->mo]); sb_s(s, " "); sb_fi(s, DP_DAY, f->d, 0); sb_s(s, ", "); sb_fi(s, DP_YEAR, f->y, 0); return;
         case LG_DE: sb_fi(s, DP_DAY, f->d, 1); sb_s(s, "."); sb_fi(s, DP_MONTH, f->mo + 1, 1); sb_s(s, "."); sb_fi(s, DP_YEAR, f->y, 0); return;
+        case LG_PT: sb_fi(s, DP_DAY, f->d, 0); sb_s(s, " de "); sb_fs(s, DP_MONTH, k_mon_short[lg][f->mo]); sb_s(s, " de "); sb_fi(s, DP_YEAR, f->y, 0); return;
         default: sb_fi(s, DP_DAY, f->d, 0); sb_s(s, " "); sb_fs(s, DP_MONTH, k_mon_short[lg][f->mo]); sb_s(s, " "); sb_fi(s, DP_YEAR, f->y, 0); return;
         }
     case DS_LONG: case DS_FULL:
         if (style == DS_FULL) {
             sb_fs(s, DP_WEEKDAY, k_wd_long[lg][f->wd]);
-            sb_s(s, lg == LG_FR ? " " : ", ");
+            sb_s(s, lg == LG_FR || lg == LG_IT ? " " : ", ");
         }
         switch (lg) {
         case LG_ENUS: sb_fs(s, DP_MONTH, k_mon_long[lg][f->mo]); sb_s(s, " "); sb_fi(s, DP_DAY, f->d, 0); sb_s(s, ", "); sb_fi(s, DP_YEAR, f->y, 0); return;
         case LG_DE: sb_fi(s, DP_DAY, f->d, 0); sb_s(s, ". "); sb_fs(s, DP_MONTH, k_mon_long[lg][f->mo]); sb_s(s, " "); sb_fi(s, DP_YEAR, f->y, 0); return;
-        case LG_ES: sb_fi(s, DP_DAY, f->d, 0); sb_s(s, " de "); sb_fs(s, DP_MONTH, k_mon_long[lg][f->mo]); sb_s(s, " de "); sb_fi(s, DP_YEAR, f->y, 0); return;
+        case LG_ES: case LG_PT: sb_fi(s, DP_DAY, f->d, 0); sb_s(s, " de "); sb_fs(s, DP_MONTH, k_mon_long[lg][f->mo]); sb_s(s, " de "); sb_fi(s, DP_YEAR, f->y, 0); return;
         default: sb_fi(s, DP_DAY, f->d, 0); sb_s(s, " "); sb_fs(s, DP_MONTH, k_mon_long[lg][f->mo]); sb_s(s, " "); sb_fi(s, DP_YEAR, f->y, 0); return;
         }
     default:     /* the default: year, month and day numeric */
         switch (lg) {
         case LG_ENUS: sb_fi(s, DP_MONTH, f->mo + 1, 0); sb_s(s, "/"); sb_fi(s, DP_DAY, f->d, 0); sb_s(s, "/"); sb_fi(s, DP_YEAR, f->y, 0); return;
-        case LG_ENGB: case LG_FR: sb_fi(s, DP_DAY, f->d, 1); sb_s(s, "/"); sb_fi(s, DP_MONTH, f->mo + 1, 1); sb_s(s, "/"); sb_fi(s, DP_YEAR, f->y, 0); return;
+        case LG_ENGB: case LG_FR: case LG_IT: case LG_PT: sb_fi(s, DP_DAY, f->d, 1); sb_s(s, "/"); sb_fi(s, DP_MONTH, f->mo + 1, 1); sb_s(s, "/"); sb_fi(s, DP_YEAR, f->y, 0); return;
         case LG_DE: sb_fi(s, DP_DAY, f->d, 0); sb_s(s, "."); sb_fi(s, DP_MONTH, f->mo + 1, 0); sb_s(s, "."); sb_fi(s, DP_YEAR, f->y, 0); return;
         default: sb_fi(s, DP_DAY, f->d, 0); sb_s(s, "/"); sb_fi(s, DP_MONTH, f->mo + 1, 0); sb_s(s, "/"); sb_fi(s, DP_YEAR, f->y, 0); return;
         }
@@ -961,11 +1028,36 @@ static const char *joiner(int lg, int date_style) {
         case LG_ENUS: case LG_ENGB: return " at ";
         case LG_FR: return " \xC3\xA0 ";
         case LG_DE: return " um ";
+        case LG_IT: return " alle ore ";
+        case LG_PT: return " \xC3\xA0s ";
         default: return date_style == DS_LONG ? " a las " : ", ";
         }
     }
     if (lg == LG_FR && date_style == DS_SHORT) return " ";
     return ", ";
+}
+
+/* Lot 151: month and day (and the year) all numeric or 2-digit. The
+ * locale pattern when every field asks for "numeric" (en-GB, fr and it
+ * pad there: dd/MM/y); otherwise each field takes the width it asks
+ * for, as ICU adjusts the best pattern to the skeleton, except that the
+ * fr and es month-day patterns keep their widths (dd/MM, d/M), de has
+ * dd.MM. for a 2-digit month, and it pads day and month unless the year
+ * is 2-digit. The year is the full year, or 2 digits for
+ * year: '2-digit'. */
+static void put_num_date(sbuf_t *s, int lg, int y, int mo, int d, const dfields_t *f) {
+    int dflt = lg == LG_ENGB || lg == LG_FR || lg == LG_IT || lg == LG_PT, pm, pd;
+    if (mo == DC_NUMERIC && d == DC_NUMERIC) pm = pd = dflt;
+    else if ((lg == LG_IT && y != DC_2DIGIT) || (!y && lg == LG_FR) || (!y && lg == LG_DE && mo == DC_2DIGIT)) pm = pd = 1;
+    else if (!y && lg == LG_ES) pm = pd = 0;
+    else { pm = mo == DC_2DIGIT; pd = d == DC_2DIGIT; }
+    if (lg == LG_ENUS) { sb_fi(s, DP_MONTH, f->mo + 1, pm); sb_s(s, "/"); sb_fi(s, DP_DAY, f->d, pd); }
+    else if (lg == LG_DE) { sb_fi(s, DP_DAY, f->d, pd); sb_s(s, "."); sb_fi(s, DP_MONTH, f->mo + 1, pm); sb_s(s, "."); }
+    else { sb_fi(s, DP_DAY, f->d, pd); sb_s(s, "/"); sb_fi(s, DP_MONTH, f->mo + 1, pm); }
+    if (!y) return;
+    if (lg != LG_DE) sb_s(s, "/");
+    if (y == DC_2DIGIT) sb_fi(s, DP_YEAR, f->y % 100, 1);
+    else sb_fi(s, DP_YEAR, f->y, 0);
 }
 
 /* the component sets with a pattern of their own; 0 when none matched */
@@ -992,7 +1084,7 @@ static int put_components(sbuf_t *s, const ir_t *r, const dfields_t *f) {
             return 1;
         }
         sb_fs(s, DP_WEEKDAY, w == DC_LONG ? k_wd_long[lg][f->wd] : k_wd_short[lg][f->wd]);
-        sb_s(s, lg == LG_FR || (lg == LG_ENGB && !y) ? " " : ", ");
+        sb_s(s, lg == LG_FR || lg == LG_IT || (lg == LG_ENGB && !y) ? " " : ", ");
         q.weekday = 0;
         return put_components(s, &q, f);
     }
@@ -1009,9 +1101,11 @@ static int put_components(sbuf_t *s, const ir_t *r, const dfields_t *f) {
         if (mo == DC_LONG || mo == DC_SHORT) {
             const char *mn = mo == DC_LONG ? k_mon_long[lg][f->mo] : k_mon_short[lg][f->mo];
             sb_fs(s, DP_MONTH, mn);
-            sb_s(s, lg == LG_ES && mo == DC_LONG ? " de " : " ");
+            sb_s(s, (lg == LG_ES && mo == DC_LONG) || lg == LG_PT ? " de " : " ");
         } else {
-            sb_fi(s, DP_MONTH, f->mo + 1, mo == DC_2DIGIT);
+            /* M/y in es, MM/y in en-GB, fr and it, as the skeleton asks elsewhere */
+            int pad = lg == LG_ENGB || lg == LG_FR || lg == LG_IT || lg == LG_PT ? 1 : lg == LG_ES ? 0 : mo == DC_2DIGIT;
+            sb_fi(s, DP_MONTH, f->mo + 1, pad);
             sb_s(s, "/");
         }
         sb_fi(s, DP_YEAR, f->y, 0);
@@ -1022,14 +1116,11 @@ static int put_components(sbuf_t *s, const ir_t *r, const dfields_t *f) {
             const char *mn = mo == DC_LONG ? k_mon_long[lg][f->mo] : k_mon_short[lg][f->mo];
             if (lg == LG_ENUS) { sb_fs(s, DP_MONTH, mn); sb_s(s, " "); sb_fi(s, DP_DAY, f->d, 0); }
             else if (lg == LG_DE) { sb_fi(s, DP_DAY, f->d, 0); sb_s(s, ". "); sb_fs(s, DP_MONTH, mn); }
-            else if (lg == LG_ES && mo == DC_LONG) { sb_fi(s, DP_DAY, f->d, 0); sb_s(s, " de "); sb_fs(s, DP_MONTH, mn); }
+            else if ((lg == LG_ES && mo == DC_LONG) || lg == LG_PT) { sb_fi(s, DP_DAY, f->d, 0); sb_s(s, " de "); sb_fs(s, DP_MONTH, mn); }
             else { sb_fi(s, DP_DAY, f->d, 0); sb_s(s, " "); sb_fs(s, DP_MONTH, mn); }
             return 1;
         }
-        if (lg == LG_ENUS) { sb_fi(s, DP_MONTH, f->mo + 1, 0); sb_s(s, "/"); sb_fi(s, DP_DAY, f->d, 0); }
-        else if (lg == LG_DE) { sb_fi(s, DP_DAY, f->d, 0); sb_s(s, "."); sb_fi(s, DP_MONTH, f->mo + 1, 0); sb_s(s, "."); }
-        else if (lg == LG_ES) { sb_fi(s, DP_DAY, f->d, 0); sb_s(s, "/"); sb_fi(s, DP_MONTH, f->mo + 1, 0); }
-        else { sb_fi(s, DP_DAY, f->d, 1); sb_s(s, "/"); sb_fi(s, DP_MONTH, f->mo + 1, 1); }
+        put_num_date(s, lg, 0, mo, d, f);
         return 1;
     }
     if (y && mo && d) {
@@ -1041,7 +1132,7 @@ static int put_components(sbuf_t *s, const ir_t *r, const dfields_t *f) {
             if (w == DC_SHORT) {
                 sb_fs(s, DP_WEEKDAY, k_wd_short[lg][f->wd]);
                 if (lg == LG_DE) sb_s(s, ",");
-                sb_s(s, lg == LG_FR ? " " : lg == LG_DE ? " " : ", ");
+                sb_s(s, lg == LG_FR || lg == LG_DE || lg == LG_IT ? " " : ", ");
                 if (lg == LG_ENUS) { sb_fs(s, DP_MONTH, k_mon_short[lg][f->mo]); sb_s(s, " "); sb_fi(s, DP_DAY, f->d, 0); sb_s(s, ", "); }
                 else if (lg == LG_DE) { sb_fi(s, DP_DAY, f->d, 0); sb_s(s, ". "); sb_fs(s, DP_MONTH, k_mon_short[lg][f->mo]); sb_s(s, " "); }
                 else { sb_fi(s, DP_DAY, f->d, 0); sb_s(s, " "); sb_fs(s, DP_MONTH, k_mon_short[lg][f->mo]); sb_s(s, " "); }
@@ -1054,15 +1145,9 @@ static int put_components(sbuf_t *s, const ir_t *r, const dfields_t *f) {
                 return 1;
             }
         }
-        if ((mo == DC_NUMERIC || mo == DC_2DIGIT) && !w) {
-            if (y == DC_2DIGIT && mo == DC_2DIGIT && d == DC_2DIGIT) {
-                if (lg == LG_ENUS) { sb_fi(s, DP_MONTH, f->mo + 1, 1); sb_s(s, "/"); sb_fi(s, DP_DAY, f->d, 1); sb_s(s, "/"); }
-                else if (lg == LG_DE) { sb_fi(s, DP_DAY, f->d, 1); sb_s(s, "."); sb_fi(s, DP_MONTH, f->mo + 1, 1); sb_s(s, "."); }
-                else { sb_fi(s, DP_DAY, f->d, 1); sb_s(s, "/"); sb_fi(s, DP_MONTH, f->mo + 1, 1); sb_s(s, "/"); }
-                sb_fi(s, DP_YEAR, f->y % 100, 1);
-                return 1;
-            }
-            if (y == DC_NUMERIC && mo == DC_NUMERIC && d == DC_NUMERIC) { put_date_style(s, lg, DS_NONE, f); return 1; }
+        if ((mo == DC_NUMERIC || mo == DC_2DIGIT) && (d == DC_NUMERIC || d == DC_2DIGIT) && !w) {
+            put_num_date(s, lg, y, mo, d, f);
+            return 1;
         }
     }
     return 0;
@@ -1081,15 +1166,51 @@ static void sb_flatten(sbuf_t *s) {
     s->np = 0;
 }
 
+/* Lot 151: the zone name after the time (timeStyle long: short name,
+ * full: long name) or after the date (the timeZoneName option) */
+static void put_zone(sbuf_t *s, const ir_t *r, int kind, int32_t mins, int after_time) {
+    char nm[96];
+    int n = js_tz_name(&r->tz, r->lang, kind, mins, nm, (int)sizeof(nm)), st;
+    int paren = r->lang == LG_ES && (r->time_style == DS_FULL || (!r->time_style && kind == TZN_LONG && r->second));
+    if (n <= 0) return;
+    sb_s(s, after_time || r->lang == LG_FR ? " " : ", ");
+    if (paren) sb_s(s, "(");
+    st = s->n;
+    sb_s(s, nm);
+    sb_mark(s, DP_TZNAME, st);
+    if (paren) sb_s(s, ")");
+}
+
+/* minutes since the epoch (rounded down) of a finite time value, for
+ * the zone rules: the calendar repeats every 400 years (146097 days, a
+ * whole number of weeks), so a far date is moved by whole cycles into
+ * the int32 range of minutes first */
+static int32_t minutes_of(jf64 t) {
+    jf64 day = jf_floor(jf_div(t, jf_from_i32(86400000)));
+    int32_t d = jf_to_i32(day), ms = jf_to_i32(jf_sub(t, jf_mul(day, jf_from_i32(86400000))));
+    while (d > 146097 * 4) d -= 146097;
+    while (d < -146097 * 4) d += 146097;
+    return d * 1440 + ms / 60000;
+}
+
 static void fmt_date(const ir_t *r, jf64 t, sbuf_t *s) {
     dfields_t f;
+    int32_t mins = 0;
     s->n = 0;
     s->np = 0;
+    if (jf_isfinite(t)) {
+        int off;
+        mins = minutes_of(t);
+        off = js_tz_offset(&r->tz, mins, 0);
+        if (off) t = jf_add(t, jf_from_i32(off * 60000));
+    }
     if (!fields_of(t, &f)) { sb_s(s, "Invalid Date"); sb_end(s); return; }
     if (r->date_style || r->time_style) {
         if (r->date_style) put_date_style(s, r->lang, r->date_style, &f);
         if (r->date_style && r->time_style) sb_s(s, joiner(r->lang, r->date_style));
         if (r->time_style) put_time(s, r, &f, r->time_style <= DS_MEDIUM, 0, 0);
+        if (r->time_style == DS_LONG || r->time_style == DS_FULL)
+            put_zone(s, r, r->time_style == DS_FULL ? TZN_LONG : TZN_SHORT, mins, 1);
     } else if (!put_components(s, r, &f)) {
         /* another component set: the date part numeric, then the time */
         int has_date = r->year || r->month || r->day || r->weekday, has_time = r->hour || r->minute || r->second;
@@ -1099,7 +1220,8 @@ static void fmt_date(const ir_t *r, jf64 t, sbuf_t *s) {
         }
         if (has_date && has_time) sb_s(s, ", ");
         if (has_time) put_time(s, r, &f, r->second != 0, 0, r->hour == DC_2DIGIT);
-    }
+        if (r->tzname) put_zone(s, r, r->tzname, mins, has_time);
+    } else if (r->tzname) put_zone(s, r, r->tzname, mins, r->hour || r->minute || r->second);
     sb_end(s);
 }
 
@@ -1360,7 +1482,34 @@ static jv intl_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t kind) {
             if (vm->ctl) return jv_undef();
             if (h.t != JT_UNDEF) r->hour12 = (uint8_t)(js_truthy(vm, h) ? 1 : 2);
         }
-        has_comp = r->weekday || r->year || r->month || r->day || r->hour || r->minute || r->second;
+        /* Lot 151: the time zone (wf_jstz.c); the guest clock is UTC */
+        js_tz_lookup("UTC", 3, &r->tz);
+        if (opts.t == JT_OBJ) {
+            jv z = js_get_c(vm, opts, "timeZone");
+            if (vm->ctl) return jv_undef();
+            if (z.t != JT_UNDEF) {
+                uint32_t zs = js_to_string(vm, z);
+                if (vm->ctl) return jv_undef();
+                r = (ir_t *)JPTR(vm, JOBJ(vm, o)->x1);
+                if (!js_tz_lookup(JSTR(vm, zs)->s, (int)JSTR(vm, zs)->len, &r->tz)) {
+                    js_sb_t sb;
+                    js_sb_init(vm, &sb);
+                    js_sb_put(vm, &sb, "Invalid time zone specified: ", 29);
+                    js_sb_str(vm, &sb, zs);
+                    js_throw_err2(vm, JE_RANGE, "", js_sb_finish(vm, &sb));
+                    return jv_undef();
+                }
+            }
+        }
+        {
+            static const char *const tzn[] = { "\x01", "short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric", 0 };
+            v = opt_str(vm, opts, "timeZoneName", tzn, 0, "DateTimeFormat");
+            if (v == -2) return jv_undef();
+            if (v >= 5) return js_throw_err(vm, JE_RANGE, "timeZoneName shortGeneric and longGeneric are not supported by the guest");
+            r = (ir_t *)JPTR(vm, JOBJ(vm, o)->x1);
+            r->tzname = (uint8_t)v;
+        }
+        has_comp = r->weekday || r->year || r->month || r->day || r->hour || r->minute || r->second || r->tzname;
         if ((r->date_style || r->time_style) && has_comp)
             return js_throw_err(vm, JE_TYPE, "Can't set option dateStyle or timeStyle with other date-time options");
         break;
@@ -1492,8 +1641,8 @@ static jv pr_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     for (k = 0; k <= PL_OTHER; k++) {
         int has;
         if (r->ptype) has = (lg <= LG_ENGB) ? (k == PL_ONE || k == PL_TWO || k == PL_FEW || k == PL_OTHER) :
-                            lg == LG_FR ? (k == PL_ONE || k == PL_OTHER) : k == PL_OTHER;
-        else has = k == PL_ONE || k == PL_OTHER || (k == PL_MANY && (lg == LG_FR || lg == LG_ES));
+                            lg == LG_FR ? (k == PL_ONE || k == PL_OTHER) : lg == LG_IT ? (k == PL_MANY || k == PL_OTHER) : k == PL_OTHER;
+        else has = k == PL_ONE || k == PL_OTHER || (k == PL_MANY && (lg == LG_FR || lg == LG_ES || lg == LG_IT || lg == LG_PT));
         if (has) js_array_push(vm, cats, jv_str(KEY(vm, k_pl_names[k])));
     }
     js_define(vm, o, KEY(vm, "pluralCategories"), jv_obj(cats), P_DEFAULT);
@@ -1759,7 +1908,7 @@ static jv dtf_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     put_str_prop(vm, o, "locale", r->locale);
     put_str_prop(vm, o, "calendar", "gregory");
     put_str_prop(vm, o, "numberingSystem", "latn");
-    put_str_prop(vm, o, "timeZone", "UTC");
+    put_str_prop(vm, o, "timeZone", r->tz.canon);
     if (r->hour || r->time_style) {
         js_define(vm, o, KEY(vm, "hourCycle"), jv_str(js_str_c(vm, uses_12h(r) ? "h12" : "h23")), P_DEFAULT);
         js_define(vm, o, KEY(vm, "hour12"), jv_bool(uses_12h(r)), P_DEFAULT);
@@ -1771,11 +1920,32 @@ static jv dtf_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         int any = r->weekday || r->year || r->month || r->day || r->hour || r->minute || r->second;
         if (r->weekday) put_str_prop(vm, o, "weekday", comp[r->weekday]);
         if (r->year || !any) put_str_prop(vm, o, "year", r->year ? comp[r->year] : "numeric");
-        if (r->month || !any) put_str_prop(vm, o, "month", r->month ? comp[r->month] : "numeric");
-        if (r->day || !any) put_str_prop(vm, o, "day", r->day ? comp[r->day] : "numeric");
-        if (r->hour) put_str_prop(vm, o, "hour", comp[r->hour]);
+        int mo2 = 0, d2 = 0;
+        if ((r->month == DC_NUMERIC || r->month == DC_2DIGIT || r->day || !any) && !vm->ctl) {
+            /* Lot 151: numeric or 2-digit as the pattern prints it: format
+             * 5 January 2026 (noon UTC) and read the month and day widths */
+            sbuf_t sb;
+            int k, at = 0;
+            fmt_date(r, jf_add(jf_mul(jf_from_i32(20458), jf_from_i32(86400000)), jf_from_i32(43200000)), &sb);
+            for (k = 0; k < sb.np; k++) {
+                int w = sb.pe[k] - at;
+                if (sb.pt[k] == DP_MONTH && w == 2 && sb.b[at] == '0') mo2 = 1;
+                if (sb.pt[k] == DP_DAY && w == 2 && sb.b[at] == '0') d2 = 1;
+                at = sb.pe[k];
+            }
+            r = (ir_t *)JPTR(vm, JOBJ(vm, thisv.a)->x1);
+        }
+        if (r->month || !any)
+            put_str_prop(vm, o, "month", (r->month == DC_NUMERIC || r->month == DC_2DIGIT || !any) ? (mo2 ? "2-digit" : "numeric")
+                                                                                                   : comp[r->month]);
+        if (r->day || !any) put_str_prop(vm, o, "day", d2 ? "2-digit" : "numeric");
+        if (r->hour) put_str_prop(vm, o, "hour", r->hour == DC_2DIGIT || (!uses_12h(r) && r->lang != LG_ES) ? "2-digit" : "numeric");
         if (r->minute) put_str_prop(vm, o, "minute", "2-digit");
         if (r->second) put_str_prop(vm, o, "second", "2-digit");
+        if (r->tzname) {
+            static const char *const tzn[] = { 0, "short", "long", "shortOffset", "longOffset" };
+            put_str_prop(vm, o, "timeZoneName", tzn[r->tzname]);
+        }
     }
     return jv_obj(o);
 }

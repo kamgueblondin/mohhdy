@@ -410,6 +410,14 @@ static uint32_t promise_of(js_vm_t *vm, jv v) {
     return p;
 }
 
+/* Lot 151: the pieces wf_jsstream.c builds its promise steps from */
+void js_promise_react(js_vm_t *vm, uint32_t p, jv onf, jv onr) { perform_then(vm, p, onf, onr, 0); }
+uint32_t js_promise_of(js_vm_t *vm, jv v) { return promise_of(vm, v); }
+void js_promise_handled(js_vm_t *vm, uint32_t p) {
+    untrack(vm, p);
+    JOBJ(vm, p)->x2 |= PF_HANDLED;
+}
+
 /* resolving functions: magic is a record {a: promise, b: already resolved} */
 static jv resolve_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     uint32_t cap = m & ~3u;

@@ -70,24 +70,37 @@ static jv domexc_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic)
 /* ---- ordered string pairs (URLSearchParams, FormData) ----
  * hidden "__l": an array of [name, value] arrays */
 
-static uint32_t pair_new(js_vm_t *vm, uint32_t n, uint32_t v) {
+static uint32_t pair_newv(js_vm_t *vm, uint32_t n, jv v) {
     uint32_t p = js_array_new(vm, 2);
     if (!p) return 0;
     js_array_push(vm, p, jv_str(n));
-    js_array_push(vm, p, jv_str(v));
+    js_array_push(vm, p, v);
     return p;
 }
 
-static void list_push(js_vm_t *vm, uint32_t list, uint32_t n, uint32_t v) {
-    uint32_t p = pair_new(vm, n, v);
+static void list_pushv(js_vm_t *vm, uint32_t list, uint32_t n, jv v) {
+    uint32_t p = pair_newv(vm, n, v);
     if (p) js_array_push(vm, list, jv_obj(p));
 }
+static void list_push(js_vm_t *vm, uint32_t list, uint32_t n, uint32_t v) { list_pushv(vm, list, n, jv_str(v)); }
 
 static uint32_t pair_name(js_vm_t *vm, uint32_t list, uint32_t i) {
     return js_array_get(vm, js_array_get(vm, list, i).a, 0).a;
 }
 static uint32_t pair_value(js_vm_t *vm, uint32_t list, uint32_t i) {
     return js_array_get(vm, js_array_get(vm, list, i).a, 1).a;
+}
+/* Lot 151: a FormData value is a string or a File */
+static jv pair_valuev(js_vm_t *vm, uint32_t list, uint32_t i) {
+    return js_array_get(vm, js_array_get(vm, list, i).a, 1);
+}
+
+/* Lot 151: an array's own iterator (Array.prototype.values), for keys(),
+ * values() and entries() */
+static jv array_iter(js_vm_t *vm, uint32_t a) {
+    jv f = js_get_c(vm, jv_obj(a), "values");
+    if (vm->ctl) return jv_undef();
+    return js_call(vm, f, jv_obj(a), 0, 0);
 }
 
 /* drop pairs [i] (keeps the order) */
@@ -175,7 +188,15 @@ static void list_fill(js_vm_t *vm, uint32_t list, jv init, const char *who) {
         uint32_t i, n;
         if (!jv_is_obj(l)) return;
         n = JOBJ(vm, l.a)->alen;
-        for (i = 0; i < n; i++) list_push(vm, list, pair_name(vm, l.a, i), pair_value(vm, l.a, i));
+        for (i = 0; i < n && !vm->ctl; i++) {
+            jv v = pair_valuev(vm, l.a, i);
+            if (v.t == JT_STR) list_pushv(vm, list, pair_name(vm, l.a, i), v);
+            else {                                  /* a File: its string, as a sequence pair gives */
+                uint32_t sv = js_to_string(vm, v);
+                if (vm->ctl) return;
+                list_push(vm, list, pair_name(vm, l.a, i), sv);
+            }
+        }
         return;
     }
     if (jv_is_obj(init) && js_is_array(vm, init)) {
@@ -241,6 +262,40 @@ static uint32_t list_of(js_vm_t *vm, jv thisv, int want) {
     return l.a;
 }
 
+/* Lot 151: the entry value of FormData append/set: a Blob becomes a
+ * File ("blob" or the filename), a File keeps its name unless a
+ * filename is given, anything else its string; a filename with a
+ * value that is not a Blob is a TypeError */
+static jv fd_value(js_vm_t *vm, jv v, int has_name, jv fname, const char *op) {
+    if (js_is_blob(vm, v)) {
+        uint32_t name = 0, type = 0;
+        if (has_name) {
+            name = js_to_string(vm, fname);
+            if (vm->ctl) return jv_undef();
+        } else if (js_file_name(vm, v)) return v;
+        else name = akey(vm, "blob");
+        {
+            uint32_t len;
+            js_blob_bytes(vm, v, &len, &type);
+        }
+        name = js_file_new(vm, v, name, type);
+        return name ? jv_obj(name) : jv_undef();
+    }
+    if (has_name) {
+        js_sb_t m;
+        js_sb_init(vm, &m);
+        js_sb_put(vm, &m, "Failed to execute '", 19);
+        js_sb_put(vm, &m, op, alen(op));
+        js_sb_put(vm, &m, "' on 'FormData': parameter 2 is not of type 'Blob'.", 51);
+        js_throw(vm, jv_obj(js_error_new(vm, JE_TYPE, js_sb_finish(vm, &m))));
+        return jv_undef();
+    }
+    {
+        uint32_t s = js_to_string(vm, v);
+        return vm->ctl ? jv_undef() : jv_str(s);
+    }
+}
+
 /* magic & 0xff: 0 append, 1 delete, 2 get, 3 getAll, 4 has, 5 set,
  * 6 sort, 7 toString, 8 forEach, 9 keys, 10 values, 11 entries;
  * magic & 0x100: FormData */
@@ -268,14 +323,21 @@ static jv pairs_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
     }
     switch (op) {
     case 0: {
-        uint32_t v = js_to_string(vm, argv[1]);
+        uint32_t v;
+        if (fd) {
+            jv fv = fd_value(vm, argv[1], argc > 2, JARG(2), "append");
+            JCK(vm);
+            list_pushv(vm, list, name, fv);
+            break;
+        }
+        v = js_to_string(vm, argv[1]);
         JCK(vm);
         list_push(vm, list, name, v);
         changed = 1;
         break;
     }
     case 1: {
-        int has_v = argc > 1 && argv[1].t != JT_UNDEF;
+        int has_v = !fd && argc > 1 && argv[1].t != JT_UNDEF;     /* FormData.delete takes the name only */
         uint32_t v = has_v ? js_to_string(vm, argv[1]) : 0;
         JCK(vm);
         for (i = n; i-- > 0;)
@@ -286,16 +348,16 @@ static jv pairs_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
         break;
     }
     case 2:
-        for (i = 0; i < n; i++) if (js_str_eq(vm, pair_name(vm, list, i), name)) return jv_str(pair_value(vm, list, i));
+        for (i = 0; i < n; i++) if (js_str_eq(vm, pair_name(vm, list, i), name)) return pair_valuev(vm, list, i);
         return jv_null();
     case 3: {
         uint32_t a = js_array_new(vm, 2);
         if (!a) return jv_undef();
-        for (i = 0; i < n; i++) if (js_str_eq(vm, pair_name(vm, list, i), name)) js_array_push(vm, a, jv_str(pair_value(vm, list, i)));
+        for (i = 0; i < n; i++) if (js_str_eq(vm, pair_name(vm, list, i), name)) js_array_push(vm, a, pair_valuev(vm, list, i));
         return jv_obj(a);
     }
     case 4: {
-        int has_v = argc > 1 && argv[1].t != JT_UNDEF;
+        int has_v = !fd && argc > 1 && argv[1].t != JT_UNDEF;     /* FormData.has takes the name only */
         uint32_t v = has_v ? js_to_string(vm, argv[1]) : 0;
         JCK(vm);
         for (i = 0; i < n; i++)
@@ -303,16 +365,16 @@ static jv pairs_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
         return jv_bool(0);
     }
     case 5: {
-        uint32_t v = js_to_string(vm, argv[1]);
+        jv v = fd ? fd_value(vm, argv[1], argc > 2, JARG(2), "set") : jv_str(js_to_string(vm, argv[1]));
         int found = 0;
         JCK(vm);
         for (i = 0; i < JOBJ(vm, list)->alen;) {
             if (js_str_eq(vm, pair_name(vm, list, i), name)) {
-                if (!found) { js_array_set(vm, js_array_get(vm, list, i).a, 1, jv_str(v)); found = 1; i++; }
+                if (!found) { js_array_set(vm, js_array_get(vm, list, i).a, 1, v); found = 1; i++; }
                 else list_remove(vm, list, i);
             } else i++;
         }
-        if (!found) list_push(vm, list, name, v);
+        if (!found) list_pushv(vm, list, name, v);
         changed = 1;
         break;
     }
@@ -337,7 +399,7 @@ static jv pairs_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
         if (!js_is_callable(vm, fn)) return js_throw_err(vm, JE_TYPE, "forEach: parameter 1 is not of type 'Function'");
         for (i = 0; i < JOBJ(vm, list)->alen && !vm->ctl; i++) {
             jv a[3];
-            a[0] = jv_str(pair_value(vm, list, i));
+            a[0] = pair_valuev(vm, list, i);
             a[1] = jv_str(pair_name(vm, list, i));
             a[2] = thisv;
             js_call(vm, fn, JARG(1), a, 3);
@@ -349,13 +411,13 @@ static jv pairs_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
         if (!a) return jv_undef();
         for (i = 0; i < n; i++) {
             if (op == 9) js_array_push(vm, a, jv_str(pair_name(vm, list, i)));
-            else if (op == 10) js_array_push(vm, a, jv_str(pair_value(vm, list, i)));
+            else if (op == 10) js_array_push(vm, a, pair_valuev(vm, list, i));
             else {
-                uint32_t p = pair_new(vm, pair_name(vm, list, i), pair_value(vm, list, i));
+                uint32_t p = pair_newv(vm, pair_name(vm, list, i), pair_valuev(vm, list, i));
                 if (p) js_array_push(vm, a, jv_obj(p));
             }
         }
-        return jv_obj(a);
+        return array_iter(vm, a);          /* Lot 151: an iterator (of a snapshot) */
     }
     default: return jv_undef();
     }
@@ -402,8 +464,24 @@ static jv fd_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
     return jv_obj(o);
 }
 
-/* multipart/form-data with the fixed boundary (names and values are
- * strings: no filename parts) */
+/* multipart/form-data with the fixed boundary (Lot 151: File values are
+ * parts with a filename and a Content-Type). As the HTML standard's
+ * encoding: newlines in names and string values become CRLF; a quote, CR
+ * and LF in a name or filename are percent-escaped. */
+static void mp_escape(js_vm_t *vm, js_sb_t *b, uint32_t s, int normalize) {
+    uint32_t k, n = JSTR(vm, s)->len;
+    for (k = 0; k < n; k++) {
+        char c = JSTR(vm, s)->s[k];
+        if (normalize && (c == '\r' || c == '\n')) {
+            js_sb_put(vm, b, "%0D%0A", 6);
+            if (c == '\r' && k + 1 < n && JSTR(vm, s)->s[k + 1] == '\n') k++;
+        } else if (c == '"') js_sb_put(vm, b, "%22", 3);
+        else if (c == '\r') js_sb_put(vm, b, "%0D", 3);
+        else if (c == '\n') js_sb_put(vm, b, "%0A", 3);
+        else js_sb_ch(vm, b, c);
+    }
+}
+
 static uint32_t fd_multipart(js_vm_t *vm, uint32_t list) {
     js_sb_t b;
     uint32_t i, n = JOBJ(vm, list)->alen, k;
@@ -411,24 +489,215 @@ static uint32_t fd_multipart(js_vm_t *vm, uint32_t list) {
     js_sb_init(vm, &b);
     for (i = 0; i < n; i++) {
         uint32_t nm = pair_name(vm, list, i);
+        jv v = pair_valuev(vm, list, i);
         js_sb_put(vm, &b, "--", 2);
         js_sb_put(vm, &b, bd, alen(bd));
         js_sb_put(vm, &b, "\r\nContent-Disposition: form-data; name=\"", 40);
-        for (k = 0; k < JSTR(vm, nm)->len; k++) {     /* the name escaped as browsers do */
-            char c = JSTR(vm, nm)->s[k];
-            if (c == '"') js_sb_put(vm, &b, "%22", 3);
-            else if (c == '\r') js_sb_put(vm, &b, "%0D", 3);
-            else if (c == '\n') js_sb_put(vm, &b, "%0A", 3);
-            else js_sb_ch(vm, &b, c);
+        mp_escape(vm, &b, nm, 1);
+        if (v.t == JT_STR) {
+            uint32_t len = JSTR(vm, v.a)->len;
+            js_sb_put(vm, &b, "\"\r\n\r\n", 5);
+            for (k = 0; k < len; k++) {
+                char c = JSTR(vm, v.a)->s[k];
+                if (c == '\r' || c == '\n') {
+                    js_sb_put(vm, &b, "\r\n", 2);
+                    if (c == '\r' && k + 1 < len && JSTR(vm, v.a)->s[k + 1] == '\n') k++;
+                } else js_sb_ch(vm, &b, c);
+            }
+        } else {
+            uint32_t len, type, fname = js_file_name(vm, v);
+            uint8_t *d = js_blob_bytes(vm, v, &len, &type);
+            js_sb_put(vm, &b, "\"; filename=\"", 13);
+            if (fname) mp_escape(vm, &b, fname, 0);
+            js_sb_put(vm, &b, "\"\r\nContent-Type: ", 17);
+            if (type && JSTR(vm, type)->len) js_sb_str(vm, &b, type);
+            else js_sb_put(vm, &b, "application/octet-stream", 24);
+            js_sb_put(vm, &b, "\r\n\r\n", 4);
+            d = js_blob_bytes(vm, v, &len, &type);
+            if (d && len) js_sb_put(vm, &b, (const char *)d, (int)len);
         }
-        js_sb_put(vm, &b, "\"\r\n\r\n", 5);
-        js_sb_str(vm, &b, pair_value(vm, list, i));
         js_sb_put(vm, &b, "\r\n", 2);
     }
     js_sb_put(vm, &b, "--", 2);
     js_sb_put(vm, &b, bd, alen(bd));
     js_sb_put(vm, &b, "--\r\n", 4);
     return js_sb_finish(vm, &b);
+}
+
+/* ---- Lot 151: a body as FormData (Response.formData) ---- */
+
+static int lc(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+
+/* 1 when s[0..n) starts with the lowercase word w (ASCII case-insensitive) */
+static int starts_ci(const char *s, int n, const char *w) {
+    int i;
+    for (i = 0; w[i]; i++) if (i >= n || lc((unsigned char)s[i]) != w[i]) return 0;
+    return 1;
+}
+
+static int find_bytes(const char *s, int n, int from, const char *w, int wl) {
+    int i, j;
+    for (i = from; i + wl <= n; i++) {
+        for (j = 0; j < wl && s[i + j] == w[j]; j++) {}
+        if (j == wl) return i;
+    }
+    return -1;
+}
+
+/* the value of parameter p (lowercase) in a header value: unquoted,
+ * with the escapes of a quoted string removed; length or -1 */
+static int header_param(const char *h, int n, const char *p, char *out, int cap) {
+    int i = 0, pl = alen(p);
+    while (i < n) {
+        while (i < n && h[i] != ';') {
+            if (h[i] == '"') { i++; while (i < n && h[i] != '"') { if (h[i] == '\\') i++; i++; } }
+            i++;
+        }
+        if (i >= n) break;
+        i++;
+        while (i < n && (h[i] == ' ' || h[i] == '\t')) i++;
+        if (starts_ci(h + i, n - i, p) && i + pl < n && h[i + pl] == '=') {
+            int k = 0;
+            i += pl + 1;
+            if (i < n && h[i] == '"') {
+                i++;
+                while (i < n && h[i] != '"') {
+                    if (h[i] == '\\' && i + 1 < n) i++;
+                    if (k < cap - 1) out[k++] = h[i];
+                    i++;
+                }
+            } else {
+                while (i < n && h[i] != ';' && h[i] != ' ' && h[i] != '\t') { if (k < cap - 1) out[k++] = h[i]; i++; }
+            }
+            out[k] = 0;
+            return k;
+        }
+    }
+    return -1;
+}
+
+/* a name or filename of a part: %22, %0D and %0A back to their chars */
+static uint32_t mp_unescape(js_vm_t *vm, const char *s, int n) {
+    js_sb_t b;
+    int i;
+    js_sb_init(vm, &b);
+    for (i = 0; i < n; i++) {
+        if (s[i] == '%' && i + 2 < n && s[i + 1] == '2' && s[i + 2] == '2') { js_sb_ch(vm, &b, '"'); i += 2; }
+        else if (s[i] == '%' && i + 2 < n && s[i + 1] == '0' && (s[i + 2] == 'D' || s[i + 2] == 'd')) { js_sb_ch(vm, &b, '\r'); i += 2; }
+        else if (s[i] == '%' && i + 2 < n && s[i + 1] == '0' && (s[i + 2] == 'A' || s[i + 2] == 'a')) { js_sb_ch(vm, &b, '\n'); i += 2; }
+        else js_sb_ch(vm, &b, s[i]);
+    }
+    return js_sb_finish(vm, &b);
+}
+
+static jv parse_fail(js_vm_t *vm) {
+    return js_throw_err(vm, JE_TYPE, "Failed to parse body as FormData.");
+}
+
+/* the multipart/form-data parser (RFC 7578): parts between the
+ * delimiters, each with a Content-Disposition of form-data and a name;
+ * a filename makes a File (type: the part's Content-Type, else
+ * text/plain). At most WF_JSAPI_FORM_PARTS parts. */
+static jv parse_multipart(js_vm_t *vm, uint32_t list, const char *s, int n, const char *bd, int bl) {
+    char dl[80];
+    int dlen = 0, i, at, parts = 0;
+    if (bl <= 0 || bl > 70) return parse_fail(vm);
+    dl[dlen++] = '\r'; dl[dlen++] = '\n'; dl[dlen++] = '-'; dl[dlen++] = '-';
+    for (i = 0; i < bl; i++) dl[dlen++] = bd[i];
+    /* the first delimiter: at the start (no preamble before it, as node) */
+    if (n < dlen - 2 || find_bytes(s, n, 0, dl + 2, dlen - 2) != 0) return parse_fail(vm);
+    at = dlen - 2;
+    for (;;) {
+        int hend, bstart, bend, nl = -1, fl = -1, cl = -1;
+        char name[256], fname[256], ctype[128];
+        if (at + 2 <= n && s[at] == '-' && s[at + 1] == '-') return jv_bool(1);     /* the close delimiter */
+        while (at < n && (s[at] == ' ' || s[at] == '\t')) at++;              /* transport padding */
+        if (at + 2 > n || s[at] != '\r' || s[at + 1] != '\n') return parse_fail(vm);
+        at += 2;
+        if (++parts > WF_JSAPI_FORM_PARTS) return js_throw_err(vm, JE_RANGE, "FormData: too many parts (the guest keeps 256)");
+        hend = find_bytes(s, n, at, "\r\n\r\n", 4);
+        if (hend < 0) return parse_fail(vm);
+        /* the header lines */
+        {
+            int ls = at;
+            while (ls < hend + 2) {
+                int le = find_bytes(s, hend + 2, ls, "\r\n", 2);
+                if (le < 0) le = hend;
+                if (starts_ci(s + ls, le - ls, "content-disposition:")) {
+                    int v = ls + 20;
+                    while (v < le && (s[v] == ' ' || s[v] == '\t')) v++;
+                    if (!starts_ci(s + v, le - v, "form-data")) return parse_fail(vm);
+                    nl = header_param(s + v, le - v, "name", name, (int)sizeof(name));
+                    fl = header_param(s + v, le - v, "filename", fname, (int)sizeof(fname));
+                } else if (starts_ci(s + ls, le - ls, "content-type:")) {
+                    int v = ls + 13, k = 0;
+                    while (v < le && (s[v] == ' ' || s[v] == '\t')) v++;
+                    while (v < le && k < (int)sizeof(ctype) - 1) ctype[k++] = s[v++];
+                    while (k > 0 && (ctype[k - 1] == ' ' || ctype[k - 1] == '\t')) k--;
+                    ctype[k] = 0;
+                    cl = k;
+                }
+                ls = le + 2;
+            }
+        }
+        if (nl < 0) return parse_fail(vm);
+        bstart = hend + 4;
+        bend = find_bytes(s, n, bstart, dl, dlen);
+        if (bend < 0) return parse_fail(vm);
+        {
+            uint32_t nm = mp_unescape(vm, name, nl);
+            jv v;
+            if (fl >= 0) {
+                uint32_t blob = js_blob_new(vm, (const uint8_t *)s + bstart, (uint32_t)(bend - bstart),
+                                            cl > 0 ? ctype : "text/plain", cl > 0 ? cl : 10), f;
+                if (!blob) return jv_undef();
+                f = js_file_new(vm, jv_obj(blob), mp_unescape(vm, fname, fl), JOBJ(vm, blob)->x1);
+                if (!f) return jv_undef();
+                v = jv_obj(f);
+            } else {
+                uint32_t t = js_text_decode(vm, (const uint8_t *)s + bstart, (uint32_t)(bend - bstart), 0, 0);
+                if (!t) return jv_undef();
+                v = jv_str(t);
+            }
+            list_pushv(vm, list, nm, v);
+            if (vm->ctl) return jv_undef();
+        }
+        at = bend + dlen;
+    }
+}
+
+jv js_api_formdata(js_vm_t *vm, const char *body, int n, const char *ctype, int cl) {
+    uint32_t o, l;
+    int i = 0;
+    while (i < cl && (ctype[i] == ' ' || ctype[i] == '\t')) i++;
+    if (!starts_ci(ctype + i, cl - i, "multipart/form-data") && !starts_ci(ctype + i, cl - i, "application/x-www-form-urlencoded"))
+        return js_throw_err(vm, JE_TYPE, "Content-Type was not one of \"multipart/form-data\" or \"application/x-www-form-urlencoded\".");
+    o = js_obj_new(vm, JS_CLASS_OBJECT, g_p_fd);
+    l = js_array_new(vm, 4);
+    if (!o || !l) return jv_undef();
+    hset(vm, o, "__l", jv_obj(l));
+    if (starts_ci(ctype + i, cl - i, "multipart/form-data")) {
+        char bd[96];
+        int bl = header_param(ctype + i, cl - i, "boundary", bd, (int)sizeof(bd));
+        if (bl <= 0) return parse_fail(vm);
+        parse_multipart(vm, l, body, n, bd, bl);
+    } else {
+        list_parse(vm, l, body, n);
+        /* the names and values are UTF-8 bytes; make them strings */
+        {
+            uint32_t k, m = JOBJ(vm, l)->alen;
+            for (k = 0; k < m && !vm->ctl; k++) {
+                uint32_t p = js_array_get(vm, l, k).a, a = pair_name(vm, l, k), b = pair_value(vm, l, k);
+                uint32_t a2 = js_text_decode(vm, (const uint8_t *)JSTR(vm, a)->s, JSTR(vm, a)->len, 0, 0);
+                uint32_t b2 = a2 ? js_text_decode(vm, (const uint8_t *)JSTR(vm, b)->s, JSTR(vm, b)->len, 0, 0) : 0;
+                if (!b2) return jv_undef();
+                js_array_set(vm, p, 0, jv_str(a2));
+                js_array_set(vm, p, 1, jv_str(b2));
+            }
+        }
+    }
+    if (vm->ctl) return jv_undef();
+    return jv_obj(o);
 }
 
 int js_api_body(js_vm_t *vm, jv body, uint32_t *str, const char **ctype) {
@@ -1443,6 +1712,8 @@ int js_api_init(js_vm_t *vm, const char *page_url) {
         if (i != 6 && i != 7) js_def_native(vm, g_p_fd, pn[i], pairs_fn, pa[i], 0x100u | (uint32_t)i);
     }
     if (accessor(vm, g_p_usp, "size", usp_size, 0, 0) != 0) return -1;
+    js_define(vm, g_p_usp, vm->sym_iterator, js_get_c(vm, jv_obj(g_p_usp), "entries"), P_HIDDEN);     /* Lot 151 */
+    js_define(vm, g_p_fd, vm->sym_iterator, js_get_c(vm, jv_obj(g_p_fd), "entries"), P_HIDDEN);
     if (!js_ctor_new(vm, "URLSearchParams", usp_ctor, 0, g_p_usp)) return -1;
     if (!js_ctor_new(vm, "FormData", fd_ctor, 0, g_p_fd)) return -1;
     for (i = 0; ug[i]; i++)

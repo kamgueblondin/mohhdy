@@ -174,9 +174,92 @@ static uint32_t response_new(js_vm_t *vm, int status, uint32_t body, const char 
     js_define_c(vm, r, "redirected", jv_bool(0), P_DEFAULT);
     js_define_c(vm, r, "type", jv_str(js_str_c(vm, url && url[0] ? "basic" : "default")), P_DEFAULT);
     js_define_c(vm, r, "headers", jv_obj(headers), P_DEFAULT);
-    js_define_c(vm, r, "bodyUsed", jv_bool(0), P_DEFAULT);
+    hidden_set(vm, r, "__u", jv_bool(0));          /* Lot 151: bodyUsed is a getter (the stream counts) */
     hidden_set(vm, r, "__b", jv_str(body ? body : vm->s_empty));
+    if (status == 204 || status == 205 || status == 304) hidden_set(vm, r, "__nb", jv_bool(1));   /* a null body status */
     return r;
+}
+
+/* ---- Lot 151: the body as a ReadableStream ----
+ * "__s" holds the body stream once script asked for it (Response.body)
+ * or gave one (new Response(stream)); from then on the body is read
+ * through it. "__nb": the response has a null body (body is null). */
+
+static jv body_stream(js_vm_t *vm, jv r) {
+    jv s = hidden_get(vm, r, "__s"), b;
+    uint32_t ab, len, i, st;
+    uint8_t *d;
+    if (vm->ctl) return jv_undef();
+    if (js_is_rstream(vm, s)) return s;
+    if (js_truthy(vm, hidden_get(vm, r, "__nb"))) return jv_null();
+    b = hidden_get(vm, r, "__b");
+    if (b.t != JT_STR) return jv_null();
+    ab = js_abuf_new(vm, JSTR(vm, b.a)->len);
+    if (!ab) return jv_undef();
+    d = js_buffer_bytes(vm, jv_obj(ab), &len);
+    for (i = 0; d && i < len; i++) d[i] = (uint8_t)JSTR(vm, b.a)->s[i];
+    st = js_rstream_of_bytes(vm, jv_obj(ab));
+    if (!st) return jv_undef();
+    if (js_truthy(vm, hidden_get(vm, r, "__u"))) {      /* read already: locked (by the read) and disturbed */
+        jv g = js_get_c(vm, jv_obj(st), "getReader"), rd;
+        if (vm->ctl) return jv_undef();
+        rd = js_call(vm, g, jv_obj(st), 0, 0);
+        if (vm->ctl) return jv_undef();
+        g = js_get_c(vm, rd, "cancel");
+        if (!vm->ctl) js_call(vm, g, rd, 0, 0);
+        if (vm->ctl) return jv_undef();
+    }
+    hidden_set(vm, r.a, "__s", jv_obj(st));
+    return jv_obj(st);
+}
+
+static int body_used(js_vm_t *vm, jv r) {
+    jv s = hidden_get(vm, r, "__s");
+    if (js_truthy(vm, hidden_get(vm, r, "__u"))) return 1;
+    return js_is_rstream(vm, s) && js_rstream_disturbed(vm, s);
+}
+
+/* body 0, bodyUsed 1 */
+static jv response_get(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
+    (void)argv; (void)argc;
+    if (!jv_is_obj(thisv) || hidden_get(vm, thisv, "__b").t != JT_STR) return js_throw_err(vm, JE_TYPE, "Illegal invocation: not a Response");
+    if (magic == 1) return jv_bool(body_used(vm, thisv));
+    return body_stream(vm, thisv);
+}
+
+static jv response_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic);
+
+/* the end of a read through the stream: thisv the response, argv[0] the
+ * result promise, argv[1] the ArrayBuffer of the body */
+static jv response_finish(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
+    uint32_t len, s;
+    uint8_t *d;
+    jv p = JARG(0), res;
+    d = js_buffer_bytes(vm, JARG(1), &len);
+    s = js_str_new(vm, d ? (const char *)d : "", d ? (int)len : 0);
+    if (!s) return jv_undef();
+    hidden_set(vm, thisv.a, "__b", jv_str(s));
+    hidden_set(vm, thisv.a, "__s", jv_undef());
+    hidden_set(vm, thisv.a, "__u", jv_bool(0));
+    res = response_fn(vm, thisv, 0, 0, magic);         /* the same conversion as a string body */
+    hidden_set(vm, thisv.a, "__u", jv_bool(1));
+    if (vm->ctl) return jv_undef();
+    js_promise_resolve(vm, p.a, res);
+    return jv_undef();
+}
+
+static jv response_fail(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
+    (void)magic;
+    js_promise_reject(vm, thisv.a, JARG(0));
+    return jv_undef();
+}
+
+static jv bind2(js_vm_t *vm, jv fn, jv thisv, jv a0) {
+    jv bind = js_get_c(vm, fn, "bind"), args[2];
+    if (vm->ctl) return jv_undef();
+    args[0] = thisv;
+    args[1] = a0;
+    return js_call(vm, bind, fn, args, a0.t == JT_UNDEF ? 1 : 2);
 }
 
 static jv json_parse(js_vm_t *vm, jv text) {
@@ -187,34 +270,55 @@ static jv json_parse(js_vm_t *vm, jv text) {
     return js_call(vm, parse, json, &text, 1);
 }
 
-/* magic: 0 text, 1 json, 2 clone, 3 formData (refused), 4 arrayBuffer, 5 blob, 6 bytes */
+static uint32_t g_finish[7], g_fail;
+
+static int content_type_c(js_vm_t *vm, jv r, char *ct, int cap) {
+    jv h = js_get_c(vm, r, "headers"), t = jv_undef();
+    int k = 0;
+    if (jv_is_obj(h) && JOBJ(vm, h.a)->proto == g_p_headers) t = js_get(vm, hidden_get(vm, h, "__h"), key(vm, "content-type"));
+    if (t.t == JT_STR)
+        for (; k < (int)JSTR(vm, t.a)->len && k < cap - 1; k++) ct[k] = JSTR(vm, t.a)->s[k];
+    ct[k] = 0;
+    return k;
+}
+
+/* magic: 0 text, 1 json, 2 clone, 3 formData, 4 arrayBuffer, 5 blob, 6 bytes */
 static jv response_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
-    jv body = hidden_get(vm, thisv, "__b");
+    jv body = hidden_get(vm, thisv, "__b"), stream;
     uint32_t p;
     (void)argv; (void)argc;
     JCK(vm);
     if (body.t != JT_STR) return js_throw_err(vm, JE_TYPE, "Illegal invocation: not a Response");
+    stream = hidden_get(vm, thisv, "__s");
     if (magic == 2) {
         uint32_t r;
-        if (js_truthy(vm, js_get_c(vm, thisv, "bodyUsed"))) return js_throw_err(vm, JE_TYPE, "Failed to execute 'clone' on 'Response': Response body is already used");
+        if (body_used(vm, thisv)) return js_throw_err(vm, JE_TYPE, "Failed to execute 'clone' on 'Response': Response body is already used");
+        if (js_is_rstream(vm, stream) && js_rstream_locked(vm, stream))
+            return js_throw_err(vm, JE_TYPE, "Failed to execute 'clone' on 'Response': Response body is locked");
         r = js_obj_new(vm, JS_CLASS_OBJECT, g_p_response);
         if (!r) return jv_undef();
         {
-            static const char *const f[] = { "status", "ok", "statusText", "url", "redirected", "type", "headers", "bodyUsed", 0 };
+            static const char *const f[] = { "status", "ok", "statusText", "url", "redirected", "type", "headers", 0 };
             int i;
             for (i = 0; f[i]; i++) js_define_c(vm, r, f[i], js_get_c(vm, thisv, f[i]), P_DEFAULT);
         }
+        hidden_set(vm, r, "__u", jv_bool(0));
         hidden_set(vm, r, "__b", body);
+        if (js_truthy(vm, hidden_get(vm, thisv, "__nb"))) hidden_set(vm, r, "__nb", jv_bool(1));
+        if (js_is_rstream(vm, stream)) {        /* Lot 151: the two bodies are the branches of a tee */
+            jv tee = js_get_c(vm, stream, "tee"), br;
+            JCK(vm);
+            br = js_call(vm, tee, stream, 0, 0);
+            JCK(vm);
+            hidden_set(vm, thisv.a, "__s", js_array_get(vm, br.a, 0));
+            hidden_set(vm, r, "__s", js_array_get(vm, br.a, 1));
+        }
         return jv_obj(r);
     }
     p = js_promise_new(vm);
     if (!p) return jv_undef();
-    if (magic == 3) {
-        js_promise_reject(vm, p, type_error(vm, "Response.formData() is not supported in the guest (use text() or json())"));
-        return jv_obj(p);
-    }
-    if (js_truthy(vm, js_get_c(vm, thisv, "bodyUsed"))) {
-        static const char *const nm[] = { "text", "json", "", "", "arrayBuffer", "blob", "bytes" };
+    if (body_used(vm, thisv)) {
+        static const char *const nm[] = { "text", "json", "", "formData", "arrayBuffer", "blob", "bytes" };
         char m[96];
         int k = 0, j;
         const char *a = "Failed to execute '", *z = "' on 'Response': body stream already read";
@@ -225,20 +329,51 @@ static jv response_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic)
         js_promise_reject(vm, p, type_error(vm, m));
         return jv_obj(p);
     }
-    js_put(vm, thisv, key(vm, "bodyUsed"), jv_bool(1));
+    if (js_is_rstream(vm, stream)) {
+        /* Lot 151: read the stream to its end, then convert */
+        uint32_t all;
+        jv onf, onr;
+        if (js_rstream_locked(vm, stream)) {
+            static const char *const nm[] = { "text", "json", "", "formData", "arrayBuffer", "blob", "bytes" };
+            js_sb_t m;
+            js_sb_init(vm, &m);
+            js_sb_put(vm, &m, "Failed to execute '", 19);
+            js_sb_put(vm, &m, nm[magic], nlen(nm[magic]));
+            js_sb_put(vm, &m, "' on 'Response': body stream is locked", 38);
+            js_promise_reject(vm, p, jv_obj(js_error_new(vm, JE_TYPE, js_sb_finish(vm, &m))));
+            return jv_obj(p);
+        }
+        all = js_rstream_collect(vm, stream);
+        if (!all) return jv_undef();
+        onf = bind2(vm, jv_obj(g_finish[magic]), thisv, jv_obj(p));
+        JCK(vm);
+        onr = bind2(vm, jv_obj(g_fail), jv_obj(p), jv_undef());
+        JCK(vm);
+        js_promise_react(vm, all, onf, onr);
+        return jv_obj(p);
+    }
+    hidden_set(vm, thisv.a, "__u", jv_bool(1));
     if (magic == 0) { js_promise_resolve(vm, p, body); return jv_obj(p); }
+    if (magic == 3) {
+        /* Lot 151: multipart/form-data or urlencoded, by the content type */
+        static char ct[160];
+        int cl = content_type_c(vm, thisv, ct, (int)sizeof(ct));
+        jv fd = js_api_formdata(vm, JSTR(vm, body.a)->s, (int)JSTR(vm, body.a)->len, ct, cl);
+        if (vm->ctl == CTL_THROW) {
+            jv e = vm->exc;
+            vm->ctl = CTL_NONE;
+            vm->exc = jv_undef();
+            js_promise_reject(vm, p, e);
+        } else if (!vm->ctl) js_promise_resolve(vm, p, fd);
+        return jv_obj(p);
+    }
     if (magic >= 4) {
         /* Lot 150: the body bytes as an ArrayBuffer (4), a Blob with the
          * content-type (5) or a Uint8Array (6) */
         uint32_t n = JSTR(vm, body.a)->len, o = 0;
         if (magic == 5) {
             static char ct[96];
-            int k = 0;
-            jv h = js_get_c(vm, thisv, "headers"), t = jv_undef();
-            if (jv_is_obj(h) && JOBJ(vm, h.a)->proto == g_p_headers) t = js_get(vm, hidden_get(vm, h, "__h"), key(vm, "content-type"));
-            if (t.t == JT_STR)
-                for (; k < (int)JSTR(vm, t.a)->len && k < (int)sizeof(ct) - 1; k++) ct[k] = JSTR(vm, t.a)->s[k];
-            ct[k] = 0;
+            int k = content_type_c(vm, thisv, ct, (int)sizeof(ct));
             o = js_blob_new(vm, (const uint8_t *)JSTR(vm, body.a)->s, n, ct, k);
         } else {
             uint32_t len, i;
@@ -273,11 +408,20 @@ static jv response_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magi
     (void)thisv; (void)magic;
     if (!vm->in_new) return js_throw_err(vm, JE_TYPE, "Failed to construct 'Response': Please use the 'new' operator");
     const char *bct = 0;
-    int raw = 0;
+    int raw = 0, nullbody = 1;
+    jv stream = jv_undef();
     if (argc > 0 && argv[0].t != JT_UNDEF && argv[0].t != JT_NULL) {
-        raw = js_is_blob(vm, argv[0]) || js_is_buffer_source(vm, argv[0]);     /* Lot 150 */
-        if (!js_api_body(vm, argv[0], &body, &bct)) body = js_to_string(vm, argv[0]);
-        JCK(vm);
+        nullbody = 0;
+        if (js_is_rstream(vm, argv[0])) {           /* Lot 151: a stream body, read when asked */
+            if (js_rstream_locked(vm, argv[0]) || js_rstream_disturbed(vm, argv[0]))
+                return js_throw_err(vm, JE_TYPE, "Failed to construct 'Response': Response body object should not be disturbed or locked");
+            stream = argv[0];
+            raw = 1;
+        } else {
+            raw = js_is_blob(vm, argv[0]) || js_is_buffer_source(vm, argv[0]);     /* Lot 150 */
+            if (!js_api_body(vm, argv[0], &body, &bct)) body = js_to_string(vm, argv[0]);
+            JCK(vm);
+        }
     }
     h = headers_new(vm);
     if (!h) return jv_undef();
@@ -294,7 +438,14 @@ static jv response_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magi
         if (ct.t == JT_UNDEF && bct) headers_put(vm, h, "content-type", bct, nlen(bct));
         else if (ct.t == JT_UNDEF && !raw) headers_put(vm, h, "content-type", "text/plain;charset=UTF-8", 24);
     }
-    return jv_obj(response_new(vm, status, body, "", 0, h));
+    {
+        uint32_t r = response_new(vm, status, body, "", 0, h);
+        if (!r) return jv_undef();
+        if (nullbody) hidden_set(vm, r, "__nb", jv_bool(1));
+        else hidden_set(vm, r, "__nb", jv_bool(0));
+        if (js_is_rstream(vm, stream)) hidden_set(vm, r, "__s", stream);
+        return jv_obj(r);
+    }
 }
 
 /* ---- the request: checks, bounds, the hook ---- */
@@ -720,6 +871,18 @@ int js_net_init(js_vm_t *vm) {
     js_def_native(vm, g_p_response, "blob", response_fn, 0, 5);
     js_def_native(vm, g_p_response, "bytes", response_fn, 0, 6);
     js_def_native(vm, g_p_response, "formData", response_fn, 0, 3);
+    {
+        /* Lot 151: body and bodyUsed getters; the stream read ends */
+        uint32_t g0 = js_native_new(vm, "body", response_get, 0, 0), g1 = js_native_new(vm, "bodyUsed", response_get, 0, 1);
+        if (!g0 || !g1 || !js_define_accessor(vm, g_p_response, key(vm, "body"), g0, 0, P_CONF | P_ENUM) ||
+            !js_define_accessor(vm, g_p_response, key(vm, "bodyUsed"), g1, 0, P_CONF | P_ENUM)) return -1;
+        for (i = 0; i < 7; i++) {
+            g_finish[i] = js_native_new(vm, "finish", response_finish, 2, (uint32_t)i);
+            if (!g_finish[i]) return -1;
+        }
+        g_fail = js_native_new(vm, "fail", response_fail, 1, 0);
+        if (!g_fail) return -1;
+    }
     for (i = 0; xn[i]; i++) js_def_native(vm, g_p_xhr, xn[i], xhr_fn, xa[i], (uint32_t)i);
     if (!js_ctor_new(vm, "Headers", headers_ctor, 0, g_p_headers)) return -1;
     if (!js_ctor_new(vm, "Response", response_ctor, 0, g_p_response)) return -1;
@@ -740,6 +903,7 @@ int js_net_init(js_vm_t *vm) {
 
 /* Lot 115: the prototypes and the pending XHR task kept here (wf_jsgc.c) */
 void js_net_gc_roots(js_vm_t *vm) {
-    const uint32_t r[] = { g_p_headers, g_p_response, g_p_xhr, g_settle, g_xhr_task };
+    const uint32_t r[] = { g_p_headers, g_p_response, g_p_xhr, g_settle, g_xhr_task, g_finish[0], g_finish[1], g_finish[2],
+                           g_finish[3], g_finish[4], g_finish[5], g_finish[6], g_fail };
     js_gc_scan(vm, r, (uint32_t)sizeof(r));
 }
