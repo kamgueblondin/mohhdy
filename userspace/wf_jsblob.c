@@ -36,7 +36,8 @@
  * are delivered as one microtask after the call, not as tasks of the
  * file reading task source (a promise reaction queued in the same
  * script runs before them in browsers only when it is queued first);
- * Blob.stream() and ReadableStream are not there; endings: "native"
+ * Blob.stream() (Lot 151) is a ReadableStream of one Uint8Array
+ * chunk (node: one per part; wf_jsstream.c); endings: "native"
  * is accepted and leaves line ends as they are (the guest is a Unix).
  *
  * Bounds: a blob is one ArrayBuffer (1 MiB, wf_jstyped.c), at most 256
@@ -267,6 +268,10 @@ static jv blob_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         if (!o) return jv_undef();
         JOBJ(vm, o)->x1 = t;
         return jv_obj(o);
+    }
+    if (m == 4) {                                   /* Lot 151: stream() */
+        uint32_t st = js_rstream_of_bytes(vm, jv_obj(JOBJ(vm, thisv.a)->x0));
+        return st ? jv_obj(st) : jv_undef();
     }
     p = js_promise_new(vm);
     if (!p) return jv_undef();
@@ -708,6 +713,7 @@ int js_blob_init(js_vm_t *vm) {
     js_def_native(vm, vm->p_blob, "text", blob_method, 0, 1);
     js_def_native(vm, vm->p_blob, "arrayBuffer", blob_method, 0, 2);
     js_def_native(vm, vm->p_blob, "bytes", blob_method, 0, 3);
+    js_def_native(vm, vm->p_blob, "stream", blob_method, 0, 4);
     c = ctor(vm, "FileReader", freader_ctor, 0, 0, vm->p_freader);
     if (!c) return -1;
     {

@@ -35,7 +35,9 @@ enum {
     JS_CLASS_CKEY,                           /* Lot 151: wf_jssubtle.c (x0 key bytes ArrayBuffer, x1 record, x2 packed bits) */
     JS_CLASS_RSTREAM, JS_CLASS_RREADER,      /* Lot 151: wf_jsstream.c (x0 state record) */
     JS_CLASS_WSTREAM, JS_CLASS_WWRITER,      /* Lot 151: wf_jsstream.c */
-    JS_CLASS_FORMDATA                        /* Lot 151: wf_jsform.c (x0 entries array) */
+    JS_CLASS_FORMDATA,                       /* Lot 151: wf_jsform.c (x0 entries array) */
+    JS_CLASS_RCTRL, JS_CLASS_WCTRL, JS_CLASS_TSTREAM, JS_CLASS_TCTRL, JS_CLASS_RITER,   /* Lot 151: wf_jsstream.c (x0 slots) */
+    JS_CLASS_QSTRAT                          /* Lot 151: wf_jsstream.c (x0 0 count / 1 byte length) */
 };
 
 typedef struct { uint32_t len; uint32_t hash; uint32_t interned; char s[4]; } js_str_t;
@@ -294,6 +296,7 @@ struct js_vm {
     uint32_t p_blob, p_file, p_freader, p_progress, fr_pending, blob_urls;   /* Lot 150: wf_jsblob.c */
     uint32_t p_ckey;                      /* Lot 151: wf_jssubtle.c */
     uint32_t p_rstream, p_rreader, p_rctrl, p_wstream, p_wwriter, p_wctrl, p_tstream, p_tctrl;   /* Lot 151: wf_jsstream.c */
+    uint32_t p_riter, p_cqs, p_bqs, p_textencs, p_textdecs;
     uint32_t p_formdata;                  /* Lot 151: wf_jsform.c */
     uint32_t p_agen;                      /* Lot 115: async generator objects (wf_jsco.c) */
     /* Lot 115: arena reclaim (wf_jsgc.c) */
@@ -459,6 +462,9 @@ jv js_async_call(js_vm_t *vm, uint32_t f, uint32_t env);
 jv js_async_rejected(js_vm_t *vm);
 int js_is_promise(js_vm_t *vm, jv v);
 int js_promise_state(js_vm_t *vm, jv v, jv *value);    /* -1 not a promise, 0 pending, 1 fulfilled, 2 rejected */
+void js_promise_react(js_vm_t *vm, uint32_t p, jv onf, jv onr);   /* Lot 151: PerformPromiseThen without a result */
+uint32_t js_promise_of(js_vm_t *vm, jv v);                       /* Lot 151: PromiseResolve(%Promise%, v) */
+void js_promise_handled(js_vm_t *vm, uint32_t p);                /* Lot 151: [[PromiseIsHandled]] = true */
 uint32_t js_promise_new(js_vm_t *vm);
 void js_promise_resolve(js_vm_t *vm, uint32_t p, jv x);
 void js_promise_reject(js_vm_t *vm, uint32_t p, jv reason);
@@ -594,6 +600,13 @@ uint32_t js_blob_new(js_vm_t *vm, const uint8_t *d, uint32_t n, const char *type
 uint32_t js_blob_url_create(js_vm_t *vm, jv blob, const char *origin);       /* "blob:origin/uuid" */
 void js_blob_url_revoke(js_vm_t *vm, jv url);
 int js_blob_url_lookup(js_vm_t *vm, uint32_t url, jv *blob);                 /* 1 when registered */
+/* ---- wf_jsstream.c (Lot 151) ---- */
+int js_stream_init(js_vm_t *vm);
+int js_is_rstream(js_vm_t *vm, jv v);
+int js_rstream_locked(js_vm_t *vm, jv v);
+int js_rstream_disturbed(js_vm_t *vm, jv v);
+uint32_t js_rstream_of_bytes(js_vm_t *vm, jv buffer);        /* a stream of Uint8Array chunks (1 MiB) of an ArrayBuffer */
+uint32_t js_rstream_collect(js_vm_t *vm, jv stream);          /* a promise of an ArrayBuffer of every chunk */
 /* ---- wf_jsintl.c (Lot 150) ---- */
 int js_intl_init(js_vm_t *vm);
 /* Number.prototype.toLocaleString(locales, options) through Intl.NumberFormat */
