@@ -24,9 +24,15 @@
  * resolvedOptions().locale. Rounding is half-expand on the shortest
  * decimal form of the binary64 value, as ICU does.
  *
- * Not done (honest, docs/lot150_plan.md): other locales and numbering
- * systems; style 'unit'; currencyDisplay 'name'; time zones (the guest
- * clock is UTC, resolvedOptions().timeZone is always "UTC");
+ * Lot 151: the timeZone option (UTC, fixed offsets, Etc/GMT+N and
+ * about 80 IANA zones with their daylight time rules, wf_jstz.c) and
+ * timeZoneName short / long / shortOffset / longOffset, also in
+ * timeStyle long and full; a 24-hour clock pads the hour as ICU does.
+ *
+ * Not done (honest, docs/lot150_plan.md, docs/lot151_plan.md): other
+ * locales and numbering systems; style 'unit'; currencyDisplay 'name';
+ * the generic zone names; zone history (a zone's current rule is used
+ * for every year);
  * short and narrow list and relative-time styles use the long words;
  * Intl.Segmenter, DisplayNames, DurationFormat; collation is a Latin
  * primary / accent / case key, not the full UCA.
@@ -34,6 +40,7 @@
  * Bounds: digits strings of at most 120 characters, list formats of at
  * most 1024 items. Freestanding C, no FPU. */
 #include "wf_jsi.h"
+#include "wf_jstz.h"
 
 static int cslen(const char *s) { int n = 0; while (s[n]) n++; return n; }
 #define KEY(vm, s) js_intern((vm), (s), cslen(s))
@@ -61,6 +68,9 @@ typedef struct {
     uint8_t date_style, time_style, weekday, year, month, day, hour, minute, second, hour12;
     /* Collator */
     uint8_t sensitivity, coll_numeric, ignore_punct, usage;
+    /* Lot 151: DateTimeFormat timeZone and timeZoneName (TZN_*) */
+    uint8_t tzname;
+    js_tz_t tz;
 } ir_t;
 
 enum { ST_DECIMAL = 0, ST_PERCENT, ST_CURRENCY };
@@ -832,10 +842,11 @@ enum { DC_NONE = 0, DC_NUMERIC, DC_2DIGIT, DC_SHORT, DC_LONG, DC_NARROW };
 
 /* the formatted date and its typed parts (formatToParts): a field part
  * is marked by its end offset; the text between two fields is a literal */
-enum { DP_LITERAL = 0, DP_WEEKDAY, DP_YEAR, DP_MONTH, DP_DAY, DP_HOUR, DP_MINUTE, DP_SECOND, DP_PERIOD, DP_COUNT };
-static const char *const k_dp_names[DP_COUNT] = { "literal", "weekday", "year", "month", "day", "hour", "minute", "second", "dayPeriod" };
+enum { DP_LITERAL = 0, DP_WEEKDAY, DP_YEAR, DP_MONTH, DP_DAY, DP_HOUR, DP_MINUTE, DP_SECOND, DP_PERIOD, DP_TZNAME, DP_COUNT };
+static const char *const k_dp_names[DP_COUNT] = { "literal", "weekday", "year", "month", "day", "hour", "minute", "second", "dayPeriod",
+                                                  "timeZoneName" };
 #define SB_MAXP 40
-typedef struct { char b[160]; int n; uint8_t pt[SB_MAXP]; uint8_t pe[SB_MAXP]; int np; } sbuf_t;
+typedef struct { char b[240]; int n; uint8_t pt[SB_MAXP]; uint8_t pe[SB_MAXP]; int np; } sbuf_t;
 static void sb_s(sbuf_t *s, const char *t) { while (*t && s->n < (int)sizeof(s->b) - 1) s->b[s->n++] = *t++; }
 static void sb_i(sbuf_t *s, int v, int pad2) {
     char t[12];
@@ -898,11 +909,15 @@ static int uses_12h(const ir_t *r) {
 static void put_time(sbuf_t *s, const ir_t *r, const dfields_t *f, int secs, int hour_only, int hour2) {
     int lg = r->lang, h12 = uses_12h(r);
     int h = h12 ? (f->h % 12 == 0 ? 12 : f->h % 12) : f->h;
-    int pad_h = h12 ? hour2 : (lg == LG_ES ? hour2 : (hour_only || hour2 || r->time_style || !r->hour12));
-    if (!h12 && r->hour12 == 2 && !r->time_style) pad_h = hour2;
+    /* Lot 151: a 24-hour clock pads the hour (HH) except in Spanish (H),
+     * as ICU's patterns do; a 12-hour clock pads only for 2-digit */
+    int pad_h = h12 ? hour2 : (lg == LG_ES ? hour2 : 1);
+    const char *per = lg == LG_ENGB ? (f->h < 12 ? "am" : "pm") : lg == LG_ES ? (f->h < 12 ? "a." NNBSP "m." : "p." NNBSP "m.")
+                                    : (f->h < 12 ? "AM" : "PM");
+    if (!h12 && secs && r->tzname && !r->time_style && !hour2) pad_h = 0;   /* ICU's "H:mm:ss z" */
     sb_fi(s, DP_HOUR, h, pad_h);
     if (hour_only) {
-        if (h12) { sb_s(s, NNBSP); sb_fs(s, DP_PERIOD, f->h < 12 ? "AM" : "PM"); }
+        if (h12) { sb_s(s, NNBSP); sb_fs(s, DP_PERIOD, per); }
         else if (lg == LG_FR) sb_s(s, " h");
         else if (lg == LG_DE) sb_s(s, " Uhr");
         return;
@@ -912,9 +927,7 @@ static void put_time(sbuf_t *s, const ir_t *r, const dfields_t *f, int secs, int
     if (secs) { sb_s(s, ":"); sb_fi(s, DP_SECOND, f->s, 1); }
     if (h12) {
         sb_s(s, NNBSP);
-        if (lg == LG_ENGB) sb_fs(s, DP_PERIOD, f->h < 12 ? "am" : "pm");
-        else if (lg == LG_ES) sb_fs(s, DP_PERIOD, f->h < 12 ? "a." NNBSP "m." : "p." NNBSP "m.");
-        else sb_fs(s, DP_PERIOD, f->h < 12 ? "AM" : "PM");
+        sb_fs(s, DP_PERIOD, per);
     }
 }
 
@@ -1081,15 +1094,51 @@ static void sb_flatten(sbuf_t *s) {
     s->np = 0;
 }
 
+/* Lot 151: the zone name after the time (timeStyle long: short name,
+ * full: long name) or after the date (the timeZoneName option) */
+static void put_zone(sbuf_t *s, const ir_t *r, int kind, int32_t mins, int after_time) {
+    char nm[96];
+    int n = js_tz_name(&r->tz, r->lang, kind, mins, nm, (int)sizeof(nm)), st;
+    int paren = r->lang == LG_ES && (r->time_style == DS_FULL || (!r->time_style && kind == TZN_LONG && r->second));
+    if (n <= 0) return;
+    sb_s(s, after_time || r->lang == LG_FR ? " " : ", ");
+    if (paren) sb_s(s, "(");
+    st = s->n;
+    sb_s(s, nm);
+    sb_mark(s, DP_TZNAME, st);
+    if (paren) sb_s(s, ")");
+}
+
+/* minutes since the epoch (rounded down) of a finite time value, for
+ * the zone rules: the calendar repeats every 400 years (146097 days, a
+ * whole number of weeks), so a far date is moved by whole cycles into
+ * the int32 range of minutes first */
+static int32_t minutes_of(jf64 t) {
+    jf64 day = jf_floor(jf_div(t, jf_from_i32(86400000)));
+    int32_t d = jf_to_i32(day), ms = jf_to_i32(jf_sub(t, jf_mul(day, jf_from_i32(86400000))));
+    while (d > 146097 * 4) d -= 146097;
+    while (d < -146097 * 4) d += 146097;
+    return d * 1440 + ms / 60000;
+}
+
 static void fmt_date(const ir_t *r, jf64 t, sbuf_t *s) {
     dfields_t f;
+    int32_t mins = 0;
     s->n = 0;
     s->np = 0;
+    if (jf_isfinite(t)) {
+        int off;
+        mins = minutes_of(t);
+        off = js_tz_offset(&r->tz, mins, 0);
+        if (off) t = jf_add(t, jf_from_i32(off * 60000));
+    }
     if (!fields_of(t, &f)) { sb_s(s, "Invalid Date"); sb_end(s); return; }
     if (r->date_style || r->time_style) {
         if (r->date_style) put_date_style(s, r->lang, r->date_style, &f);
         if (r->date_style && r->time_style) sb_s(s, joiner(r->lang, r->date_style));
         if (r->time_style) put_time(s, r, &f, r->time_style <= DS_MEDIUM, 0, 0);
+        if (r->time_style == DS_LONG || r->time_style == DS_FULL)
+            put_zone(s, r, r->time_style == DS_FULL ? TZN_LONG : TZN_SHORT, mins, 1);
     } else if (!put_components(s, r, &f)) {
         /* another component set: the date part numeric, then the time */
         int has_date = r->year || r->month || r->day || r->weekday, has_time = r->hour || r->minute || r->second;
@@ -1099,7 +1148,8 @@ static void fmt_date(const ir_t *r, jf64 t, sbuf_t *s) {
         }
         if (has_date && has_time) sb_s(s, ", ");
         if (has_time) put_time(s, r, &f, r->second != 0, 0, r->hour == DC_2DIGIT);
-    }
+        if (r->tzname) put_zone(s, r, r->tzname, mins, has_time);
+    } else if (r->tzname) put_zone(s, r, r->tzname, mins, r->hour || r->minute || r->second);
     sb_end(s);
 }
 
@@ -1360,7 +1410,34 @@ static jv intl_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t kind) {
             if (vm->ctl) return jv_undef();
             if (h.t != JT_UNDEF) r->hour12 = (uint8_t)(js_truthy(vm, h) ? 1 : 2);
         }
-        has_comp = r->weekday || r->year || r->month || r->day || r->hour || r->minute || r->second;
+        /* Lot 151: the time zone (wf_jstz.c); the guest clock is UTC */
+        js_tz_lookup("UTC", 3, &r->tz);
+        if (opts.t == JT_OBJ) {
+            jv z = js_get_c(vm, opts, "timeZone");
+            if (vm->ctl) return jv_undef();
+            if (z.t != JT_UNDEF) {
+                uint32_t zs = js_to_string(vm, z);
+                if (vm->ctl) return jv_undef();
+                r = (ir_t *)JPTR(vm, JOBJ(vm, o)->x1);
+                if (!js_tz_lookup(JSTR(vm, zs)->s, (int)JSTR(vm, zs)->len, &r->tz)) {
+                    js_sb_t sb;
+                    js_sb_init(vm, &sb);
+                    js_sb_put(vm, &sb, "Invalid time zone specified: ", 29);
+                    js_sb_str(vm, &sb, zs);
+                    js_throw_err2(vm, JE_RANGE, "", js_sb_finish(vm, &sb));
+                    return jv_undef();
+                }
+            }
+        }
+        {
+            static const char *const tzn[] = { "\x01", "short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric", 0 };
+            v = opt_str(vm, opts, "timeZoneName", tzn, 0, "DateTimeFormat");
+            if (v == -2) return jv_undef();
+            if (v >= 5) return js_throw_err(vm, JE_RANGE, "timeZoneName shortGeneric and longGeneric are not supported by the guest");
+            r = (ir_t *)JPTR(vm, JOBJ(vm, o)->x1);
+            r->tzname = (uint8_t)v;
+        }
+        has_comp = r->weekday || r->year || r->month || r->day || r->hour || r->minute || r->second || r->tzname;
         if ((r->date_style || r->time_style) && has_comp)
             return js_throw_err(vm, JE_TYPE, "Can't set option dateStyle or timeStyle with other date-time options");
         break;
@@ -1759,7 +1836,7 @@ static jv dtf_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
     put_str_prop(vm, o, "locale", r->locale);
     put_str_prop(vm, o, "calendar", "gregory");
     put_str_prop(vm, o, "numberingSystem", "latn");
-    put_str_prop(vm, o, "timeZone", "UTC");
+    put_str_prop(vm, o, "timeZone", r->tz.canon);
     if (r->hour || r->time_style) {
         js_define(vm, o, KEY(vm, "hourCycle"), jv_str(js_str_c(vm, uses_12h(r) ? "h12" : "h23")), P_DEFAULT);
         js_define(vm, o, KEY(vm, "hour12"), jv_bool(uses_12h(r)), P_DEFAULT);
@@ -1773,9 +1850,13 @@ static jv dtf_method(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         if (r->year || !any) put_str_prop(vm, o, "year", r->year ? comp[r->year] : "numeric");
         if (r->month || !any) put_str_prop(vm, o, "month", r->month ? comp[r->month] : "numeric");
         if (r->day || !any) put_str_prop(vm, o, "day", r->day ? comp[r->day] : "numeric");
-        if (r->hour) put_str_prop(vm, o, "hour", comp[r->hour]);
+        if (r->hour) put_str_prop(vm, o, "hour", r->hour == DC_2DIGIT || (!uses_12h(r) && r->lang != LG_ES) ? "2-digit" : "numeric");
         if (r->minute) put_str_prop(vm, o, "minute", "2-digit");
         if (r->second) put_str_prop(vm, o, "second", "2-digit");
+        if (r->tzname) {
+            static const char *const tzn[] = { 0, "short", "long", "shortOffset", "longOffset" };
+            put_str_prop(vm, o, "timeZoneName", tzn[r->tzname]);
+        }
     }
     return jv_obj(o);
 }

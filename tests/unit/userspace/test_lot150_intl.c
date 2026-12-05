@@ -351,7 +351,9 @@ void test_intl_fallback(void) {
             " new Intl.Collator('zz').resolvedOptions().locale);"
             " console.log(new Intl.NumberFormat(['xx', 'fr-FR']).format(1234.5))"));
     fresh();
-    TEST_ASSERT_EQUAL_STRING("UTC UTC",
+    /* Lot 151: the timeZone option is honoured now (wf_jstz.c, as node);
+     * without it the zone is the guest clock's, UTC */
+    TEST_ASSERT_EQUAL_STRING("Europe/Paris UTC",
         run("console.log(new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Paris' }).resolvedOptions().timeZone,"
             " new Intl.DateTimeFormat().resolvedOptions().timeZone)"));
 }
