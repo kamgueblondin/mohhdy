@@ -439,6 +439,7 @@
     "ui-layout",
     "ui-scale",
     "unalias",
+    "unzip",
     "uptime",
     "vfs-backend-grant",
     "vfs-backend-grant-mutate",
@@ -511,7 +512,8 @@
     "whoami",
     "write",
     "yield",
-    "zcat"
+    "zcat",
+    "zip"
   ],
   "builtin": [
     "help",
@@ -771,6 +773,8 @@
     "gunzip",
     "zcat",
     "tar",
+    "zip",
+    "unzip",
     "logout",
     "reboot",
     "shutdown",

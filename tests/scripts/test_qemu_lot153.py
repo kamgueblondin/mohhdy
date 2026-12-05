@@ -16,7 +16,8 @@ action with the shared window chrome, in one boot at scale 8 (2x).
 2. The shell (the same dispatch as the desktop terminal): gzip, gzip -l,
    gzip -t, zcat and gunzip on a file of the kernel VFS
    (userspace/shell_gzip.c over the DEFLATE codec of the pages), then
-   tar -czf / -tf / -xvf on a tree (userspace/shell_tar.c, ustar).
+   tar -czf / -tf / -xvf on a tree (userspace/shell_tar.c, ustar) and
+   zip / unzip -l / -t / -d (userspace/shell_zip.c, PKZIP).
 3. The js REPL answers CompressionStream, Iterator.from and
    ArrayBuffer.prototype.transfer.
 4. The desktop at 2x (q=8): the chat window's shared chrome (maximize
@@ -107,6 +108,17 @@ def step_shell(mon, proc):
     lw.run(mon, proc, "cat /t153/z153/dd/b.txt", "beta lot153", 20)
     lw.run(mon, proc, "tar -xf /t153/z.tgz --directory /t153", "existe deja", 20)
     say("tar -czf, -tf and -xvf moved a tree through a gzip ustar archive; re-extraction refused to overwrite")
+    # zip / unzip: the same tree as a PKZIP archive
+    lw.run(mon, proc, "zip -v /t153/w.zip /z153/dd", "zip ok w.zip 2 entrees ", 30, fail=["[ERROR]"])
+    out = lw.run(mon, proc, "unzip -l /t153/w.zip", "unzip ok 2 entrees", 30, fail=["[ERROR]"])
+    need(out, ["z153/dd/", "z153/dd/b.txt 12"], "unzip -l")
+    lw.run(mon, proc, "unzip -t /t153/w.zip", "unzip ok w.zip intact (2 entrees)", 30, fail=["[ERROR]"])
+    lw.run(mon, proc, "mkdir /t153/u", "mkdir ok", 20)
+    lw.run(mon, proc, "unzip /t153/w.zip -d /t153/u", "unzip ok 2 entrees extraites dans /t153/u", 30,
+           fail=["[ERROR]"])
+    lw.run(mon, proc, "cat /t153/u/z153/dd/b.txt", "beta lot153", 20)
+    lw.run(mon, proc, "unzip /t153/w.zip -d /t153/u", "existe deja", 20)
+    say("zip -v, unzip -l, unzip -t and unzip -d moved the tree through a PKZIP archive")
 
 
 def js(mon, proc, code, want):

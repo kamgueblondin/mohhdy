@@ -3,6 +3,7 @@
 #include "os_syscalls.h"
 #include "shell_gzip.h"
 #include "shell_tar.h"
+#include "shell_zip.h"
 
 #define K_UP 30
 #define K_DOWN 31
@@ -175,16 +176,17 @@ static int ends_with(const char *s, const char *suf) {
 
 /* [Zip] / z: the shell's own commands on the selection (shell_gzip.c,
  * shell_tar.c): a directory D becomes D.tar.gz (tar -czf), a D.tar.gz or
- * D.tgz is extracted here (tar -xf), another .gz is gunzipped and any
- * other file gzipped. The new name is selected after the refresh. */
+ * D.tgz is extracted here (tar -xf), a D.zip too (unzip), another .gz
+ * is gunzipped and any other file gzipped. The new name is selected after the refresh. */
 static void zip(osui_files_t *f) {
     char path[FSOPS_PATH_MAX], args[3][128], name[OS_NAME_MAX + 8];
-    int n, rc, k, kind;   /* 0 gzip, 1 gunzip, 2 tar -czf, 3 tar -xf */
+    int n, rc, k, kind;   /* 0 gzip, 1 gunzip, 2 tar -czf, 3 tar -xf, 4 unzip */
     if (!osui_files_selected(f, path, (int)sizeof(path))) { set_status(f, "rien de selectionne", 0); return; }
     s_cpy(name, (int)sizeof(name), fsops_basename(path));   /* relative to cwd */
     n = s_len(name);
     if (f->ent[f->sel].flags == OS_DIRENT_DIR) kind = 2;
     else if (ends_with(name, ".tar.gz") || ends_with(name, ".tgz")) kind = 3;
+    else if (n > 4 && ends_with(name, ".zip")) kind = 4;
     else if (n > 3 && ends_with(name, ".gz")) kind = 1;
     else kind = 0;
     g_zmsg[0] = 0;
@@ -198,6 +200,9 @@ static void zip(osui_files_t *f) {
         s_cpy(args[0], (int)sizeof(args[0]), "-xf");
         s_cpy(args[1], (int)sizeof(args[1]), name);
         rc = sht_run(f->io, f->cwd, args, 2, z_out, z_out);
+    } else if (kind == 4) {
+        s_cpy(args[0], (int)sizeof(args[0]), name);
+        rc = shzip_run(f->io, f->cwd, SHZIP_UNZIP, args, 1, z_out, z_out);
     } else {
         s_cpy(args[0], (int)sizeof(args[0]), name);
         rc = shz_run(f->io, f->cwd, kind ? SHZ_GUNZIP : SHZ_GZIP, args, 1, z_out, z_out);
@@ -213,6 +218,7 @@ static void zip(osui_files_t *f) {
     if (kind == 0) s_cat(name, (int)sizeof(name), ".gz");
     else if (kind == 1) name[k - 3] = 0;
     else if (kind == 2) s_cat(name, (int)sizeof(name), ".tar.gz");
+    else if (kind == 4) name[k - 4] = 0;
     else name[k - (ends_with(name, ".tgz") ? 4 : 7)] = 0;
     select_name(f, name);
 }

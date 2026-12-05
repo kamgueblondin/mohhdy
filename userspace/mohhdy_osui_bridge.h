@@ -14,7 +14,7 @@
 #define MOHHDY_OSUI_PYTHON_FACADE 0
 #define MOHHDY_OSUI_LLM_KIND "stub_echo"
 #define MOHHDY_SHELL_PROMPT "MOHHDY>"
-#define MOHHDY_SHELL_COMMAND_COUNT 503
+#define MOHHDY_SHELL_COMMAND_COUNT 505
 
 static const char * const mohhdy_shell_commands[] = {
     "[",
@@ -447,6 +447,7 @@ static const char * const mohhdy_shell_commands[] = {
     "ui-layout",
     "ui-scale",
     "unalias",
+    "unzip",
     "uptime",
     "vfs-backend-grant",
     "vfs-backend-grant-mutate",
@@ -520,6 +521,7 @@ static const char * const mohhdy_shell_commands[] = {
     "write",
     "yield",
     "zcat",
+    "zip",
     0
 };
 

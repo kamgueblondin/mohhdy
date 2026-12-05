@@ -39,6 +39,7 @@ int shell_collab_line(const char* line);
 #include "fsops.h"
 #include "shell_gzip.h"
 #include "shell_tar.h"
+#include "shell_zip.h"
 #include "promptmessage.h"
 #include "grpcwire.h"
 #include "csig.h"
@@ -3693,7 +3694,7 @@ static int is_builtin(const char* cmd) {
         "cd", "pwd", "cat", "stat", "test", "[", "mkdir", "rmdir", "cp", "mv", "rm",
         "kill", "spawn", "yield", "ipc-send", "ipc-recv", "service-publish", "service-grant", "service-find", "service-status", "service-watch", "service-event-pull", "cap-token", "id-key", "spill-drops", "right-token", "mount-journal", "mount-journal-add", "vfs-backend-probe", "vfs-backend-write-probe", "vfs-backend-remove-probe", "vfs-backend-rename-probe", "vfs-grant", "vfs-read", "vfs-stat", "vfs-stats", "vfs-mount-add", "vfs-mount-remove", "vfs-write", "vfs-remove", "vfs-rename", "vfs-mkdir", "vfs-rmdir", "jobs", "top", "getpid", "uptime", "date", "rtc-check", "whoami",
         "alias", "unalias", "export", "which", "rc",
-        "grep", "wc", "sort", "head", "tail", "gzip", "gunzip", "zcat", "tar",
+        "grep", "wc", "sort", "head", "tail", "gzip", "gunzip", "zcat", "tar", "zip", "unzip",
         "logout", "reboot", "shutdown",
         "aistats", "aimode", "aihelp", "aitest",
         "session-new", "session-use", "session-status", "session-list", "session-end",
@@ -5872,6 +5873,11 @@ static void cmd_tar(shell_context_t* ctx, char args[][128], int arg_count) {
     ctx->last_rc = sht_run(&shell_fs_io, ctx->current_dir, args, arg_count, print_string, shz_print_err);
 }
 
+/* Lot 153: zip / unzip (PKZIP, deflate or stored) over the kernel VFS (shell_zip.c) */
+static void cmd_zip(shell_context_t* ctx, int prog, char args[][128], int arg_count) {
+    ctx->last_rc = shzip_run(&shell_fs_io, ctx->current_dir, prog, args, arg_count, print_string, shz_print_err);
+}
+
 static void cmd_sort(shell_context_t* ctx, char args[][128], int arg_count) {
     char lines[32][128];
     int n;
@@ -7620,6 +7626,12 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         return 1;
     } else if (strcmp(command, "tar") == 0) {
         cmd_tar(ctx, args, arg_count);
+        return 1;
+    } else if (strcmp(command, "zip") == 0) {
+        cmd_zip(ctx, SHZIP_ZIP, args, arg_count);
+        return 1;
+    } else if (strcmp(command, "unzip") == 0) {
+        cmd_zip(ctx, SHZIP_UNZIP, args, arg_count);
         return 1;
     } else if (strcmp(command, "sort") == 0) {
         cmd_sort(ctx, args, arg_count);

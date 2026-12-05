@@ -1,6 +1,7 @@
 /* Desktop file explorer model over the shared file library (mock VFS). */
 #include "../../framework/unity.h"
 #include "mockfs.h"
+#include "shell_zip.h"
 #include "osui_files.h"
 
 static osui_files_t F;
@@ -239,6 +240,32 @@ static void test_zip_directory_with_tar(void) {
     TEST_ASSERT_EQUAL_STRING("tar: sub/deep/b.txt: existe deja", F.status);
 }
 
+static void z_sink(const char *s) { (void)s; }
+
+/* z on a .zip: the shell's unzip into the explorer's directory */
+static void test_zip_unzips_archive(void) {
+    char args[2][128] = {"dd.zip", "dd"};
+    char back[16];
+    mfs_reset();
+    mfs_add("/home/dd", 1, 0, 0);
+    mfs_add("/home/dd/f.txt", 0, "fichier\n", 8);
+    TEST_ASSERT_EQUAL(0, shzip_run(&mfs_io, "/home", SHZIP_ZIP, args, 2, z_sink, z_sink));
+    TEST_ASSERT_EQUAL(0, fsops_rm(&mfs_io, "/home/dd/f.txt"));
+    TEST_ASSERT_EQUAL(0, fsops_rmdir(&mfs_io, "/home/dd"));
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL_STRING("dd.zip", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("unzip ok 2 entrees extraites dans /home", F.status);
+    TEST_ASSERT_EQUAL_STRING("osui files unzip ok 2 entrees extraites dans /home", F.log);
+    TEST_ASSERT_EQUAL_STRING("dd", F.ent[F.sel].name);
+    TEST_ASSERT_EQUAL(8, fsops_read(&mfs_io, "/home/dd/f.txt", back, 16));
+    /* a second time (down: dd/, then dd.zip): nothing overwritten */
+    osui_files_key(&F, 31);
+    TEST_ASSERT_EQUAL_STRING("dd.zip", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("unzip: dd/f.txt: existe deja", F.status);
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_browse_and_breadcrumbs);
@@ -250,6 +277,7 @@ int main(void) {
     RUN_TEST(test_zip_and_unzip);
     RUN_TEST(test_zip_errors);
     RUN_TEST(test_zip_directory_with_tar);
+    RUN_TEST(test_zip_unzips_archive);
     unity_print_results();
     unity_cleanup();
     return (unity_stats.tests_failed == 0) ? 0 : 1;
