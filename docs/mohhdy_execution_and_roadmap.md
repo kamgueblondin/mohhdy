@@ -17,7 +17,7 @@ TextDecoderStream), Blob.stream and Response.body, a stream as a
 Response body, Response.formData and FormData File values,
 SubtleCrypto secret-key algorithms (HMAC, AES-GCM/CBC/CTR/KW,
 PBKDF2, HKDF, CryptoKey), Intl time zones (about 80 IANA zones,
-current rule for every year), and the editor window chrome
+current rule for every year) and the it-IT locale, and the editor window chrome
 checked at 2x. US-031 partial, phase3_complete=false.
 /web/lot151.html and /lot151/app.html (`make qemu-lot151`, CI
 job lot151-table-close-streams-chrome2x), host tests

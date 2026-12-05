@@ -91,7 +91,7 @@ are array iterators over a snapshot, not live iterators.
 Intl.DateTimeFormat and the Date locale methods take timeZone:
 UTC, fixed offsets (+04:00, -0330, +05), Etc/GMT+N and about 80
 IANA zones and their old names (case-insensitive), and
-timeZoneName short, long, shortOffset and longOffset in the five
+timeZoneName short, long, shortOffset and longOffset in the six
 locales; resolvedOptions() gives the canonical zone. An unknown
 zone is a RangeError ("Invalid time zone specified: X"), as in
 node; Lot 150 printed UTC for every zone without a word. The
@@ -107,8 +107,32 @@ pins the zone.
 Not done: the current daylight saving rule is used for every
 year (dates before the rule began, or zones that changed their
 rule, get today's offset); zones outside the table are a
-RangeError; shortGeneric and longGeneric are a RangeError; no
-other locales than en-US, en-GB, fr-FR, de-DE and es-ES.
+RangeError; shortGeneric and longGeneric are a RangeError.
+
+### JavaScript: the it-IT locale and two Intl root fixes (wf_jsintl.c)
+
+it-IT joins en-US, en-GB, fr-FR, de-DE and es-ES, written by hand
+from node v24 / ICU 77 output like the others: numbers (grouping
+from five digits, "1234,50 EUR-sign" style currency with the code for
+USD and JPY), compact K / Mln / Mld / Bln and the long words
+("mille" alone for one thousand, "mila miliardi"), plural rules
+(one, many for a non-zero multiple of a million; ordinal many for
+8, 11, 80 and 800), lists (e / o), relative time (tra ... / ... fa,
+ieri, domani, l'altro ieri), dates (05/01/26, 5 gen 2026, 5
+gennaio 2026, lunedi (with the grave accent) 5 gennaio 2026, " alle ore " before the
+time) and the Italian zone names of the table zones (the zone
+table is regenerated with it-IT). An it tag with another region
+resolves to "it" (the guest has no regional data; node keeps the
+region).
+
+Root fixes found on the way, both pre-existing in Lot 150:
+useGrouping: true now means "always" (ECMA-402; it was "auto", so
+es-ES printed 1234 where node prints 1.234), and the numeric date
+widths follow ICU: a month-day-year request that mixes numeric and
+2-digit takes the widths it asks for (en-US 01/5/2026, de 05.1.),
+the y/M pattern pads the month in en-GB and fr (01/2026), and
+resolvedOptions() reports the month and day width the pattern
+prints (en-GB and fr default dates say 2-digit, as in node).
 
 ### GUI: the editor window chrome at 2x
 
@@ -133,6 +157,8 @@ test_lot151_stream.c and test_lot151_intl.c (console lines
 compared with what node v24 prints for the same source, TZ=UTC,
 plus C tests of the zone rules on every year, unknown zones and
 far dates; RFC test vectors for HMAC, HKDF, PBKDF2 and AES-KW),
+test_lot151_intl_it.c (it-IT against node, the numeric
+date widths and useGrouping in the six locales),
 test_lot151_page.c (pages through wf_jspage_run: Response.body,
 formData, multipart encoding, a fetch round trip through a
 request hook, a fetched body as a stream, the part bound, and
@@ -152,7 +178,8 @@ check at q=8. Local run: 268 s.
 ## Not in this lot
 
 US-068/US-073, US-076, US-080 and US-081 are unchanged and stay
-partial. US-078 and US-097 stay simule. Minimize and dock
+partial. US-078 and US-097 stay simule. Other Intl locales
+(pt-BR, nl, ja, ...) still fall back to en-US. Minimize and dock
 restore of the editor are checked at 1x only (the Lot 88 dock
 centres are known at 1x).
 
