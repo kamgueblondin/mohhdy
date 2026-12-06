@@ -150,7 +150,7 @@ enum {
     SP_PIPE_ABORT, SP_PIPE_ALL_OK, SP_PIPE_ALL_ERR, SP_PIPE_FORWARD, SP_PIPE_WOK, SP_PIPE_WERR, SP_PIPE_WRITES_FAILED, SP_BT_CHUNK, SP_BT_READER_ERR,
     SP_Z_RESUME,
     SP_COUNT,
-    RQ_TEE, RQ_ITER, RQ_PIPE, RQ_COLLECT, RQ_BYOB, RQ_BTEE
+    RQ_TEE, RQ_ITER, RQ_PIPE, RQ_COLLECT, RQ_BYOB, RQ_BTEE, RQ_EACH
 };
 
 /* native algorithms (SP_NATIVE_ALG records: [SP_NATIVE_ALG, kind, ctx, extra]) */
@@ -1515,6 +1515,76 @@ uint32_t js_rstream_collect(js_vm_t *vm, jv stream) {
     S(vm, k, K_TOTAL, jv_int(0));
     S(vm, k, K_PROMISE, jv_obj(p));
     req = rec4(vm, RQ_COLLECT, jv_obj(k), jv_undef(), jv_undef());
+    if (req) reader_read(vm, r, req);
+    return p;
+}
+
+/* ================= reading chunk by chunk (Lot 154: streamed uploads) =================
+ *
+ * js_rstream_each reads a stream to its end as js_rstream_collect does,
+ * but gives each Uint8Array chunk to a C callback as it comes instead of
+ * keeping it: memory stays one chunk whatever the body size. The
+ * callback returns 0 to go on, or -1 with *err set: the stream is
+ * cancelled with err and the promise rejects with it. The promise
+ * resolves with the byte count at the end. At most `max` bytes in all
+ * (a RangeError past it). The callbacks are kept in a small table (the
+ * arena has no room for a C pointer); E_FN is the index. */
+
+enum { E_READER, E_CTX, E_TOTAL, E_PROMISE, E_FN, E_MAX, E_N };
+#define EACH_FNS 4
+static js_chunk_fn g_each_fn[EACH_FNS];
+
+static void each_read_result(js_vm_t *vm, uint32_t k, int what, jv v) {
+    uint32_t len, req;
+    uint8_t *d;
+    int fi = GI(vm, k, E_FN);
+    jv err = jv_undef();
+    if (what == 2) { prej(vm, GO(vm, k, E_PROMISE), v); return; }
+    if (what == 1) { pres(vm, GO(vm, k, E_PROMISE), jv_int(GI(vm, k, E_TOTAL))); return; }
+    if (!is_cls(vm, v, JS_CLASS_TYPED) || js_typed_kind(vm, v.a) != JS_TA_UINT8) {
+        err = type_error(vm, "Received non-Uint8Array chunk");
+        goto cancel;
+    }
+    d = js_buffer_bytes(vm, v, &len);
+    if ((uint32_t)GI(vm, k, E_TOTAL) + len > (uint32_t)GI(vm, k, E_MAX)) {
+        err = jv_obj(js_error_new(vm, JE_RANGE, js_str_c(vm, "the streamed body is larger than the guest sends (32 MiB)")));
+        goto cancel;
+    }
+    S(vm, k, E_TOTAL, jv_int(GI(vm, k, E_TOTAL) + (int)len));
+    if (fi < 0 || fi >= EACH_FNS || !g_each_fn[fi]) { err = type_error(vm, "no chunk callback"); goto cancel; }
+    if (len && g_each_fn[fi](vm, G(vm, k, E_CTX), d, len, &err) != 0) {
+        if (vm->ctl == CTL_THROW) err = take_exc(vm);
+        if (err.t == JT_UNDEF) err = type_error(vm, "the chunk could not be sent");
+        goto cancel;
+    }
+    req = rec4(vm, RQ_EACH, jv_obj(k), jv_undef(), jv_undef());
+    if (req) reader_read(vm, GO(vm, k, E_READER), req);
+    return;
+cancel:
+    rs_cancel(vm, GO(vm, GO(vm, k, E_READER), RR_STREAM), err);
+    prej(vm, GO(vm, k, E_PROMISE), err);
+}
+
+uint32_t js_rstream_each(js_vm_t *vm, jv stream, js_chunk_fn fn, jv ctx, uint32_t max) {
+    uint32_t k, r, req, p = pnew(vm);
+    int fi;
+    if (!p) return 0;
+    if (!js_is_rstream(vm, stream)) { prej(vm, p, type_error(vm, "not a ReadableStream")); return p; }
+    if (GO(vm, stream.a, RS_READER)) { prej(vm, p, type_error(vm, "Invalid state: ReadableStream is locked")); return p; }
+    for (fi = 0; fi < EACH_FNS && g_each_fn[fi] && g_each_fn[fi] != fn; fi++) {}
+    if (fi == EACH_FNS) { prej(vm, p, type_error(vm, "chunk callback table full")); return p; }
+    g_each_fn[fi] = fn;
+    if (max == 0 || max > 0x7fffffffu) max = 0x7fffffffu;
+    k = slots_new(vm, JS_CLASS_OBJECT, 0, E_N);
+    r = k ? reader_new(vm, stream.a, 0) : 0;
+    if (!k || !r) { if (vm->ctl == CTL_THROW) prej(vm, p, take_exc(vm)); return p; }
+    S(vm, k, E_READER, jv_obj(r));
+    S(vm, k, E_CTX, ctx);
+    S(vm, k, E_TOTAL, jv_int(0));
+    S(vm, k, E_PROMISE, jv_obj(p));
+    S(vm, k, E_FN, jv_int(fi));
+    S(vm, k, E_MAX, jv_int((int)max));
+    req = rec4(vm, RQ_EACH, jv_obj(k), jv_undef(), jv_undef());
     if (req) reader_read(vm, r, req);
     return p;
 }
@@ -2889,6 +2959,7 @@ static void rr_handle(js_vm_t *vm, uint32_t req, int what, jv v) {
     else if (id == RQ_ITER) iter_read_result(vm, a.a, b.a, what, v);
     else if (id == RQ_PIPE) pipe_read_result(vm, a.a, what, v);
     else if (id == RQ_COLLECT) collect_read_result(vm, a.a, what, v);
+    else if (id == RQ_EACH) each_read_result(vm, a.a, what, v);
     else if (id == RQ_BTEE) bt_read_result(vm, a.a, js_to_int32(vm, b), what, v);
     else if (id == RQ_BYOB) {
         /* a read(view): the chunk steps and the close steps carry a view */

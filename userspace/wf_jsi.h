@@ -666,6 +666,10 @@ int js_is_rstream(js_vm_t *vm, jv v);
 int js_rstream_locked(js_vm_t *vm, jv v);
 int js_rstream_disturbed(js_vm_t *vm, jv v);
 uint32_t js_rstream_of_bytes(js_vm_t *vm, jv buffer);        /* a stream of Uint8Array chunks (1 MiB) of an ArrayBuffer */
+/* Lot 154: each chunk to fn as it is read (0 go on, -1 + *err cancel);
+ * a promise of the byte count; max bytes in all (0: no bound) */
+typedef int (*js_chunk_fn)(js_vm_t *vm, jv ctx, const uint8_t *d, uint32_t n, jv *err);
+uint32_t js_rstream_each(js_vm_t *vm, jv stream, js_chunk_fn fn, jv ctx, uint32_t max);
 uint32_t js_rstream_collect(js_vm_t *vm, jv stream);          /* a promise of an ArrayBuffer of every chunk */
 /* ---- wf_jsiter.c (Lot 153): %IteratorPrototype%, Iterator, the iterator helpers ---- */
 int js_iterh_init(js_vm_t *vm);
