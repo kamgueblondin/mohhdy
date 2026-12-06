@@ -1,0 +1,87 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Lot 154 js</title></head>
+<body>
+<p id="o">js154 wait</p>
+<script>
+var out = document.getElementById('o'), enc = new TextEncoder(), dec = new TextDecoder();
+// 1. a string made of 100 000 pieces with s += piece (collected inside the run)
+var cat = (function () {
+  var s = '', i;
+  for (i = 0; i < 100000; i++) s += 'p' + (i % 10);
+  return 'cat ' + s.length + ' ' + s.slice(-4);
+})();
+// 2. a gzip file compressed four times, through four DecompressionStreams
+var chain = fetch('nested.gz').then(async function (r) {
+  var st = r.body, i, n = 0, chunks = 0, last = '', rd, x;
+  for (i = 0; i < 4; i++) st = st.pipeThrough(new DecompressionStream('gzip'));
+  rd = st.getReader();
+  for (;;) {
+    x = await rd.read();
+    if (x.done) break;
+    n += x.value.length;
+    chunks++;
+    last = dec.decode(x.value.subarray(x.value.length - 6));
+  }
+  return 'chain 4 ' + n + ' ' + (chunks > 8) + ' ' + JSON.stringify(last);
+});
+// 3. 3 MiB streamed to the server chunk by chunk (over the 1 MiB a whole body may be)
+// the uploads one after the other (one streamed upload at a time in the guest)
+function up3() {
+  var k = 0, want = 0;
+  var body = new ReadableStream({
+    pull: function (c) {
+      if (k === 48) { c.close(); return; }
+      var u = new Uint8Array(65536);
+      u.fill(k % 256);
+      want = (want + 65536 * (k % 256)) % 65521;
+      k++;
+      c.enqueue(u);
+    }
+  });
+  return fetch('count154', { method: 'POST', duplex: 'half', body: body, headers: { 'content-type': 'application/octet-stream' } })
+    .then(function (r) { return r.text(); })
+    .then(function (t) { var f = t.split(' '); return 'up3 ' + f[0] + ' ' + f[1] + ' ' + f[2] + ' ' + f[3] + ' ' + (+f[4] === want); });
+}
+// 4. CompressionStream output streamed to the server, which gunzips it
+function zup() {
+  var k = 0, plain = 0;
+  var src = new ReadableStream({
+    pull: function (c) {
+      var s = '', j;
+      if (k === 30000) { c.close(); return; }
+      for (j = 0; j < 500; j++, k++) s += 'line ' + k + ' ' + (k * k % 9973) + '\n';
+      plain += s.length;
+      c.enqueue(enc.encode(s));
+    }
+  });
+  return fetch('gunzip154', { method: 'POST', duplex: 'half', body: src.pipeThrough(new CompressionStream('gzip')) })
+    .then(function (r) { return r.text(); })
+    .then(function (t) { var f = t.split(' '); return 'zup ' + f[0] + ' ' + f[1] + ' ' + (+f[2] > 1) + ' ' + (+f[3] === plain) + ' ' + f[4]; });
+}
+// 5. a 307 cannot send a stream body again; 6. an abort in the middle of the body
+function r307() {
+  return fetch('redir307', { method: 'POST', duplex: 'half', body: new Blob(['x']).stream() })
+    .then(function () { return 'r307 no'; }, function (e) { return 'r307 ' + e.name; });
+}
+function ab() {
+  var c = new AbortController(), k = 0;
+  var body = new ReadableStream({ pull: function (ctl) { if (++k === 3) c.abort(); ctl.enqueue(enc.encode('chunk' + k)); } });
+  return fetch('count154', { method: 'POST', duplex: 'half', body: body, signal: c.signal })
+    .then(function () { return 'abort no'; }, function (e) { return 'abort ' + e.name; });
+}
+var ups = (async function () { var r = [], f = [up3, zup, r307, ab], i; for (i = 0; i < f.length; i++) r.push(await f[i]()); return r.join(' | '); })();
+// 7. for-of over a typed array reads it live
+var ti = (function () {
+  var u = new Uint16Array(50000), s = 0, i;
+  for (i = 0; i < u.length; i++) u[i] = i;
+  for (var v of u) { s += v; if (v === 10) u[49999] = 1; }
+  return 'typed ' + s;
+})();
+Promise.all([Promise.resolve(cat), chain, ups, Promise.resolve(ti)]).then(function (r) {
+  var line = 'js154 ' + r.join(' | ');
+  out.textContent = line;
+  console.log(line);
+}, function (e) { out.textContent = 'js154 fail ' + e; console.log('js154 fail ' + e); });
+</script>
+<p>end154</p>
+</body></html>

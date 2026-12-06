@@ -70,6 +70,8 @@ typedef struct {
     uint8_t state, kind, mode, why;
     int depth_in, depth_base;
     jv val;
+    uint32_t parent;           /* Lot 154: the coroutine that resumed this one (0: the main stack) */
+    uint32_t caller_top;       /* Lot 154: the top of the stack caller_sp points into */
 } js_co_t;
 
 #define CO(vm, r) ((js_co_t *)JPTR(vm, r))
@@ -93,6 +95,13 @@ static int co_stack(js_vm_t *vm, uint32_t c) {
     uint32_t s = vm->co_free_stack, top;
     uint32_t *fr;
     if (!CO_CAN) { js_throw_err(vm, JE_SYNTAX, "generators and async functions need the i386 guest"); return 0; }
+    if (!s && vm->co_live >= JS_CO_MAX) {
+        /* Lot 154: the bound is reached; unreachable suspended
+         * coroutines may hold stacks, so collect once inside the run
+         * (c and the caller's values are on this stack, scanned) */
+        (void)js_gc_run(vm);
+        s = vm->co_free_stack;
+    }
     if (s) {
         vm->co_free_stack = *(uint32_t *)JPTR(vm, s);
     } else {
@@ -138,6 +147,24 @@ void js_co_gc_scan(js_vm_t *vm, uint32_t c) {
     }
 }
 
+/* Lot 154 (js_gc_run): a collection inside a coroutine. The running
+ * coroutine's own frames are scanned by the collector (stack pointer to
+ * vm->stack_top); here, for it and every coroutine that resumed it, the
+ * frames of the stack it was resumed from: caller_sp (the switch pushed
+ * the callee-saved registers there first) up to that stack's top. */
+void js_co_gc_scan_running(js_vm_t *vm) {
+    uint32_t c = vm->co_cur;
+    int guard = 0;
+    while (c && guard++ < 4 * JS_CO_MAX + 8) {
+        js_co_t *co = CO(vm, c);
+        js_gc_mark_ref(vm, c);
+        if (co->state == CO_RUN && co->caller_sp && co->caller_top > co->caller_sp &&
+            co->caller_top - co->caller_sp <= JS_STACK_SIZE + JS_CO_STACK)
+            js_gc_scan(vm, (const void *)(unsigned long)co->caller_sp, co->caller_top - co->caller_sp);
+        c = co->parent;
+    }
+}
+
 static void co_release(js_vm_t *vm, uint32_t c) {
     uint32_t s = CO(vm, c)->stack;
     if (!s) return;
@@ -176,6 +203,8 @@ static int co_resume(js_vm_t *vm, uint32_t c, int mode, jv v) {
     vm->depth = sd + CO(vm, c)->depth_in;
     vm->stack_base = vm->mem + CO(vm, c)->stack;
     vm->stack_top = vm->mem + CO(vm, c)->stack + JS_CO_STACK;
+    CO(vm, c)->parent = scur;
+    CO(vm, c)->caller_top = (uint32_t)(unsigned long)st;
     vm->co_cur = c;
     CO(vm, c)->state = CO_RUN;
     g_co_vm = vm;

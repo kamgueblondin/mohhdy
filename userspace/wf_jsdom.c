@@ -3574,12 +3574,69 @@ static int g_dyn[WF_DOM_DYN_SCRIPTS], g_ndyn;
 static int g_defer[WF_DOM_EXT_SCRIPTS], g_ndefer;
 static wf_jsfetch_fn g_fetch;
 static void *g_fetch_ctx;
+static wf_jsupload_fn g_upload;
+static void *g_upload_ctx;
+static int g_upload_open;
 static char g_url[WF_URL_HOST_MAX + WF_URL_PATH_MAX + 16];
 static char g_netbuf[WF_DOM_NET_BYTES > WF_DOM_EXT_BYTES ? WF_DOM_NET_BYTES : WF_DOM_EXT_BYTES];
 
 void wf_jspage_set_fetch(wf_jsfetch_fn fn, void *ctx) {
     g_fetch = fn;
     g_fetch_ctx = ctx;
+}
+
+void wf_jspage_set_upload(wf_jsupload_fn fn, void *ctx) {
+    if (g_upload && g_upload_open) g_upload(g_upload_ctx, WF_JSUP_ABORT, 0, 0, 0);
+    g_upload = fn;
+    g_upload_ctx = ctx;
+    g_upload_open = 0;
+}
+
+int wf_jsdom_can_upload(void) { return g_upload != 0 && !g_upload_open; }
+
+/* Lot 154: one step of a streamed upload (WF_JSUP_*). END fills r as
+ * wf_jsdom_request does (the shared buffer, valid until the next
+ * request). 0 or -1; after -1 the upload is closed. */
+int wf_jsdom_upload(int op, wf_jsreq_t *r, const uint8_t *d, int n) {
+    int i, max;
+    if (!g_upload) return -1;
+    if (op == WF_JSUP_BEGIN) {
+        if (g_upload_open) return -1;
+        if (g_upload(g_upload_ctx, op, r, 0, 0) != 0) return -1;
+        g_upload_open = 1;
+        return 0;
+    }
+    if (!g_upload_open) return -1;
+    if (op == WF_JSUP_CHUNK) {
+        if (n <= 0) return 0;
+        if (g_upload(g_upload_ctx, op, r, d, n) == 0) return 0;
+        g_upload(g_upload_ctx, WF_JSUP_ABORT, r, 0, 0);
+        g_upload_open = 0;
+        return -1;
+    }
+    if (op == WF_JSUP_ABORT) {
+        g_upload(g_upload_ctx, op, r, 0, 0);
+        g_upload_open = 0;
+        return 0;
+    }
+    g_upload_open = 0;
+    max = r->out_max;
+    if (max <= 0 || max > (int)sizeof(g_netbuf)) max = (int)sizeof(g_netbuf);
+    r->out = g_netbuf;
+    r->out_max = max;
+    r->status = 0;
+    r->len = 0;
+    r->truncated = 0;
+    r->ctype_out[0] = 0;
+    r->final_url[0] = 0;
+    if (g_upload(g_upload_ctx, WF_JSUP_END, r, 0, 0) != 0) return -1;
+    if (r->len < 0) r->len = 0;
+    if (r->len > max) { r->len = max; r->truncated = 1; }
+    if (!r->final_url[0]) {
+        for (i = 0; r->url[i] && i < (int)sizeof(r->final_url) - 1; i++) r->final_url[i] = r->url[i];
+        r->final_url[i] = 0;
+    }
+    return 0;
 }
 
 wf_jspage_stats_t *wf_jsdom_stats(void) { return g_rt.st; }
@@ -4158,6 +4215,8 @@ int wf_jspage_run(void *arena, uint32_t arena_size, const char *html, int n, con
     js_gc_config(vm, g_gc_stress, g_gc_poison, 0);
     doc = dom_parse(html, n);
     if (doc < 0) return -1;
+    if (g_upload && g_upload_open) g_upload(g_upload_ctx, WF_JSUP_ABORT, 0, 0, 0);   /* Lot 154: a new realm */
+    g_upload_open = 0;
     g_rt.st = st;
     g_rt.cur_script = -1;
     g_rt.focus = -1;
@@ -4189,7 +4248,11 @@ void wf_jspage_gc_debug(int stress, int poison) {
     g_gc_stress = stress;
     g_gc_poison = poison;
 }
-void wf_jspage_close(void) { g_alive = 0; }
+void wf_jspage_close(void) {
+    g_alive = 0;
+    if (g_upload && g_upload_open) g_upload(g_upload_ctx, WF_JSUP_ABORT, 0, 0, 0);   /* Lot 154: the page went away */
+    g_upload_open = 0;
+}
 
 /* Lot 114: a control as the reader engine counts them (webeng_finput.inc:
  * input, select, textarea, button, details, dialog and output) */

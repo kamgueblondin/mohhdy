@@ -58,6 +58,8 @@ typedef struct {
     int rejections;     /* unhandled Promise rejections reported */
     int net_requests;   /* fetch() and XMLHttpRequest sent */
     int net_failed;     /* refused (bound, origin) or failed */
+    int net_uploads;    /* Lot 154: stream bodies sent chunk by chunk */
+    int net_up_chunks;  /* their chunks */
     int handlers;       /* on* attributes compiled into handlers */
     int layout_reads;   /* layout values read (offsetWidth, getBoundingClientRect...) */
     int live_events;    /* events dispatched after the pass (wf_jspage_event) */
@@ -107,6 +109,23 @@ typedef struct {
 } wf_jsreq_t;
 typedef int (*wf_jsfetch_fn)(void *ctx, wf_jsreq_t *r);
 void wf_jspage_set_fetch(wf_jsfetch_fn fn, void *ctx);
+
+/* Lot 154 (US-031): the streamed upload hook. A fetch() whose body is a
+ * ReadableStream (duplex 'half') goes out chunk by chunk when the page
+ * has this hook: WF_JSUP_BEGIN opens the request (r: url, method, ctype;
+ * the hook sends a head with Transfer-Encoding: chunked), WF_JSUP_CHUNK
+ * sends d[0..n) as one chunk while the stream is read, WF_JSUP_END sends
+ * the last chunk and reads the answer into r (as wf_jsfetch_fn does),
+ * WF_JSUP_ABORT closes the connection without the last chunk (the stream
+ * errored, the signal aborted). One upload at a time. 0 or -1. Without
+ * this hook a stream body is read to its end first (1 MiB bound). */
+#define WF_JSUP_BEGIN 0
+#define WF_JSUP_CHUNK 1
+#define WF_JSUP_END 2
+#define WF_JSUP_ABORT 3
+#define WF_DOM_UPLOAD_MAX (32 * 1024 * 1024)   /* bytes of one streamed body */
+typedef int (*wf_jsupload_fn)(void *ctx, int op, wf_jsreq_t *r, const uint8_t *d, int n);
+void wf_jspage_set_upload(wf_jsupload_fn fn, void *ctx);
 
 /* Lot 115: layout values from the renderer. The pass hands the hook the
  * document serialized without scripts (at most WF_JSLAY_NODES element and

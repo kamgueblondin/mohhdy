@@ -186,6 +186,26 @@ uint32_t js_iter_over(js_vm_t *vm, uint32_t arr) {
     return it;
 }
 
+uint32_t js_iter_typed(js_vm_t *vm, uint32_t ta, int what) {
+    uint32_t it = js_obj_new(vm, JS_CLASS_ITER, vm->p_iter);
+    if (!it) return 0;
+    JOBJ(vm, it)->x0 = ta;
+    JOBJ(vm, it)->x1 = 0;
+    JOBJ(vm, it)->x2 = JS_ITER_TYPED | (uint32_t)what;
+    return it;
+}
+
+jv js_iter_typed_at(js_vm_t *vm, uint32_t ta, int what, uint32_t i) {
+    uint32_t pair;
+    if (what == 0) return jv_int((int32_t)i);
+    if (what == 1) return js_typed_get(vm, ta, i);
+    pair = js_array_new(vm, 2);
+    if (!pair) return jv_undef();
+    js_array_push(vm, pair, jv_int((int32_t)i));
+    js_array_push(vm, pair, js_typed_get(vm, ta, i));
+    return jv_obj(pair);
+}
+
 static uint32_t iter_result(js_vm_t *vm, jv v, int done) {
     uint32_t r = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
     if (!r) return 0;
@@ -212,7 +232,20 @@ static jv iter_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t m) {
         if (m == IT_RETURN) {
             o->x1 = 0xFFFFFFFFu;            /* closed: next() is done from now on */
             v = JARG(0);
-        } else if (o->x0 && o->x1 < JOBJ(vm, o->x0)->alen) {
+        } else if (o->x2 & JS_ITER_TYPED) {
+            /* Lot 154: live over a typed array; a detached or out of
+             * bounds one throws, as node (also after the end) */
+            uint32_t ta = o->x0, i = o->x1;
+            if (js_typed_oob(vm, ta)) return js_throw_err(vm, JE_TYPE, "Cannot perform Array Iterator.prototype.next on a detached ArrayBuffer");
+            if (i < js_typed_len(vm, ta)) {
+                v = js_iter_typed_at(vm, ta, (int)(o->x2 & 3u), i);
+                if (vm->ctl) return jv_undef();
+                JOBJ(vm, thisv.a)->x1 = i + 1;
+                done = 0;
+            } else {
+                JOBJ(vm, thisv.a)->x1 = 0xFFFFFFFFu;
+            }
+        } else if (!(o->x2 & JS_ITER_TYPED) && o->x0 && o->x1 < JOBJ(vm, o->x0)->alen) {
             v = js_array_get(vm, o->x0, o->x1);
             JOBJ(vm, thisv.a)->x1++;
             done = 0;
@@ -243,7 +276,7 @@ static int is_builtin_iter(js_vm_t *vm, jv m) {
     uint32_t r;
     if (m.t != JT_OBJ) return 0;
     r = m.a;
-    return r == vm->fn_iter_values || r == vm->fn_iter_self || r == vm->fn_str_iter ||
+    return r == vm->fn_iter_values || r == vm->fn_iter_self || r == vm->fn_str_iter || (vm->fn_ta_values && r == vm->fn_ta_values) ||
            r == vm->fn_map_iter || r == vm->fn_set_iter;
 }
 

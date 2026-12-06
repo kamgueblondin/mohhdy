@@ -60,4 +60,62 @@ typedef struct {
     int literals;
 } wf_z_stats_t;
 void wf_z_last_stats(wf_z_stats_t *out);
+
+/* Lot 154: a streaming encoder (CompressionStream). Input is gathered
+ * into segments of WF_ZENC_SEG bytes; each full segment is compressed as
+ * non-final blocks whose matches may reach into the previous 32 KiB, and
+ * its bytes are returned at once (the last partial byte waits for the
+ * next segment). wf_zenc_finish compresses the rest, ends the stream and
+ * writes the trailer. The state holds no pointer (it may live in a
+ * movable or collected buffer) and uses the static work area only during
+ * a call. One call writes at most WF_ZENC_OUT_MAX bytes. */
+#define WF_ZENC_SEG 32768
+#define WF_ZENC_DICT 32768
+#define WF_ZENC_OUT_MAX (WF_ZENC_SEG + 6 * (WF_ZENC_SEG / 16000 + 3) + 64)
+typedef struct {
+    int fmt, started, finished;
+    uint32_t bb;
+    int bc;
+    uint32_t check, size;
+    int dict, pend;            /* history bytes, then pending bytes, in buf */
+    int segments;
+    uint8_t buf[WF_ZENC_DICT + WF_ZENC_SEG];
+} wf_zenc_t;
+void wf_zenc_init(wf_zenc_t *z, int fmt);
+/* takes up to WF_ZENC_SEG - pending bytes (*used); returns the bytes
+ * written to out (0 until a segment is full), -1 on error */
+int wf_zenc_write(wf_zenc_t *z, const uint8_t *in, int n, int *used, uint8_t *out, int cap);
+int wf_zenc_finish(wf_zenc_t *z, uint8_t *out, int cap);
+
+/* Lot 154: a streaming decoder (DecompressionStream, wf_zstream.c): a
+ * resumable inflater that takes the input in pieces of any size, keeps
+ * a 32 KiB window and writes into the caller's buffer, so neither the
+ * input nor the output is bounded by a buffer. */
+enum { WF_ZI_MORE = 0, WF_ZI_FULL, WF_ZI_END, WF_ZI_ERR };
+typedef struct {
+    int fmt, state, last, err;
+    uint32_t bitbuf;
+    int bitcnt;
+    int hpos, hflg, xleft;               /* header */
+    uint32_t left;                       /* stored bytes left */
+    int hlit, hdist, hclen, nlen, rep_sym;
+    uint8_t lens[320];
+    int16_t lcnt[16], lsym[288], dcnt[16], dsym[32], ccnt[16], csym[19];
+    int sym;
+    uint32_t mlen, mdist;                /* a match being copied */
+    uint32_t wpos, wfill;
+    uint32_t check, size;
+    uint8_t trail[8];
+    int tpos;
+    uint32_t total_in, total_out;
+    int junk;                            /* buffered bytes after the end (from an earlier piece) */
+    uint8_t win[32768];
+} wf_zinf_t;
+void wf_zinf_init(wf_zinf_t *z, int fmt);
+/* decodes from in[0..n): *used bytes taken, *produced written to out.
+ * WF_ZI_MORE: all input taken, the stream goes on; WF_ZI_FULL: out is
+ * full, call again with the rest; WF_ZI_END: the stream ended (bytes
+ * after *used are not part of it); WF_ZI_ERR: corrupt (z->err says why) */
+int wf_zinf_run(wf_zinf_t *z, const uint8_t *in, int n, int *used, uint8_t *out, int cap, int *produced);
+const char *wf_zinf_error(int err);
 #endif

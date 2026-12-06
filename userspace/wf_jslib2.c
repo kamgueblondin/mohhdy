@@ -1133,8 +1133,9 @@ uint32_t js_json_stringify(js_vm_t *vm, jv v, jv replacer, jv space, int *undef)
     static json_out_t jo;     /* one stringify at a time: the interpreter is not reentrant across realms */
     json_out_t saved = jo, *j = &jo;
     uint32_t r = 0, holder;
-    int i;
+    int i, mark;
     *undef = 0;
+    mark = js_gc_root_push(vm, &jo, (uint32_t)sizeof(jo));      /* Lot 154: a collection may run inside */
     js_sb_init(vm, &j->b);
     j->replacer = jv_undef();
     j->allow = 0;
@@ -1169,6 +1170,7 @@ uint32_t js_json_stringify(js_vm_t *vm, jv v, jv replacer, jv space, int *undef)
         if (json_value(vm, j, jv_obj(holder), vm->s_empty, v)) r = js_sb_finish(vm, &j->b);
         else if (!vm->ctl) *undef = 1;
     }
+    js_gc_root_pop(vm, mark);
     jo = saved;
     return r;
 }

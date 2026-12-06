@@ -1215,7 +1215,42 @@ class H(http.server.BaseHTTPRequestHandler):
         else:
             self._send(404, b"not found\n", "text/plain")
 
+    def _read_chunked(self):
+        """Lot 154: a request body with Transfer-Encoding: chunked (RFC 9112
+        7.1): size lines in hex, chunk data, CRLF, the last chunk 0 and the
+        trailer section. Returns (body, chunk sizes) or (None, sizes) when
+        the body is cut (the client closed without the last chunk)."""
+        parts, sizes = [], []
+        while True:
+            line = self.rfile.readline(100)
+            if not line:
+                return None, sizes
+            try:
+                size = int(line.split(b";")[0].strip(), 16)
+            except ValueError:
+                return None, sizes
+            if size == 0:
+                while True:                      # trailer fields, then the empty line
+                    t = self.rfile.readline(1000)
+                    if not t or t in (b"\r\n", b"\n"):
+                        break
+                return b"".join(parts), sizes
+            data = self.rfile.read(size)
+            if len(data) != size or self.rfile.read(2) != b"\r\n":
+                return None, sizes
+            parts.append(data)
+            sizes.append(size)
+
     def do_POST(self):
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            body, sizes = self._read_chunked()
+            print(f"POST {self.path} ctype={self.headers.get('Content-Type')} chunked chunks={len(sizes)} "
+                  f"bytes={sum(sizes)} max={max(sizes) if sizes else 0} complete={body is not None}", flush=True)
+            if body is None:
+                self.close_connection = True
+                return
+            self._lot154(self.path, body, sizes)
+            return
         n = int(self.headers.get("Content-Length", "0") or "0")
         body = self.rfile.read(n) if n > 0 else b""
         print(f"POST {self.path} ctype={self.headers.get('Content-Type')} body={body!r}", flush=True)
@@ -1249,6 +1284,37 @@ class H(http.server.BaseHTTPRequestHandler):
             return
         if not self._lot71(self.path, body, post=True):
             self._send(404, b"not found\n", "text/plain")
+
+    def _lot154(self, path, body, sizes):
+        """Lot 154 routes for a chunked request body (the page's streamed
+        fetch uploads, tests/fixtures/lot154/app.html)."""
+        if path == "/lot154/count154":
+            total = 0
+            for b in body:
+                total = (total + b) % 65521
+            self._send(200, ("count154 chunked %d %d %d" % (len(sizes), len(body), total)).encode(), "text/plain")
+            return
+        if path == "/lot154/gunzip154":
+            # the page's CompressionStream('gzip') output, checked with
+            # Python's gzip (another implementation)
+            import gzip as _gzip
+            try:
+                plain = _gzip.decompress(body)
+            except Exception as exc:  # noqa: BLE001 - report any decode error to the page
+                self._send(400, ("bad gzip %s" % exc).encode(), "text/plain")
+                return
+            word = plain.split(b" ", 1)[0].decode("utf-8", "replace")
+            self._send(200, ("gunzip154 chunked %d %d %s" % (len(sizes), len(plain), word)).encode(), "text/plain")
+            return
+        if path == "/lot154/redir307":
+            # a 307 asks for the same body again: a browser cannot resend a
+            # stream body and fails the fetch
+            self.send_response(307)
+            self.send_header("Location", "/lot154/count154")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._send(404, b"not found\n", "text/plain")
 
     def _lot87(self, p):
         """Lot 87 routes: external stylesheets and script walls."""
@@ -1379,6 +1445,22 @@ class H(http.server.BaseHTTPRequestHandler):
             # (tests/fixtures/lot153/app.html, tests/scripts/test_qemu_lot153.py)
             with open(os.path.join(_ROOT, "tests", "fixtures", "lot153", "app.html"), "rb") as fh:
                 self._send(200, fh.read(), "text/html; charset=utf-8")
+            return True
+        if p == "/lot154/app.html":
+            # Lot 154: s += piece over 100 000 pieces, a DecompressionStream
+            # chain, streamed (chunked) fetch uploads, live typed iterators
+            # (tests/fixtures/lot154/app.html, tests/scripts/test_qemu_lot154.py)
+            with open(os.path.join(_ROOT, "tests", "fixtures", "lot154", "app.html"), "rb") as fh:
+                self._send(200, fh.read(), "text/html; charset=utf-8")
+            return True
+        if p == "/lot154/nested.gz":
+            # Lot 154: 1 050 000 bytes of text gzipped four times; the page
+            # chains four DecompressionStream('gzip')
+            import gzip as _gzip
+            data = b"mohhdy lot 154 chain\n" * 50000
+            for _ in range(4):
+                data = _gzip.compress(data, mtime=0)
+            self._send(200, data, "application/gzip")
             return True
         if p == "/lot153/data.gz":
             # Lot 153: a gzip file (not a Content-Encoding): the page

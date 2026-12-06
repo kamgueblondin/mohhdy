@@ -10,6 +10,11 @@ typedef void (*wf_guest_log_fn)(const char* line);
 
 /* GET url (redirects <= 5). 0 = a final response (any status). */
 int wf_guest_fetch(const char* url, uint8_t* body, int cap, wf_fetch_result_t* res, wf_guest_log_fn log);
+/* Lot 154: a streamed request body (chunked), see wf_upload.h */
+int wf_guest_upload_begin(const char* url, const char* method, const char* ctype, char* err, int errcap);
+int wf_guest_upload_chunk(const uint8_t* d, int n);
+int wf_guest_upload_finish(uint8_t* body, int cap, wf_fetch_result_t* res);
+void wf_guest_upload_abort(void);
 /* Lot 71: POST / extra headers (see wf_fetch_ex). */
 int wf_guest_fetch_ex(const char* url, const wf_fetch_req_t* req, uint8_t* body, int cap, wf_fetch_result_t* res,
                       wf_guest_log_fn log);

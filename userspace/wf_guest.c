@@ -2,6 +2,7 @@
  * Everything runs in the calling Ring 3 task; sockets are the public
  * SYS_SOCKET_* calls relayed to the networker (no new kernel rights). */
 #include "wf_guest.h"
+#include "wf_upload.h"
 #include "wf_dns.h"
 #include "../kernel/sha256.h"
 #include "os_syscalls.h"
@@ -316,28 +317,59 @@ wf_cache_t* wf_guest_cache(void) {
     return &g_cache;
 }
 
+/* the guest's network environment for wf_fetch_ex and wf_upload_* */
+static void guest_env(gnet_t* gp, wf_fetch_env_t* ep, wf_guest_log_fn log) {
+    gnet_t* g0 = gp;
+    wf_fetch_env_t* e0 = ep;
+    int i;
+    for (i = 0; i < (int)sizeof(*g0); i++) ((uint8_t*)g0)[i] = 0;
+    for (i = 0; i < (int)sizeof(*e0); i++) ((uint8_t*)e0)[i] = 0;
+    load_roots();
+    g0->log = log;
+    g0->timeout_ticks = 2000U;
+    g_log_fn = log;
+    e0->net = g0;
+    e0->resolve = g_resolve; e0->connect = g_connect; e0->send = g_send; e0->recv = g_recv; e0->close = g_close;
+    e0->rand = g_rand; e0->log = log ? g_log : 0;
+    e0->trust = &g_trust;
+    e0->now = wf_guest_now();
+    e0->max_redirects = WF_FETCH_MAX_REDIRECTS;
+    e0->jar = wf_guest_cookies();
+    e0->keepalive = g_keepalive;
+    e0->tls_suite = g_tls_suite;
+    e0->cache = g_cache_on ? wf_guest_cache() : 0;
+    e0->now_s = ticks() / 100U;
+}
+
+/* Lot 154: a streamed request body (wf_upload.h) on the guest network.
+ * The session's environment stays in these statics until the end. */
+static gnet_t g_ug;
+static wf_fetch_env_t g_ue;
+int wf_guest_upload_begin(const char* url, const char* method, const char* ctype, char* err, int errcap) {
+    guest_env(&g_ug, &g_ue, 0);
+    if (ifc_get(&g_ug.ifc) != 0) {
+        const char* m = "no network interface (no DHCP lease)";
+        int i;
+        for (i = 0; i < errcap - 1 && m[i]; i++) err[i] = m[i];
+        if (errcap > 0) err[i] = 0;
+        return -1;
+    }
+    return wf_upload_begin(&g_ue, url, method, ctype, err, errcap);
+}
+int wf_guest_upload_chunk(const uint8_t* d, int n) { return wf_upload_chunk(d, n); }
+int wf_guest_upload_finish(uint8_t* body, int cap, wf_fetch_result_t* res) {
+    int rc = wf_upload_finish(body, cap, res);
+    g_last_fetch = ticks();
+    return rc;
+}
+void wf_guest_upload_abort(void) { wf_upload_abort(); }
+
 int wf_guest_fetch_ex(const char* url, const wf_fetch_req_t* req, uint8_t* body, int cap, wf_fetch_result_t* res,
                       wf_guest_log_fn log) {
     static gnet_t g;
     static wf_fetch_env_t e;
     int i, rc;
-    for (i = 0; i < (int)sizeof(g); i++) ((uint8_t*)&g)[i] = 0;
-    for (i = 0; i < (int)sizeof(e); i++) ((uint8_t*)&e)[i] = 0;
-    load_roots();
-    g.log = log;
-    g.timeout_ticks = 2000U;   /* 20 s without a byte on a connection */
-    g_log_fn = log;
-    e.net = &g;
-    e.resolve = g_resolve; e.connect = g_connect; e.send = g_send; e.recv = g_recv; e.close = g_close;
-    e.rand = g_rand; e.log = log ? g_log : 0;
-    e.trust = &g_trust;
-    e.now = wf_guest_now();
-    e.max_redirects = WF_FETCH_MAX_REDIRECTS;
-    e.jar = wf_guest_cookies();   /* Lot 71: shared by fetch, the browser, forms and search */
-    e.keepalive = g_keepalive;
-    e.tls_suite = g_tls_suite;
-    e.cache = g_cache_on ? wf_guest_cache() : 0;
-    e.now_s = ticks() / 100U;
+    guest_env(&g, &e, log);   /* 20 s without a byte on a connection */
     if (ifc_get(&g.ifc) != 0) {
         const char* m = "no network interface (no DHCP lease: boot with -netdev user + ne2k_isa)";
         for (i = 0; i < (int)sizeof(res->err) - 1 && m[i]; i++) res->err[i] = m[i];
