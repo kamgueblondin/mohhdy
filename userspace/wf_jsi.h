@@ -285,6 +285,7 @@ struct js_vm {
     uint32_t sym_registry;                /* Symbol.for: an object from key to symbol */
     uint32_t sym_serial;
     uint32_t fn_iter_values, fn_iter_self; /* the built-in iterator methods (fast paths) */
+    uint32_t fn_ta_values;                 /* Lot 154: %TypedArray%.prototype.values (live typed iterators) */
     uint32_t fn_str_iter, fn_map_iter, fn_set_iter;
     uint32_t s_description;
     uint32_t s_privm;                     /* " privm": the class scope's private method holder */
@@ -507,6 +508,12 @@ uint32_t js_sym_new(js_vm_t *vm, uint32_t desc, uint32_t kind);   /* desc: a str
 uint32_t js_sym_descr(js_vm_t *vm, uint32_t sym);                  /* "Symbol(desc)" */
 /* an iterator object over a snapshot array (keys(), values(), entries()) */
 uint32_t js_iter_over(js_vm_t *vm, uint32_t arr);
+/* Lot 154: a live iterator over a typed array (what: 0 keys, 1 values,
+ * 2 entries); the length is read again at every step, no snapshot */
+#define JS_ITER_TYPED 0x40000000u
+uint32_t js_iter_typed(js_vm_t *vm, uint32_t ta, int what);
+/* the element(s) a typed iterator gives at index i */
+jv js_iter_typed_at(js_vm_t *vm, uint32_t ta, int what, uint32_t i);
 /* the iterator protocol: 1 when v has an [Symbol.iterator] method other
  * than the built-in ones the fast paths know; *it gets the iterator and
  * *next its next method */
@@ -587,6 +594,7 @@ int js_typed_init(js_vm_t *vm);
 uint32_t js_f64_to_f32(jf64 a);
 jf64 js_f32_to_f64(uint32_t b);
 uint32_t js_typed_len(js_vm_t *vm, uint32_t o);
+int js_typed_oob(js_vm_t *vm, uint32_t o);     /* Lot 154: detached or out of bounds */
 uint32_t js_typed_new(js_vm_t *vm, int kind, uint32_t len);     /* kind 1: Uint8Array */
 jv js_typed_get(js_vm_t *vm, uint32_t o, uint32_t idx);
 int js_typed_put(js_vm_t *vm, uint32_t o, uint32_t idx, jv v);

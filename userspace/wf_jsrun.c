@@ -1790,6 +1790,26 @@ static void ex_forof(js_vm_t *vm, uint32_t env, uint32_t n, uint32_t label) {
         }
         if (vm->ctl) return;
     }
+    if (src.t == JT_OBJ && JOBJ(vm, src.a)->cls == JS_CLASS_TYPED) {
+        /* Lot 154: a typed array is read live by index, as the array
+         * iterator does (the length is read again at every step), with
+         * no snapshot: a snapshot of a 64 KiB Uint8Array is a 512 KiB
+         * array, and a few of them split the arena */
+        for (i = 0; !vm->ctl; i++) {
+            uint32_t ie;
+            jv v;
+            if (js_typed_oob(vm, src.a)) { js_throw_err(vm, JE_TYPE, "Cannot perform Array Iterator.prototype.next on a detached ArrayBuffer"); break; }
+            if (i >= js_typed_len(vm, src.a)) break;
+            v = js_typed_get(vm, src.a, i);
+            if (vm->ctl) break;
+            forx_bind(vm, env, NODE(n)->a, v, &ie);
+            if (vm->ctl) break;
+            ex(vm, ie, NODE(n)->c);
+            if (ie != env) env_free(vm, ie);
+            if (loop_ctl(vm, label)) break;
+        }
+        return;
+    }
     js_iter_values(vm, src, &arr);
     if (vm->ctl) return;
     for (i = 0; i < JOBJ(vm, arr)->alen && !vm->ctl; i++) {

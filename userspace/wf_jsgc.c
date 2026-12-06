@@ -117,16 +117,16 @@ static void gc_finish(js_vm_t *vm);
 static void scan_xroots(js_vm_t *vm);
 
 /* Lot 154: the allocation volume after which a run collects again: the
- * configured step, else half the live size (at least JS_GC_MIN_STEP),
- * and never more than half of the room the last collection left
- * (gc_run_next), so a loop that keeps little alive collects before the
- * arena is found full */
+ * configured step, else half the room the last collection (or js_init)
+ * left (gc_run_next), so a loop that keeps little alive collects before
+ * the arena is found full, and a run that fits never collects */
 static uint32_t run_next(js_vm_t *vm) {
     uint32_t step = vm->gc_run_step;
     if (!step) {
-        step = vm->gc_live / 2u;
-        if (step < JS_GC_MIN_STEP) step = JS_GC_MIN_STEP;
-        if (vm->gc_run_next && step > vm->gc_run_next / 2u) step = vm->gc_run_next / 2u;
+        /* half the room the last collection left: a run that fits in the
+         * free arena never collects (its heap looks as before Lot 154),
+         * one that would fill it collects at half way */
+        step = vm->gc_run_next / 2u;
         if (step < 16384u) step = 16384u;
     }
     return step;

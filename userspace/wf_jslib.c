@@ -135,6 +135,15 @@ jv js_iter_values(js_vm_t *vm, jv v, uint32_t *arr_out) {
         }
         o = JOBJ(vm, v.a);
         if (o->cls == JS_CLASS_ARRAY) { *arr_out = v.a; return v; }
+        if (o->cls == JS_CLASS_TYPED) {
+            /* Lot 154: the built-in typed array iterator (values) */
+            uint32_t len = js_typed_len(vm, v.a);
+            arr = js_array_new(vm, len ? len : 1u);
+            for (i = 0; arr && i < len && !vm->ctl; i++) js_array_push(vm, arr, js_typed_get(vm, v.a, i));
+            if (!arr || vm->ctl) return jv_undef();
+            *arr_out = arr;
+            return jv_obj(arr);
+        }
         if (o->cls == JS_CLASS_PROXY) {
             /* Lot 115: the built-in array iterator over a proxy reads its
              * length and indexes through the traps, as the language does */
@@ -148,6 +157,16 @@ jv js_iter_values(js_vm_t *vm, jv v, uint32_t *arr_out) {
                 js_array_push(vm, arr, x.t == JT_EMPTY ? jv_undef() : x);
             }
             if (!arr || vm->ctl) return jv_undef();
+            *arr_out = arr;
+            return jv_obj(arr);
+        }
+        if (o->cls == JS_CLASS_ITER && (o->x2 & JS_ITER_TYPED)) {   /* Lot 154: the rest of a live typed iterator */
+            uint32_t ta = o->x0, from = o->x1, what = o->x2 & 3u, len = from == 0xFFFFFFFFu ? 0 : js_typed_len(vm, ta);
+            arr = js_array_new(vm, from < len ? len - from : 1);
+            if (!arr) return jv_undef();
+            for (i = from; i < len && !vm->ctl; i++) js_array_push(vm, arr, js_iter_typed_at(vm, ta, (int)what, i));
+            JOBJ(vm, v.a)->x1 = 0xFFFFFFFFu;
+            if (vm->ctl) return jv_undef();
             *arr_out = arr;
             return jv_obj(arr);
         }
@@ -2163,6 +2182,7 @@ int js_init(js_vm_t *vm, void *mem, uint32_t size) {
     /* Lot 154: the built-ins are all live; count the script's allocations
      * from here for the collection inside a run */
     vm->gc_since = 0;
+    vm->gc_run_next = js_mem_free(vm);   /* Lot 154: the first in-run trigger at half of it */
 #if defined(JS_GC_RUN_STRESS)
     vm->gc_run_every = JS_GC_RUN_STRESS;      /* tests: collect every N allocations inside runs */
 #endif

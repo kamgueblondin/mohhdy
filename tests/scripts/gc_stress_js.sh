@@ -13,7 +13,7 @@ shift || true
 U="$BASE/userspace"
 OUT="$BASE/build/gcstress"
 mkdir -p "$OUT"
-ENGINE="wf_jsnum wf_jsrt wf_jsparse wf_jsrun wf_jslib wf_jslib2 wf_jsre wf_jsco wf_jssym wf_jsweak wf_jsproxy wf_jsu16 wf_jsgc wf_jstyped wf_jstext wf_jsintl wf_jstz wf_jscrypto wf_jsblob wf_jssubtle wf_jsbn wf_jsec wf_jsed wf_jsrsa wf_jsasn1 wf_jsstream wf_jsabort wf_jsiter wf_deflate wf_inflate"
+ENGINE="wf_jsnum wf_jsrt wf_jsparse wf_jsrun wf_jslib wf_jslib2 wf_jsre wf_jsco wf_jssym wf_jsweak wf_jsproxy wf_jsu16 wf_jsgc wf_jstyped wf_jstext wf_jsintl wf_jstz wf_jscrypto wf_jsblob wf_jssubtle wf_jsbn wf_jsec wf_jsed wf_jsrsa wf_jsasn1 wf_jsstream wf_jsabort wf_jsiter wf_deflate wf_zstream wf_inflate"
 PAGE="wf_jsdom wf_jsmo wf_entity wf_jsnet wf_jsapi wf_jshist wf_http wf_jsweb umalloc"
 # test_lot115_gc is not here: it counts collections and checks the coroutine
 # bound between runs, which a collection every N allocations changes by

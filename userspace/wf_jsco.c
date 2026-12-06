@@ -95,6 +95,13 @@ static int co_stack(js_vm_t *vm, uint32_t c) {
     uint32_t s = vm->co_free_stack, top;
     uint32_t *fr;
     if (!CO_CAN) { js_throw_err(vm, JE_SYNTAX, "generators and async functions need the i386 guest"); return 0; }
+    if (!s && vm->co_live >= JS_CO_MAX) {
+        /* Lot 154: the bound is reached; unreachable suspended
+         * coroutines may hold stacks, so collect once inside the run
+         * (c and the caller's values are on this stack, scanned) */
+        (void)js_gc_run(vm);
+        s = vm->co_free_stack;
+    }
     if (s) {
         vm->co_free_stack = *(uint32_t *)JPTR(vm, s);
     } else {

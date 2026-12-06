@@ -449,10 +449,19 @@ static int longest(const uint8_t *in, int n, int pos, int *dist) {
     return best;
 }
 
-static int deflate_raw(const uint8_t *in, int n, bw_t *w) {
-    int i = 0, ins = 0, ntok = 0, bstart = 0, have = 0, plen = 0, pdist = 0, final_done = 0, k;
+/* Lot 154: in[0..dict) is history (a streaming encoder's last 32 KiB):
+ * it is put in the hash chains so matches may point into it, and only
+ * in[dict..n) is encoded. final: the last block gets BFINAL and the
+ * writer is byte aligned; otherwise the bits of the last partial byte
+ * stay in w (the next call continues the bit stream). */
+static int deflate_seg(const uint8_t *in, int dict, int n, bw_t *w, int final) {
+    int i = dict, ins = 0, ntok = 0, bstart = dict, have = 0, plen = 0, pdist = 0, final_done = 0, k;
     for (k = 0; k < HSIZE; k++) W.head[k] = 0;
     for (k = 0; k < WSIZE; k++) W.prev[k] = 0;
+    if (dict > WSIZE) {
+        /* only the last window of history can be referenced */
+        ins = dict - WSIZE;
+    }
     while (i < n && !w->err) {
         int len, dist = 0;
         while (ins < i) insert(in, n, ins++);
@@ -484,16 +493,97 @@ static int deflate_raw(const uint8_t *in, int n, bw_t *w) {
             i++;
         }
         if (ntok >= TOK_MAX - 1) {
-            int fin = i >= n;
+            int fin = final && i >= n;
             write_block(w, in, bstart, i, ntok, fin);
-            final_done = fin;
+            final_done = i >= n;
             bstart = i;
             ntok = 0;
         }
     }
-    if (!final_done) write_block(w, in, bstart, n, ntok, 1);
-    align(w);
+    if (!final_done) write_block(w, in, bstart, n, ntok, final);
+    if (final) align(w);
     return w->err ? -1 : w->pos;
+}
+
+static int deflate_raw(const uint8_t *in, int n, bw_t *w) { return deflate_seg(in, 0, n, w, 1); }
+
+/* ================= Lot 154: the streaming encoder ================= */
+
+static void enc_header(wf_zenc_t *z, bw_t *w) {
+    int k;
+    if (z->started) return;
+    z->started = 1;
+    if (z->fmt == WF_Z_GZIP) {
+        static const uint8_t hdr[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3};
+        for (k = 0; k < 10; k++) put_byte(w, hdr[k]);
+    } else if (z->fmt == WF_Z_ZLIB) {
+        put_byte(w, 0x78);
+        put_byte(w, 0x9c);
+    }
+}
+
+void wf_zenc_init(wf_zenc_t *z, int fmt) {
+    z->fmt = fmt;
+    z->started = 0;
+    z->finished = 0;
+    z->bb = 0;
+    z->bc = 0;
+    z->check = fmt == WF_Z_ZLIB ? 1u : 0u;
+    z->size = 0;
+    z->dict = 0;
+    z->pend = 0;
+    z->segments = 0;
+}
+
+/* compresses the pending bytes as one or more non-final blocks (or the
+ * final ones) after the history; slides the history */
+static int enc_segment(wf_zenc_t *z, uint8_t *out, int cap, int final) {
+    bw_t w;
+    int total = z->dict + z->pend, keep, k;
+    w.out = out; w.cap = cap; w.pos = 0; w.err = 0; w.bb = z->bb; w.bc = z->bc;
+    enc_header(z, &w);
+    if (z->pend || final) {
+        if (deflate_seg(z->buf, z->dict, total, &w, final) < 0) return -1;
+        if (z->fmt == WF_Z_GZIP) z->check = wf_crc32(z->check, z->buf + z->dict, z->pend);
+        else if (z->fmt == WF_Z_ZLIB) z->check = wf_adler32(z->check, z->buf + z->dict, z->pend);
+        z->size += (uint32_t)z->pend;
+        z->segments++;
+    }
+    if (final) {
+        if (z->fmt == WF_Z_GZIP) {
+            for (k = 0; k < 4; k++) put_byte(&w, (uint8_t)(z->check >> (8 * k)));
+            for (k = 0; k < 4; k++) put_byte(&w, (uint8_t)(z->size >> (8 * k)));
+        } else if (z->fmt == WF_Z_ZLIB) {
+            for (k = 3; k >= 0; k--) put_byte(&w, (uint8_t)(z->check >> (8 * k)));
+        }
+        z->finished = 1;
+    }
+    if (w.err) return -1;
+    z->bb = w.bb;
+    z->bc = w.bc;
+    keep = total < WF_ZENC_DICT ? total : WF_ZENC_DICT;
+    if (keep && total - keep > 0) for (k = 0; k < keep; k++) z->buf[k] = z->buf[total - keep + k];
+    z->dict = keep;
+    z->pend = 0;
+    return w.pos;
+}
+
+int wf_zenc_write(wf_zenc_t *z, const uint8_t *in, int n, int *used, uint8_t *out, int cap) {
+    int room, k;
+    *used = 0;
+    if (z->finished || n < 0) return -1;
+    room = WF_ZENC_SEG - z->pend;
+    if (n < room) room = n;
+    for (k = 0; k < room; k++) z->buf[z->dict + z->pend + k] = in[k];
+    z->pend += room;
+    *used = room;
+    if (z->pend < WF_ZENC_SEG) return 0;
+    return enc_segment(z, out, cap, 0);
+}
+
+int wf_zenc_finish(wf_zenc_t *z, uint8_t *out, int cap) {
+    if (z->finished) return -1;
+    return enc_segment(z, out, cap, 1);
 }
 
 int wf_z_bound(int n) {
