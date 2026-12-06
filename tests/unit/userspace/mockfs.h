@@ -5,7 +5,9 @@
 #include <string.h>
 #include "fsops.h"
 
-#define MFS_N 64
+#ifndef MFS_N
+#define MFS_N 64   /* a test may ask for more slots (test_lot153_tar.c) */
+#endif
 typedef struct { int used, dir; char path[128]; char data[131072]; int len; } mfs_ent_t;
 static mfs_ent_t mfs[MFS_N];
 

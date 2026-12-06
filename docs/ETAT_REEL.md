@@ -8,6 +8,45 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
+## Lot 153 (US-031 abort signals, transfer, Request, iterator helpers, compression streams; shell and explorer archives; base d3c5b30, PR 312)
+
+- ETAT_REEL: AbortController, AbortSignal (any, timeout, abort
+  algorithms), Event and DOMException live in the engine; pipeTo
+  takes {signal} and WritableStreamDefaultController has its signal
+  (first gap of Lot 152 closed). ArrayBuffer detached, transfer,
+  transferToFixedLength, resizable buffers and length-tracking views;
+  structuredClone with a transfer list; byte streams transfer their
+  buffers and the byte tee is used (the Lot 152 copy differences are
+  closed). Request with undici's checks, fetch builds a Request and
+  accepts a ReadableStream body with duplex 'half' (read to the end,
+  then sent: simulated streaming upload). Iterator global and the
+  ES2025 iterator helpers; URLSearchParams and FormData iterators are
+  live. CompressionStream and DecompressionStream ('deflate',
+  'deflate-raw', 'gzip') on a hand-written DEFLATE encoder and
+  checked decoders (wf_deflate.c), bounded to 512 KiB in, 1 MiB out.
+- Shell: gzip, gunzip, zcat, tar (ustar, optional gzip) and zip /
+  unzip (PKZIP deflate or stored) on files of the kernel VFS;
+  extraction checks every member first (no absolute or ".." names,
+  no overwrite, CRC-32). Bounds: 64 KiB per file and archive (the VFS
+  limit), 64 entries, 6 levels; no owners, modes or times.
+- GUI: the file explorer's [Zip] (z) runs the same shell functions:
+  a directory becomes D.tar.gz, D.tar.gz / D.tgz / D.zip are
+  extracted, .gz gunzipped, other files gzipped. The explorer and
+  chat windows pass the shared chrome check at 2x.
+- Proof: make test-all (test_lot153_abort, _transfer, _stream, _iter,
+  _zip against node v24; _deflate with Python zlib vectors; _gzip,
+  _tar, _ziparc with Python tarfile / zipfile archives; _page through
+  wf_jspage_run; test_osui_files), make qemu-lot153 (one boot at
+  scale 8, 396 s locally).
+- Not covered (honest): no chunked upload; RequestInit mode, cache,
+  credentials, redirect, referrer, integrity and keepalive are shown
+  but not enforced; CompressionStream emits one chunk at flush; no
+  ZIP64, encrypted zip, links or file metadata in archives; the
+  engine collects garbage only when idle, so a long synchronous
+  string-building loop can exhaust the 3 MiB arena (first gap for
+  Lot 154). US-068/US-073, US-076, US-080 and US-081 unchanged
+  (partial); US-078 and US-097 stay simule.
+
 ## Lot 152 (US-031 zone history, public-key SubtleCrypto, byte streams, 2x dock restore; base 7503e4b, PR 311)
 
 - ETAT_REEL: Intl.DateTimeFormat and toLocaleString keep the rule

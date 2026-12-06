@@ -85,12 +85,12 @@ static void test_byte_streams_in_page(void) {
     }
 }
 
-/* kept difference: a Response keeps its body as one byte string, so
- * Response(blob).body is one chunk (node: one per blob part, "1,1") */
+/* Lot 153: Response(blob).body streams the blob's own parts, one chunk
+ * per part as in node (Lot 152 gave one chunk, "2") */
 static void test_response_blob_one_chunk(void) {
     EXPECT("<script>(async () => { const r = new Response(new Blob(['a', 'b'])).body.getReader(); const o = [];"
            " for (;;) { const x = await r.read(); if (x.done) break; o.push(x.value.length); } console.log(o.join(',')); })()</script>",
-           "2");
+           "1,1");
 }
 
 static void test_guest_fixture_page(void) {

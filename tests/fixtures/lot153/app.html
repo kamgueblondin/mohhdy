@@ -1,0 +1,59 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Lot 153 js</title></head>
+<body>
+<p id="o">js153 wait</p>
+<script>
+var out = document.getElementById('o'), enc = new TextEncoder(), dec = new TextDecoder();
+// Request: method normalised, body read once, clone keeps a copy
+var req = (function () {
+  var r = new Request('echo153', { method: 'post', body: 'x', headers: { 'x-a': '1' } }), c = r.clone();
+  return r.text().then(function (t) {
+    return c.text().then(function (t2) {
+      return 'req ' + r.method + ' ' + r.headers.get('x-a') + ' ' + t + t2 + ' ' + r.bodyUsed + ' ' + /\/lot153\/echo153$/.test(r.url);
+    });
+  });
+})();
+// a ReadableStream request body (duplex: 'half'), echoed by the server
+var up = fetch('echo153', {
+  method: 'POST', duplex: 'half', headers: { 'content-type': 'text/plain' },
+  body: new ReadableStream({ start: function (c) { c.enqueue(enc.encode('ab')); c.enqueue(enc.encode('cd')); c.close(); } })
+}).then(function (r) { return r.text(); }).then(function (t) { return 'up ' + t; });
+// a gzip file from the server through DecompressionStream
+var gz = fetch('data.gz').then(function (r) {
+  return new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text();
+}).then(function (t) { return 'gz ' + t.length + ' ' + t.split(' ')[0]; });
+// CompressionStream output sent to the server, which gunzips it
+var zip = new Response(new Blob([new Array(11).join('hello zip ')]).stream().pipeThrough(new CompressionStream('gzip')))
+  .arrayBuffer().then(function (b) {
+    return fetch('unzip153', { method: 'POST', body: b, headers: { 'content-type': 'application/gzip' } });
+  }).then(function (r) { return r.text(); }).then(function (t) { return 'zip ' + t; });
+// iterator helpers and a live URLSearchParams iterator
+var iter = (function () {
+  var u = new URLSearchParams('a=1'), it = u.keys();
+  u.append('b', '2');
+  return 'iter ' + [1, 2, 3, 4].values().map(function (x) { return x * 2; }).filter(function (x) { return x > 2; }).toArray().join() +
+    ' ' + Array.from(it).join();
+})();
+// ArrayBuffer transfer and structuredClone with a transfer list
+var tr = (function () {
+  var b = new ArrayBuffer(8), c = b.transfer(4), u = new Uint8Array([1, 2]), k = structuredClone(u, { transfer: [u.buffer] });
+  return 'tr ' + b.detached + ' ' + c.byteLength + ' ' + u.byteLength + ' ' + k.join();
+})();
+// AbortSignal.timeout and pipeTo(dest, {signal})
+var ab = new Promise(function (res) {
+  var s = AbortSignal.timeout(5);
+  s.addEventListener('abort', function () { res(s.reason.name); });
+}).then(function (n) {
+  var c = new AbortController(), src = new ReadableStream({ pull: function () {} }), dst = new WritableStream();
+  var p = src.pipeTo(dst, { signal: c.signal }).then(function () { return 'done'; }, function (e) { return String(e); });
+  c.abort('stop');
+  return p.then(function (r) { return 'abort ' + n + ' ' + r; });
+});
+Promise.all([req, up, gz, zip, Promise.resolve(iter), Promise.resolve(tr), ab]).then(function (r) {
+  var line = 'js153 ' + r.join(' | ');
+  out.textContent = line;
+  console.log(line);
+}, function (e) { out.textContent = 'js153 fail ' + e; console.log('js153 fail ' + e); });
+</script>
+<p>end153</p>
+</body></html>

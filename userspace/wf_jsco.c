@@ -535,7 +535,11 @@ int js_jobs_drain(js_vm_t *vm) {
 /* ---- generators ---- */
 
 jv js_gen_new(js_vm_t *vm, uint32_t f, uint32_t env) {
-    uint32_t g = js_obj_new(vm, JS_CLASS_GEN, vm->p_gen), c = co_new(vm, CO_GEN, f, env);
+    uint32_t g, c;
+    jv pr = js_get(vm, jv_obj(f), vm->s_prototype);     /* Lot 153: the function's prototype (OrdinaryCreateFromConstructor) */
+    if (vm->ctl) return jv_undef();
+    g = js_obj_new(vm, JS_CLASS_GEN, pr.t == JT_OBJ ? pr.a : vm->p_gen);
+    c = co_new(vm, CO_GEN, f, env);
     if (!g || !c) return jv_undef();
     JOBJ(vm, g)->x0 = c;
     return jv_obj(g);

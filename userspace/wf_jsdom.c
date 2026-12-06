@@ -3232,6 +3232,22 @@ int wf_jsdom_task(js_vm_t *vm, jv fn, jv arg) {
     return -1;
 }
 
+/* Lot 153: a timer for the engine (AbortSignal.timeout): fn(arg) after
+ * ms of the virtual clock; the vm's timer_hook */
+static int dom_timer_hook(js_vm_t *vm, jv fn, jv arg, uint32_t ms) {
+    int i;
+    for (i = 0; i < WF_DOM_TIMERS; i++) {
+        if (g_t[i].active) continue;
+        if (wf_jsdom_task(vm, fn, arg) != 0) return -1;
+        /* wf_jsdom_task took the first free slot, this one */
+        g_t[i].delay = ms;
+        g_t[i].due = g_now + ms;
+        return 0;
+    }
+    if (g_rt.st) g_rt.st->truncated = 1;
+    return -1;
+}
+
 /* ---- window extras ---- */
 
 static uint32_t g_store[2];
@@ -4138,6 +4154,7 @@ int wf_jspage_run(void *arena, uint32_t arena_size, const char *html, int n, con
     for (i = 0; url && url[i] && i < (int)sizeof(g_url) - 1; i++) g_url[i] = url[i];
     g_url[i] = 0;
     if (js_init(vm, arena, arena_size) != 0) return -1;
+    vm->timer_hook = dom_timer_hook;      /* Lot 153: AbortSignal.timeout */
     js_gc_config(vm, g_gc_stress, g_gc_poison, 0);
     doc = dom_parse(html, n);
     if (doc < 0) return -1;

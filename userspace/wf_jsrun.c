@@ -328,11 +328,19 @@ static jv call_func(js_vm_t *vm, uint32_t f, jv thisv, jv *argv, int argc, uint3
                 if (!vm->ctl && pr.t == JT_OBJ) JENV(vm, env)->thisv = pr;     /* Lot 115 */
             } else {
                 uint32_t sv = vm->super_this;
+                jv pr;
                 vm->super_this = JENV(vm, env)->thisv.a;
                 vm->in_new = 1;
-                (void)js_call(vm, pv, JENV(vm, env)->thisv, argv, argc);
+                pr = js_call(vm, pv, JENV(vm, env)->thisv, argv, argc);
                 vm->in_new = 0;
                 vm->super_this = sv;
+                /* Lot 153: a native parent that made its own object (a
+                 * DOMException, an Error kind) binds this to it, as
+                 * super() binds this to the result of Construct */
+                if (!vm->ctl && pr.t == JT_OBJ && pr.a != JENV(vm, env)->thisv.a) {
+                    JOBJ(vm, pr.a)->proto = JOBJ(vm, JENV(vm, env)->thisv.a)->proto;     /* new.target's prototype */
+                    JENV(vm, env)->thisv = pr;
+                }
             }
             if (!vm->ctl) init_fields(vm, f, JENV(vm, env)->thisv);
         }
@@ -822,11 +830,18 @@ static jv eval_call(js_vm_t *vm, uint32_t env, uint32_t n) {
         } else if (js_is_callable(vm, jv_obj(parent))) {
             uint32_t sv = vm->super_this;
             int sn = vm->in_new;
+            jv pr;
             vm->super_this = thisv.a;
             vm->in_new = 1;
-            (void)js_call(vm, jv_obj(parent), thisv, a.argv, a.argc);
+            pr = js_call(vm, jv_obj(parent), thisv, a.argv, a.argc);
             vm->in_new = sn;
             vm->super_this = sv;
+            /* Lot 153: the object a native parent returns is this */
+            if (!vm->ctl && pr.t == JT_OBJ && pr.a != thisv.a) {
+                JOBJ(vm, pr.a)->proto = JOBJ(vm, thisv.a)->proto;      /* new.target's prototype */
+                thisv = pr;
+                JENV(vm, ts)->thisv = pr;
+            }
         }
         if (vm->ctl) return jv_undef();
         init_fields(vm, f, thisv);

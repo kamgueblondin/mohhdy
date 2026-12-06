@@ -1,6 +1,9 @@
 /* osui_files.c - see osui_files.h. Freestanding: no libc. */
 #include "osui_files.h"
 #include "os_syscalls.h"
+#include "shell_gzip.h"
+#include "shell_tar.h"
+#include "shell_zip.h"
 
 #define K_UP 30
 #define K_DOWN 31
@@ -12,7 +15,7 @@
 #define K_ESC 27
 
 const char osui_files_toolbar[] =
-    "[Haut] [Ouvrir] [+Fich] [+Doss] [Renom] [Suppr] [Copier] [Depl] [Infos]";
+    "[Haut] [Ouvrir] [+Fich] [+Doss] [Renom] [Suppr] [Copier] [Depl] [Infos] [Zip]";
 
 static int s_len(const char *s) { int n = 0; while (s && s[n]) n++; return n; }
 static void s_cpy(char *d, int max, const char *s) {
@@ -94,7 +97,7 @@ int osui_files_cd(osui_files_t *f, const char *dir) {
         set_status(f, "dossier inaccessible: ", dir);
         return rc;
     }
-    set_status(f, f->n ? "Entree ouvre, Retour arriere remonte, n r Suppr c m i" : "dossier vide", 0);
+    set_status(f, f->n ? "Entree ouvre, Retour arriere remonte, n r Suppr c m i z" : "dossier vide", 0);
     s_cpy(f->log, (int)sizeof(f->log), "osui files cd ");
     s_cat(f->log, (int)sizeof(f->log), f->cwd);
     return 0;
@@ -153,6 +156,71 @@ static void info(osui_files_t *f) {
     if (st.flags != OS_DIRENT_DIR) { s_cat_u(f->status, (int)sizeof(f->status), st.size); s_cat(f->status, (int)sizeof(f->status), " octets"); }
     s_cpy(f->log, (int)sizeof(f->log), "osui files info ");
     s_cat(f->log, (int)sizeof(f->log), f->status);
+}
+
+/* Lot 153: the shell's gzip / gunzip on the selected file. Their one
+ * line of output (or of error) becomes the status line. */
+static char g_zmsg[OSUI_APP_COLS];
+static void z_out(const char *s) {
+    int n = s_len(g_zmsg), i = 0;
+    while (s[i] && s[i] != '\n' && n < (int)sizeof(g_zmsg) - 1) g_zmsg[n++] = s[i++];
+    g_zmsg[n] = 0;
+}
+
+static int ends_with(const char *s, const char *suf) {
+    int a = s_len(s), b = s_len(suf), i;
+    if (a < b) return 0;
+    for (i = 0; i < b; i++) if (s[a - b + i] != suf[i]) return 0;
+    return 1;
+}
+
+/* [Zip] / z: the shell's own commands on the selection (shell_gzip.c,
+ * shell_tar.c): a directory D becomes D.tar.gz (tar -czf), a D.tar.gz or
+ * D.tgz is extracted here (tar -xf), a D.zip too (unzip), another .gz
+ * is gunzipped and any other file gzipped. The new name is selected after the refresh. */
+static void zip(osui_files_t *f) {
+    char path[FSOPS_PATH_MAX], args[3][128], name[OS_NAME_MAX + 8];
+    int n, rc, k, kind;   /* 0 gzip, 1 gunzip, 2 tar -czf, 3 tar -xf, 4 unzip */
+    if (!osui_files_selected(f, path, (int)sizeof(path))) { set_status(f, "rien de selectionne", 0); return; }
+    s_cpy(name, (int)sizeof(name), fsops_basename(path));   /* relative to cwd */
+    n = s_len(name);
+    if (f->ent[f->sel].flags == OS_DIRENT_DIR) kind = 2;
+    else if (ends_with(name, ".tar.gz") || ends_with(name, ".tgz")) kind = 3;
+    else if (n > 4 && ends_with(name, ".zip")) kind = 4;
+    else if (n > 3 && ends_with(name, ".gz")) kind = 1;
+    else kind = 0;
+    g_zmsg[0] = 0;
+    if (kind == 2) {
+        s_cpy(args[0], (int)sizeof(args[0]), "-czf");
+        s_cpy(args[1], (int)sizeof(args[1]), name);
+        s_cat(args[1], (int)sizeof(args[1]), ".tar.gz");
+        s_cpy(args[2], (int)sizeof(args[2]), name);
+        rc = sht_run(f->io, f->cwd, args, 3, z_out, z_out);
+    } else if (kind == 3) {
+        s_cpy(args[0], (int)sizeof(args[0]), "-xf");
+        s_cpy(args[1], (int)sizeof(args[1]), name);
+        rc = sht_run(f->io, f->cwd, args, 2, z_out, z_out);
+    } else if (kind == 4) {
+        s_cpy(args[0], (int)sizeof(args[0]), name);
+        rc = shzip_run(f->io, f->cwd, SHZIP_UNZIP, args, 1, z_out, z_out);
+    } else {
+        s_cpy(args[0], (int)sizeof(args[0]), name);
+        rc = shz_run(f->io, f->cwd, kind ? SHZ_GUNZIP : SHZ_GZIP, args, 1, z_out, z_out);
+    }
+    s_cpy(f->status, (int)sizeof(f->status), g_zmsg);
+    s_cpy(f->log, (int)sizeof(f->log), "osui files ");
+    s_cat(f->log, (int)sizeof(f->log), g_zmsg);
+    (void)osui_files_refresh(f);
+    if (rc != 0) return;
+    /* select the new entry: name.gz, name.tar.gz, or the name without
+     * its suffix (the extracted directory when the archive held one) */
+    k = s_len(name);
+    if (kind == 0) s_cat(name, (int)sizeof(name), ".gz");
+    else if (kind == 1) name[k - 3] = 0;
+    else if (kind == 2) s_cat(name, (int)sizeof(name), ".tar.gz");
+    else if (kind == 4) name[k - 4] = 0;
+    else name[k - (ends_with(name, ".tgz") ? 4 : 7)] = 0;
+    select_name(f, name);
 }
 
 static void finish_prompt(osui_files_t *f) {
@@ -219,6 +287,7 @@ int osui_files_tool(osui_files_t *f, int b) {
         if (f->n) { char d[FSOPS_PATH_MAX]; fsops_join(d, (int)sizeof(d), f->cwd, ""); start_prompt(f, b == OSUI_FT_COPY ? OSUI_FOP_COPY : OSUI_FOP_MOVE, d); }
         return OSUI_FILES_NONE;
     case OSUI_FT_INFO: info(f); return OSUI_FILES_NONE;
+    case OSUI_FT_ZIP: zip(f); return OSUI_FILES_NONE;
     default: return OSUI_FILES_NONE;
     }
 }
@@ -251,6 +320,7 @@ int osui_files_key(osui_files_t *f, int key) {
     case 'c': return osui_files_tool(f, OSUI_FT_COPY);
     case 'm': return osui_files_tool(f, OSUI_FT_MOVE);
     case 'i': return osui_files_tool(f, OSUI_FT_INFO);
+    case 'z': return osui_files_tool(f, OSUI_FT_ZIP);
     case 'u': (void)osui_files_refresh(f); set_status(f, "actualise", 0); break;
     case K_ESC: f->active = 0; return OSUI_FILES_CLOSE;
     default: return OSUI_FILES_NONE;

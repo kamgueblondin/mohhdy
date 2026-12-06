@@ -7,6 +7,22 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
+### Lot 153 (6 December 2026, base d3c5b30, PR 312)
+
+US-031 web compatibility and JavaScript bundle plus shell and GUI
+archives: abort signals in the engine (AbortSignal.any, timeout,
+pipeTo signal, WritableStreamDefaultController.signal), ArrayBuffer
+detach / transfer / resizable buffers and structuredClone transfer,
+byte stream transfers, Request and ReadableStream request bodies
+(read then sent), Iterator helpers and live URLSearchParams /
+FormData iterators, CompressionStream and DecompressionStream on a
+hand-written DEFLATE codec, the shell commands gzip, gunzip, zcat,
+tar and zip / unzip, and the file explorer's [Zip] on the same code.
+US-031 partial, phase3_complete=false. Garbage collection inside a
+long run is the first gap (Lot 154). /lot153/app.html
+(`make qemu-lot153`, CI job lot153-gzip-streams-files2x), host
+tests test_lot153_*.c, docs/lot153_plan.md.
+
 ### Lot 152 (5 December 2026, base 7503e4b, PR 311)
 
 US-031 web compatibility and JavaScript bundle: Intl time zones

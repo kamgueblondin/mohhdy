@@ -14,7 +14,7 @@
 #define MOHHDY_OSUI_PYTHON_FACADE 0
 #define MOHHDY_OSUI_LLM_KIND "stub_echo"
 #define MOHHDY_SHELL_PROMPT "MOHHDY>"
-#define MOHHDY_SHELL_COMMAND_COUNT 499
+#define MOHHDY_SHELL_COMMAND_COUNT 505
 
 static const char * const mohhdy_shell_commands[] = {
     "[",
@@ -194,6 +194,8 @@ static const char * const mohhdy_shell_commands[] = {
     "gui-help",
     "gui-move",
     "gui-status",
+    "gunzip",
+    "gzip",
     "hal-info",
     "hal-port",
     "head",
@@ -407,6 +409,7 @@ static const char * const mohhdy_shell_commands[] = {
     "tab-storage",
     "tail",
     "takeover",
+    "tar",
     "task-capacity",
     "task-delegate",
     "task-event",
@@ -444,6 +447,7 @@ static const char * const mohhdy_shell_commands[] = {
     "ui-layout",
     "ui-scale",
     "unalias",
+    "unzip",
     "uptime",
     "vfs-backend-grant",
     "vfs-backend-grant-mutate",
@@ -516,6 +520,8 @@ static const char * const mohhdy_shell_commands[] = {
     "whoami",
     "write",
     "yield",
+    "zcat",
+    "zip",
     0
 };
 

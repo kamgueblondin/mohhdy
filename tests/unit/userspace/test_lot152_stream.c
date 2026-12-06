@@ -16,10 +16,10 @@
  *
  * The host driver has no timers: the cases that wait use eight promise
  * ticks ("later") where the node source of the lot used setTimeout.
- * Kept differences (pinned below): the guest has no ArrayBuffer detach,
- * so enqueue() copies the chunk (the producer keeps a usable view) and a
- * BYOB read fills the view's own buffer (in node the view is detached
- * and the result is a view of a new buffer). */
+ * Lot 153 closed the kept differences of this lot: enqueue() transfers
+ * the chunk's buffer and a BYOB read transfers the view's buffer (the
+ * views given are detached, as in node); the two tests below now pin
+ * node's results. */
 #include "../../framework/unity.h"
 #include <string.h>
 #include <stdio.h>
@@ -302,23 +302,26 @@ static void test_against_node(void) {
     TEST_ASSERT_EQUAL(0, bad);
 }
 
-/* kept difference: enqueue copies the chunk, the producer keeps its bytes
- * (node detaches the producer's buffer: its view reads as empty) */
+/* Lot 153: enqueue transfers the chunk's buffer as node does (Lot 152
+ * copied it): the producer's view is detached, a write to it is dropped,
+ * the consumer reads the bytes enqueued */
 static void test_enqueue_copies(void) {
     fresh();
-    TEST_ASSERT_EQUAL_STRING("9,8,7 0,8,7",
+    TEST_ASSERT_EQUAL_STRING("9,8,7 0 true undefined",
         run("const src = new Uint8Array([9, 8, 7]); const s = new ReadableStream({ type: 'bytes', start(c) {"
-            " c.enqueue(src); src[0] = 0; c.close(); } }); s.getReader().read().then(r => console.log(r.value.join(), src.join()))"));
+            " c.enqueue(src); src[0] = 0; c.close(); } }); s.getReader().read().then(r => console.log(r.value.join(), src.length,"
+            " src.buffer.detached, src[0]))"));
 }
 
-/* kept difference: a BYOB read fills the caller's buffer (node: a new
- * buffer, the view given is detached) */
+/* Lot 153: a BYOB read transfers the view's buffer as node does (Lot 152
+ * filled the caller's buffer): the result is a view of a new buffer of
+ * the same byte length, the view given is detached */
 static void test_byob_same_buffer(void) {
     fresh();
-    TEST_ASSERT_EQUAL_STRING("true 1,2 1,2,0",
+    TEST_ASSERT_EQUAL_STRING("false 1,2 0 true 3",
         run("const s = new ReadableStream({ type: 'bytes', start(c) { c.enqueue(new Uint8Array([1, 2])); c.close(); } });"
             " const v = new Uint8Array(3); s.getReader({ mode: 'byob' }).read(v).then(x =>"
-            " console.log(x.value.buffer === v.buffer, x.value.join(), v.join()))"));
+            " console.log(x.value.buffer === v.buffer, x.value.join(), v.length, v.buffer.detached, x.value.buffer.byteLength))"));
 }
 
 /* larger parts: one chunk per part (300 KB here; a part above the 1 MiB

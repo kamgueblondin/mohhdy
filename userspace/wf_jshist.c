@@ -215,6 +215,29 @@ static jv clone_v(js_vm_t *vm, jv v, int depth) {
         if (memo_add(vm, v.a, r.a) != 0) return jv_undef();
         return r;
     }
+    case JS_CLASS_ABUF: {       /* Lot 153: a copy (a transferred buffer is in the memo already) */
+        uint32_t r;
+        if (js_abuf_detached(vm, v.a)) return throw_dom(vm, "An ArrayBuffer is detached and could not be cloned.", "DataCloneError");
+        r = js_abuf_clone(vm, v.a);
+        if (!r) return jv_undef();
+        if (memo_add(vm, v.a, r) != 0) return jv_undef();
+        return jv_obj(r);
+    }
+    case JS_CLASS_TYPED: case JS_CLASS_DVIEW: {     /* Lot 153: the buffer once, then the same view over it */
+        jv nb = clone_v(vm, jv_obj(o->x0), depth + 1);
+        uint32_t r;
+        if (vm->ctl) return jv_undef();
+        r = js_view_clone(vm, v.a, nb.a);
+        if (!r) return throw_dom(vm, "An ArrayBuffer is detached and could not be cloned.", "DataCloneError");
+        if (memo_add(vm, v.a, r) != 0) return jv_undef();
+        return jv_obj(r);
+    }
+    case JS_CLASS_BLOB: {       /* Lot 153: Blob and File */
+        uint32_t r = js_blob_clone(vm, v.a);
+        if (!r) return jv_undef();
+        if (memo_add(vm, v.a, r) != 0) return jv_undef();
+        return jv_obj(r);
+    }
     case JS_CLASS_REGEXP: {
         jv a[2], r;
         a[0] = js_get_c(vm, v, "source");
@@ -238,16 +261,47 @@ jv js_hist_clone(js_vm_t *vm, jv v) {
     return r;
 }
 
+/* Lot 153: structuredClone(value, {transfer}). The transfer list holds
+ * ArrayBuffers (anything else, a detached buffer or a duplicate is a
+ * DataCloneError); each gets an empty placeholder in the memo before the
+ * clone, so views of it point at the placeholder, and the bytes move
+ * only when the clone succeeded (the source is then detached). */
 static jv clone_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
+    uint32_t tl = 0, i, n = 0, k;
+    jv r;
     (void)thisv; (void)magic;
     if (argc < 1) return js_throw_err(vm, JE_TYPE, "structuredClone: 1 argument required, but only 0 present.");
     if (argc > 1 && jv_is_obj(argv[1])) {
         jv t = js_get_c(vm, argv[1], "transfer");
         JCK(vm);
-        if (jv_is_obj(t) && JOBJ(vm, t.a)->cls == JS_CLASS_ARRAY && JOBJ(vm, t.a)->alen > 0)
-            return throw_dom(vm, "Value not transferable", "DataCloneError");   /* nothing is transferable here */
+        if (t.t != JT_UNDEF) {
+            if (!jv_is_obj(t) || !js_is_callable(vm, js_get(vm, t, vm->sym_iterator))) {
+                vm->ctl = CTL_NONE;
+                return js_throw_err(vm, JE_TYPE, "Failed to execute 'structuredClone': transfer in Options cannot be converted to sequence.");
+            }
+            js_iter_values(vm, t, &tl);
+            JCK(vm);
+            n = tl ? JOBJ(vm, tl)->alen : 0;
+        }
     }
-    return js_hist_clone(vm, argv[0]);
+    for (i = 0; i < n; i++) {
+        jv x = js_array_get(vm, tl, i);
+        if (!jv_is_obj(x) || JOBJ(vm, x.a)->cls != JS_CLASS_ABUF) return throw_dom(vm, "Found invalid value in transferList.", "DataCloneError");
+        for (k = 0; k < i; k++)
+            if (js_array_get(vm, tl, k).a == x.a) return throw_dom(vm, "Transfer list contains duplicate ArrayBuffer", "DataCloneError");
+        if (js_abuf_detached(vm, x.a)) return throw_dom(vm, "Cannot transfer object of unsupported type.", "DataCloneError");
+    }
+    g_mn = 0;
+    for (i = 0; i < n; i++) {
+        uint32_t ph = js_abuf_placeholder(vm);
+        if (!ph || memo_add(vm, js_array_get(vm, tl, i).a, ph) != 0) { g_mn = 0; return jv_undef(); }
+    }
+    r = clone_v(vm, argv[0], 0);
+    if (!vm->ctl) {
+        for (i = 0; i < n; i++) js_abuf_move(vm, g_mdst[i], g_msrc[i]);
+    }
+    g_mn = 0;
+    return vm->ctl ? jv_undef() : r;
 }
 
 /* ---- history ---- */

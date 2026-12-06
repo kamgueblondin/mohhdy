@@ -1224,6 +1224,22 @@ class H(http.server.BaseHTTPRequestHandler):
             self._send(200, ("echo114 %s %s" % (self.headers.get("Content-Type"), body.decode("utf-8", "replace"))).encode(),
                        "text/plain")
             return
+        if self.path == "/lot153/echo153":
+            # Lot 153: a fetch with a ReadableStream body arrives as one body
+            self._send(200, ("echo153 %s %s" % (self.headers.get("Content-Type"), body.decode("utf-8", "replace"))).encode(),
+                       "text/plain")
+            return
+        if self.path == "/lot153/unzip153":
+            # Lot 153: the page's CompressionStream('gzip') output, checked
+            # with Python's gzip (another implementation)
+            import gzip as _gzip
+            try:
+                plain = _gzip.decompress(body)
+            except Exception as exc:  # noqa: BLE001 - report any decode error to the page
+                self._send(400, ("bad gzip %s" % exc).encode(), "text/plain")
+                return
+            self._send(200, ("unzip153 %d %s" % (len(plain), plain[:6].decode("utf-8", "replace"))).encode(), "text/plain")
+            return
         if self.path.startswith("/post-redirect"):
             # 303 after a POST: the client follows with a GET
             self.send_response(303)
@@ -1356,6 +1372,20 @@ class H(http.server.BaseHTTPRequestHandler):
                 with open(f, "rb") as fh:
                     self._send(200, fh.read(), "text/html; charset=utf-8")
                 return True
+        if p == "/lot153/app.html":
+            # Lot 153: Request, a stream request body, Compression and
+            # DecompressionStream, iterator helpers, ArrayBuffer transfer
+            # and abort signals in one page script
+            # (tests/fixtures/lot153/app.html, tests/scripts/test_qemu_lot153.py)
+            with open(os.path.join(_ROOT, "tests", "fixtures", "lot153", "app.html"), "rb") as fh:
+                self._send(200, fh.read(), "text/html; charset=utf-8")
+            return True
+        if p == "/lot153/data.gz":
+            # Lot 153: a gzip file (not a Content-Encoding): the page
+            # decompresses it with DecompressionStream('gzip')
+            import gzip as _gzip
+            self._send(200, _gzip.compress(b"mohhdy lot 153 " * 20, mtime=0), "application/gzip")
+            return True
         if p == "/lot152/app.html":
             # Lot 152: Intl zone rule history, generic zone names and
             # public-key SubtleCrypto in one page script

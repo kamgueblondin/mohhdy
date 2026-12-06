@@ -1915,6 +1915,14 @@ qemu-lot151: $(OS_IMAGE) pack-initrd disk
 qemu-lot152: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot152.py
 
+# Lot 153: stream bodies, CompressionStream with the server, iterator
+# helpers, transfer and abort in a page script; gzip in the shell and the
+# file explorer [Zip], with the shared chrome at 2x
+# (tests/scripts/test_qemu_lot153.py)
+.PHONY: qemu-lot153
+qemu-lot153: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot153.py
+
 # Lot 149: CSS-wide keywords on text-align-last, text-justify,
 # list-style-position, text-wrap and line-clamp, plus the
 # list-style-type root default, read with web-inspect

@@ -3,7 +3,7 @@
  * page realm (see wf_jsapi.h for the bounds and what is not there). */
 #include "wf_jsapi.h"
 
-static uint32_t g_p_usp, g_p_fd, g_p_url, g_p_storage, g_p_signal, g_p_ctrl, g_p_domexc;
+static uint32_t g_p_usp, g_p_fd, g_p_url, g_p_storage, g_p_uspit, g_p_fdit;
 
 static int alen(const char *s) { int n = 0; while (s[n]) n++; return n; }
 static uint32_t akey(js_vm_t *vm, const char *s) { return js_intern(vm, s, alen(s)); }
@@ -23,49 +23,10 @@ static int cstr(js_vm_t *vm, uint32_t s, char *out, int cap) {
     return n;
 }
 
-/* ---- DOMException: an Error with a name and a legacy code ---- */
+/* ---- DOMException: wf_jsabort.c (Lot 153, in the engine) ---- */
 
-static int domexc_code(const char *name) {
-    static const struct { const char *n; int c; } t[] = {
-        { "IndexSizeError", 1 }, { "HierarchyRequestError", 3 }, { "WrongDocumentError", 4 },
-        { "InvalidCharacterError", 5 }, { "NotFoundError", 8 }, { "NotSupportedError", 9 },
-        { "InvalidStateError", 11 }, { "SyntaxError", 12 }, { "InvalidModificationError", 13 },
-        { "NamespaceError", 14 }, { "InvalidAccessError", 15 }, { "SecurityError", 18 }, { "NetworkError", 19 },
-        { "AbortError", 20 }, { "URLMismatchError", 21 }, { "QuotaExceededError", 22 }, { "TimeoutError", 23 },
-        { "DataCloneError", 25 }, { 0, 0 } };
-    int i, j;
-    for (i = 0; t[i].n; i++) {
-        for (j = 0; t[i].n[j] && t[i].n[j] == name[j]; j++) {}
-        if (!t[i].n[j] && !name[j]) return t[i].c;
-    }
-    return 0;
-}
-
-static uint32_t domexc_new(js_vm_t *vm, uint32_t msg, uint32_t name) {
-    uint32_t e = js_obj_new(vm, JS_CLASS_ERROR, g_p_domexc);
-    char nb[40];
-    if (!e) return 0;
-    js_define(vm, e, vm->s_message, jv_str(msg ? msg : vm->s_empty), P_HIDDEN);
-    js_define(vm, e, vm->s_name, jv_str(name), P_HIDDEN);
-    cstr(vm, name, nb, (int)sizeof(nb));
-    js_define_c(vm, e, "code", jv_int(domexc_code(nb)), P_HIDDEN);
-    return e;
-}
-
-static uint32_t domexc_c(js_vm_t *vm, const char *msg, const char *name) {
-    return domexc_new(vm, js_str_c(vm, msg), js_str_c(vm, name));
-}
-
-static jv domexc_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
-    uint32_t msg = vm->s_empty, name, e;
-    (void)thisv; (void)magic;
-    if (!vm->in_new) return js_throw_err(vm, JE_TYPE, "Failed to construct 'DOMException': Please use the 'new' operator");
-    if (argc > 0 && argv[0].t != JT_UNDEF) { msg = js_to_string(vm, argv[0]); JCK(vm); }
-    if (argc > 1 && argv[1].t != JT_UNDEF) { name = js_to_string(vm, argv[1]); JCK(vm); }
-    else name = js_str_c(vm, "Error");
-    e = domexc_new(vm, msg, name);
-    return e ? jv_obj(e) : jv_undef();
-}
+static uint32_t domexc_new(js_vm_t *vm, uint32_t msg, uint32_t name) { return js_domexc_new(vm, msg, name); }
+static uint32_t domexc_c(js_vm_t *vm, const char *msg, const char *name) { return js_domexc_c(vm, msg, name); }
 
 /* ---- ordered string pairs (URLSearchParams, FormData) ----
  * hidden "__l": an array of [name, value] arrays */
@@ -93,14 +54,6 @@ static uint32_t pair_value(js_vm_t *vm, uint32_t list, uint32_t i) {
 /* Lot 151: a FormData value is a string or a File */
 static jv pair_valuev(js_vm_t *vm, uint32_t list, uint32_t i) {
     return js_array_get(vm, js_array_get(vm, list, i).a, 1);
-}
-
-/* Lot 151: an array's own iterator (Array.prototype.values), for keys(),
- * values() and entries() */
-static jv array_iter(js_vm_t *vm, uint32_t a) {
-    jv f = js_get_c(vm, jv_obj(a), "values");
-    if (vm->ctl) return jv_undef();
-    return js_call(vm, f, jv_obj(a), 0, 0);
 }
 
 /* drop pairs [i] (keeps the order) */
@@ -299,6 +252,57 @@ static jv fd_value(js_vm_t *vm, jv v, int has_name, jv fname, const char *op) {
 /* magic & 0xff: 0 append, 1 delete, 2 get, 3 getAll, 4 has, 5 set,
  * 6 sort, 7 toString, 8 forEach, 9 keys, 10 values, 11 entries;
  * magic & 0x100: FormData */
+/* ---- Lot 153: the live iterators of URLSearchParams and FormData ----
+ * WebIDL pair iterators: [target, kind (0 keys, 1 values, 2 entries),
+ * index] in the hidden "__it"; next() reads the target's list at the
+ * index as it is now, so pairs added or removed during the iteration
+ * are seen (node's results: not sticky, a pair appended after the end
+ * was reached is still given). */
+
+static jv pair_iter_new(js_vm_t *vm, jv target, int fd, int kind) {
+    uint32_t it = js_obj_new(vm, JS_CLASS_OBJECT, fd ? g_p_fdit : g_p_uspit), st = js_array_new(vm, 3);
+    if (!it || !st) return jv_undef();
+    js_array_push(vm, st, target);
+    js_array_push(vm, st, jv_int(kind));
+    js_array_push(vm, st, jv_int(0));
+    hset(vm, it, "__it", jv_obj(st));
+    return jv_obj(it);
+}
+
+static jv iter_res(js_vm_t *vm, jv v, int done) {
+    uint32_t o = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
+    if (!o) return jv_undef();
+    js_define_c(vm, o, "value", v, P_DEFAULT);
+    js_define_c(vm, o, "done", jv_bool(done), P_DEFAULT);
+    return jv_obj(o);
+}
+
+/* next(); magic 1 for the FormData iterator */
+static jv pair_iter_next(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
+    jv st = jv_undef();
+    uint32_t list, idx, n;
+    int kind;
+    (void)argv; (void)argc;
+    if (is_of(vm, thisv, magic ? g_p_fdit : g_p_uspit)) st = hget(vm, thisv, "__it");
+    if (!jv_is_obj(st)) {
+        if (magic) return js_throw_err(vm, JE_TYPE, "'next' called on an object that does not implement interface FormData Iterator.");
+        return js_throw_err(vm, JE_TYPE, "Value of \"this\" must be of type URLSearchParamsIterator");
+    }
+    list = list_of(vm, js_array_get(vm, st.a, 0), (int)magic);
+    if (!list) return jv_undef();
+    kind = js_to_int32(vm, js_array_get(vm, st.a, 1));
+    idx = (uint32_t)js_to_int32(vm, js_array_get(vm, st.a, 2));
+    n = JOBJ(vm, list)->alen;
+    if (idx >= n) return iter_res(vm, jv_undef(), 1);
+    js_array_set(vm, st.a, 2, jv_int((int32_t)(idx + 1)));
+    if (kind == 0) return iter_res(vm, jv_str(pair_name(vm, list, idx)), 0);
+    if (kind == 1) return iter_res(vm, pair_valuev(vm, list, idx), 0);
+    {
+        uint32_t p = pair_newv(vm, pair_name(vm, list, idx), pair_valuev(vm, list, idx));
+        return p ? iter_res(vm, jv_obj(p), 0) : jv_undef();
+    }
+}
+
 static jv pairs_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
     int fd = (magic & 0x100) != 0, op = (int)(magic & 0xff), changed = 0;
     uint32_t list = list_of(vm, thisv, fd), name = 0, i, n;
@@ -406,19 +410,8 @@ static jv pairs_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
         }
         return jv_undef();
     }
-    case 9: case 10: case 11: {
-        uint32_t a = js_array_new(vm, n ? n : 1);
-        if (!a) return jv_undef();
-        for (i = 0; i < n; i++) {
-            if (op == 9) js_array_push(vm, a, jv_str(pair_name(vm, list, i)));
-            else if (op == 10) js_array_push(vm, a, pair_valuev(vm, list, i));
-            else {
-                uint32_t p = pair_newv(vm, pair_name(vm, list, i), pair_valuev(vm, list, i));
-                if (p) js_array_push(vm, a, jv_obj(p));
-            }
-        }
-        return array_iter(vm, a);          /* Lot 151: an iterator (of a snapshot) */
-    }
+    case 9: case 10: case 11:
+        return pair_iter_new(vm, thisv, fd, op - 9);       /* Lot 153: a live iterator */
     default: return jv_undef();
     }
     if (changed && !fd) {
@@ -1536,133 +1529,15 @@ static jv storage_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) 
     return jv_undef();
 }
 
-/* ---- AbortController / AbortSignal ---- */
+/* ---- AbortController / AbortSignal: wf_jsabort.c (Lot 153, in the engine) ---- */
 
-static uint32_t signal_new(js_vm_t *vm) {
-    uint32_t s = js_obj_new(vm, JS_CLASS_OBJECT, g_p_signal), l = js_array_new(vm, 2);
-    if (!s || !l) return 0;
-    js_define_c(vm, s, "aborted", jv_bool(0), P_DEFAULT);
-    js_define_c(vm, s, "reason", jv_undef(), P_DEFAULT);
-    js_define_c(vm, s, "onabort", jv_null(), P_DEFAULT);
-    hset(vm, s, "__ls", jv_obj(l));
-    return s;
-}
+int js_api_aborted(js_vm_t *vm, jv signal, jv *reason) { return js_signal_aborted(vm, signal, reason); }
 
-static void signal_abort(js_vm_t *vm, uint32_t s, jv reason) {
-    jv l, on;
-    uint32_t ev, i, n;
-    if (js_truthy(vm, js_get_c(vm, jv_obj(s), "aborted"))) return;
-    if (reason.t == JT_UNDEF) {
-        uint32_t e = domexc_c(vm, "signal is aborted without reason", "AbortError");
-        reason = e ? jv_obj(e) : jv_undef();
-    }
-    js_put(vm, jv_obj(s), akey(vm, "aborted"), jv_bool(1));
-    js_put(vm, jv_obj(s), akey(vm, "reason"), reason);
-    ev = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
-    if (!ev) return;
-    js_define_c(vm, ev, "type", jv_str(js_str_c(vm, "abort")), P_DEFAULT);
-    js_define_c(vm, ev, "target", jv_obj(s), P_DEFAULT);
-    js_define_c(vm, ev, "currentTarget", jv_obj(s), P_DEFAULT);
-    l = hget(vm, jv_obj(s), "__ls");
-    n = jv_is_obj(l) ? JOBJ(vm, l.a)->alen : 0;
-    for (i = 0; i < n && !vm->ctl; i++) {
-        jv f = js_array_get(vm, l.a, i), a = jv_obj(ev);
-        if (js_is_callable(vm, f)) js_call(vm, f, jv_obj(s), &a, 1);
-        else if (jv_is_obj(f)) {
-            jv h = js_get_c(vm, f, "handleEvent");
-            if (!vm->ctl && js_is_callable(vm, h)) js_call(vm, h, f, &a, 1);
-        }
-    }
-    on = js_get_c(vm, jv_obj(s), "onabort");      /* the handler after the listeners */
-    if (!vm->ctl && js_is_callable(vm, on)) {
-        jv a = jv_obj(ev);
-        js_call(vm, on, jv_obj(s), &a, 1);
-    }
-}
-
-int js_api_aborted(js_vm_t *vm, jv signal, jv *reason) {
-    if (!is_of(vm, signal, g_p_signal)) return 0;
-    if (!js_truthy(vm, js_get_c(vm, signal, "aborted"))) return 0;
-    *reason = js_get_c(vm, signal, "reason");
-    return 1;
-}
-
-/* 0 addEventListener, 1 removeEventListener, 2 throwIfAborted */
-static jv signal_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
-    jv l;
-    if (!is_of(vm, thisv, g_p_signal)) return js_throw_err(vm, JE_TYPE, "Illegal invocation: not an AbortSignal");
-    if (magic == 2) {
-        if (js_truthy(vm, js_get_c(vm, thisv, "aborted"))) return js_throw(vm, js_get_c(vm, thisv, "reason"));
-        return jv_undef();
-    }
-    l = hget(vm, thisv, "__ls");
-    if (!jv_is_obj(l)) return jv_undef();
-    {
-        uint32_t t = js_to_string(vm, JARG(0)), i, n = JOBJ(vm, l.a)->alen;
-        jv f = JARG(1);
-        JCK(vm);
-        if (JSTR(vm, t)->len != 5 || JSTR(vm, t)->s[0] != 'a' || JSTR(vm, t)->s[1] != 'b') return jv_undef();   /* only "abort" */
-        if (!jv_is_obj(f)) return jv_undef();
-        for (i = 0; i < n; i++) {
-            if (js_strict_eq(vm, js_array_get(vm, l.a, i), f)) {
-                if (magic == 1) list_remove(vm, l.a, i);
-                return jv_undef();
-            }
-        }
-        if (magic == 0) js_array_push(vm, l.a, f);
-    }
-    (void)argc;
-    return jv_undef();
-}
-
-/* AbortController (magic 0), its abort (1), AbortSignal() (2: refused),
- * AbortSignal.abort (3), AbortSignal.any (4) */
-/* Storage and AbortSignal have no public constructor; js_ctor_new gives a
- * native magic 0, so the refusal needs its own function */
+/* Storage has no public constructor; js_ctor_new gives a native magic 0,
+ * so the refusal needs its own function */
 static jv illegal_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
     (void)thisv; (void)argv; (void)argc; (void)magic;
     return js_throw_err(vm, JE_TYPE, "Illegal constructor");
-}
-
-static jv abort_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
-    uint32_t s;
-    switch (magic) {
-    case 0: {
-        uint32_t c;
-        if (!vm->in_new) return js_throw_err(vm, JE_TYPE, "Failed to construct 'AbortController': Please use the 'new' operator");
-        c = js_obj_new(vm, JS_CLASS_OBJECT, g_p_ctrl);
-        s = signal_new(vm);
-        if (!c || !s) return jv_undef();
-        js_define_c(vm, c, "signal", jv_obj(s), P_DEFAULT);
-        return jv_obj(c);
-    }
-    case 1: {
-        jv sg;
-        if (!is_of(vm, thisv, g_p_ctrl)) return js_throw_err(vm, JE_TYPE, "Illegal invocation: not an AbortController");
-        sg = js_get_c(vm, thisv, "signal");
-        JCK(vm);
-        if (is_of(vm, sg, g_p_signal)) signal_abort(vm, sg.a, JARG(0));
-        return jv_undef();
-    }
-    case 3:
-        s = signal_new(vm);
-        if (!s) return jv_undef();
-        signal_abort(vm, s, JARG(0));
-        return jv_obj(s);
-    case 4: {       /* aborted when one of them is already aborted (later aborts are not followed) */
-        uint32_t i, n;
-        jv list = JARG(0), r;
-        s = signal_new(vm);
-        if (!s) return jv_undef();
-        if (!jv_is_obj(list) || !js_is_array(vm, list)) return jv_obj(s);
-        n = JOBJ(vm, list.a)->alen;
-        for (i = 0; i < n; i++) {
-            if (js_api_aborted(vm, js_array_get(vm, list.a, i), &r)) { signal_abort(vm, s, r); break; }
-        }
-        return jv_obj(s);
-    }
-    default: return jv_undef();
-    }
 }
 
 /* ---- setup ---- */
@@ -1703,10 +1578,7 @@ int js_api_init(js_vm_t *vm, const char *page_url) {
     g_p_fd = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
     g_p_url = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
     g_p_storage = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
-    g_p_signal = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
-    g_p_ctrl = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
-    g_p_domexc = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_err[JE_ERROR]);
-    if (!g_p_usp || !g_p_fd || !g_p_url || !g_p_storage || !g_p_signal || !g_p_ctrl || !g_p_domexc) return -1;
+    if (!g_p_usp || !g_p_fd || !g_p_url || !g_p_storage) return -1;
     for (i = 0; pn[i]; i++) {
         js_def_native(vm, g_p_usp, pn[i], pairs_fn, pa[i], (uint32_t)i);
         if (i != 6 && i != 7) js_def_native(vm, g_p_fd, pn[i], pairs_fn, pa[i], 0x100u | (uint32_t)i);
@@ -1714,6 +1586,17 @@ int js_api_init(js_vm_t *vm, const char *page_url) {
     if (accessor(vm, g_p_usp, "size", usp_size, 0, 0) != 0) return -1;
     js_define(vm, g_p_usp, vm->sym_iterator, js_get_c(vm, jv_obj(g_p_usp), "entries"), P_HIDDEN);     /* Lot 151 */
     js_define(vm, g_p_fd, vm->sym_iterator, js_get_c(vm, jv_obj(g_p_fd), "entries"), P_HIDDEN);
+    {
+        /* Lot 153: the iterator prototypes inherit %IteratorPrototype% (wf_jsiter.c) */
+        uint32_t ip = vm->p_iterproto ? vm->p_iterproto : vm->p_object;
+        g_p_uspit = js_obj_new(vm, JS_CLASS_OBJECT, ip);
+        g_p_fdit = js_obj_new(vm, JS_CLASS_OBJECT, ip);
+        if (!g_p_uspit || !g_p_fdit) return -1;
+        js_def_native(vm, g_p_uspit, "next", pair_iter_next, 0, 0);
+        js_def_native(vm, g_p_fdit, "next", pair_iter_next, 0, 1);
+        js_define(vm, g_p_uspit, vm->sym_to_string_tag, jv_str(js_str_c(vm, "URLSearchParams Iterator")), P_CONF);
+        js_define(vm, g_p_fdit, vm->sym_to_string_tag, jv_str(js_str_c(vm, "FormData Iterator")), P_CONF);
+    }
     if (!js_ctor_new(vm, "URLSearchParams", usp_ctor, 0, g_p_usp)) return -1;
     if (!js_ctor_new(vm, "FormData", fd_ctor, 0, g_p_fd)) return -1;
     for (i = 0; ug[i]; i++)
@@ -1735,17 +1618,6 @@ int js_api_init(js_vm_t *vm, const char *page_url) {
     hset(vm, ss, "__a", jv_int(1));
     js_define_c(vm, vm->global, "localStorage", jv_obj(ls), P_HIDDEN);
     js_define_c(vm, vm->global, "sessionStorage", jv_obj(ss), P_HIDDEN);
-    js_def_native(vm, g_p_signal, "addEventListener", signal_fn, 2, 0);
-    js_def_native(vm, g_p_signal, "removeEventListener", signal_fn, 2, 1);
-    js_def_native(vm, g_p_signal, "throwIfAborted", signal_fn, 0, 2);
-    js_def_native(vm, g_p_ctrl, "abort", abort_fn, 0, 1);
-    if (!js_ctor_new(vm, "AbortController", abort_fn, 0, g_p_ctrl)) return -1;
-    c = js_ctor_new(vm, "AbortSignal", illegal_ctor, 0, g_p_signal);
-    if (!c) return -1;
-    js_def_native(vm, c, "abort", abort_fn, 0, 3);
-    js_def_native(vm, c, "any", abort_fn, 1, 4);
-    js_define_c(vm, g_p_domexc, "name", jv_str(js_str_c(vm, "Error")), P_HIDDEN);
-    if (!js_ctor_new(vm, "DOMException", domexc_ctor, 0, g_p_domexc)) return -1;
     /* the storage origin: scheme, host and port of the page */
     g_slot = -1;
     g_origin[0] = 0;
@@ -1790,11 +1662,12 @@ int js_api_platform(js_vm_t *vm, jv v) {
     uint32_t p;
     if (!jv_is_obj(v)) return 0;
     p = JOBJ(vm, v.a)->proto;
-    return p && (p == g_p_usp || p == g_p_fd || p == g_p_url || p == g_p_storage || p == g_p_signal || p == g_p_ctrl);
+    if (JOBJ(vm, v.a)->cls == JS_CLASS_ASIGNAL || JOBJ(vm, v.a)->cls == JS_CLASS_ACTRL) return 1;
+    return p && (p == g_p_usp || p == g_p_fd || p == g_p_url || p == g_p_storage);
 }
 
 /* Lot 115: the prototypes kept here are references the collector must see */
 void js_api_gc_roots(js_vm_t *vm) {
-    const uint32_t r[] = { g_p_usp, g_p_fd, g_p_url, g_p_storage, g_p_signal, g_p_ctrl, g_p_domexc };
+    const uint32_t r[] = { g_p_usp, g_p_fd, g_p_url, g_p_storage, g_p_uspit, g_p_fdit };
     js_gc_scan(vm, r, (uint32_t)sizeof(r));
 }

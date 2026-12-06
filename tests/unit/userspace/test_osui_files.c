@@ -1,6 +1,7 @@
 /* Desktop file explorer model over the shared file library (mock VFS). */
 #include "../../framework/unity.h"
 #include "mockfs.h"
+#include "shell_zip.h"
 #include "osui_files.h"
 
 static osui_files_t F;
@@ -154,6 +155,117 @@ static void test_toolbar_hit(void) {
     TEST_ASSERT_EQUAL(OSUI_FT_INFO, osui_app_tool_hit(osui_files_toolbar, (int)(strstr(osui_files_toolbar, "Infos") - osui_files_toolbar)));
 }
 
+/* Lot 153: [Zip] / z runs the shell's gzip, then gunzip on the .gz */
+static void test_zip_and_unzip(void) {
+    char back[64];
+    mfs_reset();
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL_STRING("notes.txt", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("gzip ok notes.txt.gz 16 -> 41 octets (-156%)", F.status);
+    TEST_ASSERT_EQUAL_STRING("osui files gzip ok notes.txt.gz 16 -> 41 octets (-156%)", F.log);
+    TEST_ASSERT_EQUAL(1, F.n);
+    TEST_ASSERT_EQUAL_STRING("notes.txt.gz", F.ent[F.sel].name);
+    TEST_ASSERT(row_has("notes.txt.gz") >= 2);
+    /* the toolbar button does the same: back to the text */
+    TEST_ASSERT_EQUAL(OSUI_FILES_NONE, osui_files_tool(&F, OSUI_FT_ZIP));
+    TEST_ASSERT_EQUAL_STRING("gunzip ok notes.txt 16 octets", F.status);
+    TEST_ASSERT_EQUAL_STRING("notes.txt", F.ent[F.sel].name);
+    TEST_ASSERT_EQUAL(16, fsops_read(&mfs_io, "/home/notes.txt", back, 64));
+    TEST_ASSERT(memcmp(back, "ligne 1\nligne 2\n", 16) == 0);
+}
+
+static void test_zip_errors(void) {
+    mfs_reset();
+    mfs_add("/home/sub", 1, 0, 0);
+    mfs_add("/home/bad.gz", 0, "nope", 4);
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL_STRING("sub", F.ent[F.sel].name);
+    osui_files_key(&F, 31);                         /* down: bad.gz */
+    TEST_ASSERT_EQUAL_STRING("bad.gz", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("gunzip: bad.gz: pas au format gzip", F.status);
+    TEST_ASSERT(mfs_find("/home/bad.gz") >= 0);
+    /* the read only initrd */
+    osui_files_open(&F, &mfs_io, "/ro");
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("gzip: readme.txt.gz: protege (initrd)", F.status);
+    TEST_ASSERT_EQUAL(OSUI_FT_ZIP, osui_app_tool_hit(osui_files_toolbar, (int)(strstr(osui_files_toolbar, "Zip") - osui_files_toolbar)));
+    /* a directory archive that exists already */
+    mfs_reset();
+    mfs_add("/home/sub", 1, 0, 0);
+    mfs_add("/home/sub.tar.gz", 0, "x", 1);
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL_STRING("sub", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("tar: sub.tar.gz: existe deja", F.status);
+    TEST_ASSERT_EQUAL_STRING("sub", F.ent[F.sel].name);
+}
+
+/* z on a directory: D.tar.gz (the shell's tar -czf); z on the archive
+ * after D is gone: D comes back (tar -xf) and is selected */
+static void test_zip_directory_with_tar(void) {
+    char back[64];
+    mfs_reset();
+    mfs_add("/home/sub", 1, 0, 0);
+    mfs_add("/home/sub/a.txt", 0, "alpha\n", 6);
+    mfs_add("/home/sub/deep", 1, 0, 0);
+    mfs_add("/home/sub/deep/b.txt", 0, "beta\n", 5);
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL_STRING("sub", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL(0, strncmp(F.status, "tar ok sub.tar.gz 4 entrees ", 28));
+    TEST_ASSERT_NOT_NULL(strstr(F.status, "(tar 4096)"));
+    TEST_ASSERT_EQUAL(0, strncmp(F.log, "osui files tar ok sub.tar.gz 4 entrees ", 39));
+    TEST_ASSERT_EQUAL_STRING("sub.tar.gz", F.ent[F.sel].name);
+    TEST_ASSERT(mfs_find("/home/sub/deep/b.txt") >= 0);   /* the source stays */
+    /* remove the directory, then extract it again from the archive */
+    TEST_ASSERT_EQUAL(0, fsops_rm(&mfs_io, "/home/sub/deep/b.txt"));
+    TEST_ASSERT_EQUAL(0, fsops_rmdir(&mfs_io, "/home/sub/deep"));
+    TEST_ASSERT_EQUAL(0, fsops_rm(&mfs_io, "/home/sub/a.txt"));
+    TEST_ASSERT_EQUAL(0, fsops_rmdir(&mfs_io, "/home/sub"));
+    (void)osui_files_refresh(&F);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("tar ok 4 entrees extraites dans /home", F.status);
+    TEST_ASSERT_EQUAL_STRING("osui files tar ok 4 entrees extraites dans /home", F.log);
+    TEST_ASSERT_EQUAL_STRING("sub", F.ent[F.sel].name);
+    TEST_ASSERT_EQUAL(5, fsops_read(&mfs_io, "/home/sub/deep/b.txt", back, 64));
+    TEST_ASSERT(memcmp(back, "beta\n", 5) == 0);
+    /* a second extraction refuses to overwrite (down twice: notes.txt,
+     * then the archive) */
+    osui_files_key(&F, 31);
+    osui_files_key(&F, 31);
+    TEST_ASSERT_EQUAL_STRING("sub.tar.gz", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("tar: sub/deep/b.txt: existe deja", F.status);
+}
+
+static void z_sink(const char *s) { (void)s; }
+
+/* z on a .zip: the shell's unzip into the explorer's directory */
+static void test_zip_unzips_archive(void) {
+    char args[2][128] = {"dd.zip", "dd"};
+    char back[16];
+    mfs_reset();
+    mfs_add("/home/dd", 1, 0, 0);
+    mfs_add("/home/dd/f.txt", 0, "fichier\n", 8);
+    TEST_ASSERT_EQUAL(0, shzip_run(&mfs_io, "/home", SHZIP_ZIP, args, 2, z_sink, z_sink));
+    TEST_ASSERT_EQUAL(0, fsops_rm(&mfs_io, "/home/dd/f.txt"));
+    TEST_ASSERT_EQUAL(0, fsops_rmdir(&mfs_io, "/home/dd"));
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL_STRING("dd.zip", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("unzip ok 2 entrees extraites dans /home", F.status);
+    TEST_ASSERT_EQUAL_STRING("osui files unzip ok 2 entrees extraites dans /home", F.log);
+    TEST_ASSERT_EQUAL_STRING("dd", F.ent[F.sel].name);
+    TEST_ASSERT_EQUAL(8, fsops_read(&mfs_io, "/home/dd/f.txt", back, 16));
+    /* a second time (down: dd/, then dd.zip): nothing overwritten */
+    osui_files_key(&F, 31);
+    TEST_ASSERT_EQUAL_STRING("dd.zip", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');
+    TEST_ASSERT_EQUAL_STRING("unzip: dd/f.txt: existe deja", F.status);
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_browse_and_breadcrumbs);
@@ -162,6 +274,10 @@ int main(void) {
     RUN_TEST(test_read_only_and_info);
     RUN_TEST(test_toolbar_hit);
     RUN_TEST(test_columns_follow_window_width);
+    RUN_TEST(test_zip_and_unzip);
+    RUN_TEST(test_zip_errors);
+    RUN_TEST(test_zip_directory_with_tar);
+    RUN_TEST(test_zip_unzips_archive);
     unity_print_results();
     unity_cleanup();
     return (unity_stats.tests_failed == 0) ? 0 : 1;

@@ -8,12 +8,25 @@
  * (a longer one fails), GET and POST with a string, URLSearchParams
  * (urlencoded) or FormData (multipart, wf_jsapi.c) body, only the
  * Content-Type request header is sent, the answer headers are
- * Content-Type alone, no streams, Blob or ArrayBuffer bodies. A fetch
+ * Content-Type alone (Lot 150-153 added Blob, ArrayBuffer and stream
+ * bodies, below). A fetch
  * signal (AbortSignal) rejects the waiting promise when it aborts.
  * The request is made when fetch() or send() is called; the answer is
  * delivered as a task (a 0 ms timer) after the current script, so
  * .then() handlers and onload run after it, in request order. A
- * synchronous XMLHttpRequest (open(m, u, false)) answers in send(). */
+ * synchronous XMLHttpRequest (open(m, u, false)) answers in send().
+ *
+ * Lot 153: Request (node's checks and messages, the body methods of
+ * Response, clone() as a tee); fetch(input, init) builds a Request
+ * first, so its checks reject the promise (a body with GET or HEAD, a
+ * ReadableStream body without duplex 'half'). A ReadableStream body is
+ * read to its end before the request goes out (the hook takes a whole
+ * body); a stream that errors fails the fetch (TypeError, the error as
+ * its cause). Blob and ArrayBuffer bodies are sent as they are.
+ * Response(blob).body gives one chunk per blob part. Simulated: the
+ * Request fields mode, credentials, cache, redirect, referrer,
+ * integrity and keepalive are kept and shown, the hook ignores them;
+ * still GET and POST only. */
 #ifndef WF_JSNET_H
 #define WF_JSNET_H
 

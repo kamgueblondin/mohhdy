@@ -738,6 +738,14 @@ static jv fn_prototype(js_vm_t *vm, uint32_t f) {
     if (o->cls != JS_CLASS_FUNC) return jv_undef();
     n = JNODE(vm, o->x0);
     if (n->fl & (F_ARROW | F_METHOD)) return jv_undef();
+    if ((n->op & FK_GEN) && !(n->op & FK_ASYNC) && vm->p_gen) {
+        /* Lot 153: a generator function's prototype inherits
+         * %GeneratorPrototype% and has no constructor (ES2025 15.5.4) */
+        p = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_gen);
+        if (!p) return jv_undef();
+        js_define(vm, f, vm->s_prototype, jv_obj(p), P_WRITE);
+        return jv_obj(p);
+    }
     p = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
     if (!p) return jv_undef();
     js_define(vm, p, vm->s_constructor, jv_obj(f), P_HIDDEN);
