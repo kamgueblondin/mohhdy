@@ -1205,7 +1205,7 @@ static int sb_assign(js_vm_t *vm, uint32_t env, uint32_t name, uint32_t rhs_node
         if (p->v.t != JT_STR || p->v.a != old.a) { p->v = old; p->flags &= ~V_SBUILD; }
         return 1;
     }
-    if ((uint8_t)pp->s[0] == 0xED || la == 0 || ps->interned) {
+    if ((uint8_t)pp->s[0] == 0xED || la == 0 || (ps->interned & JS_STR_KIND_MASK)) {
         p->flags &= ~V_SBUILD;
         if (ps->len != la) old = jv_str(js_str_new(vm, ps->s, (int)la));
         v = jv_str(js_str_cat(vm, old.a, piece));
@@ -1222,6 +1222,7 @@ static int sb_assign(js_vm_t *vm, uint32_t env, uint32_t name, uint32_t rhs_node
             ps->s[la + lb] = 0;
             ps->len = la + lb;
             ps->hash = 0;
+            ps->interned = 0;          /* drops the cached UTF-16 facts (wf_jsu16.c) */
             if (vm->u16_str == old.a) { vm->u16_str = 0; vm->u16_unit = 0; vm->u16_byte = 0; }
             vm->sb_appends++;
             *res = old;

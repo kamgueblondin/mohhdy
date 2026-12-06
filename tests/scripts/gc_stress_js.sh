@@ -15,7 +15,10 @@ OUT="$BASE/build/gcstress"
 mkdir -p "$OUT"
 ENGINE="wf_jsnum wf_jsrt wf_jsparse wf_jsrun wf_jslib wf_jslib2 wf_jsre wf_jsco wf_jssym wf_jsweak wf_jsproxy wf_jsu16 wf_jsgc wf_jstyped wf_jstext wf_jsintl wf_jstz wf_jscrypto wf_jsblob wf_jssubtle wf_jsbn wf_jsec wf_jsed wf_jsrsa wf_jsasn1 wf_jsstream wf_jsabort wf_jsiter wf_deflate wf_inflate"
 PAGE="wf_jsdom wf_jsmo wf_entity wf_jsnet wf_jsapi wf_jshist wf_http wf_jsweb umalloc"
-ENGINE_TESTS="test_lot113_js test_lot114_async test_lot115_lang test_lot115_gc test_lot115_weak test_lot115_proxy test_lot115_agen test_lot150_typed test_lot150_text test_lot150_blob test_lot151_stream test_lot152_stream test_lot153_iter test_lot153_abort test_lot153_transfer test_lot153_stream test_lot153_zip test_lot154_gc test_lot154_sb"
+# test_lot115_gc is not here: it counts collections and checks the coroutine
+# bound between runs, which a collection every N allocations changes by
+# design (it runs in make test-all as before).
+ENGINE_TESTS="test_lot113_js test_lot114_async test_lot115_lang test_lot115_weak test_lot115_proxy test_lot115_agen test_lot150_typed test_lot150_text test_lot150_blob test_lot151_stream test_lot152_stream test_lot153_iter test_lot153_abort test_lot153_transfer test_lot153_stream test_lot153_zip test_lot154_gc test_lot154_sb"
 PAGE_TESTS="test_lot114_page test_lot114_api test_lot114_hist test_lot115_compat test_lot150_mo test_lot151_page test_lot152_page test_lot153_page test_lot154_page"
 if [ $# -gt 0 ]; then LIST="$*"; else LIST="$ENGINE_TESTS $PAGE_TESTS"; fi
 fail=0
