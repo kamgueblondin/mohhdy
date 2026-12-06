@@ -2160,6 +2160,15 @@ int js_init(js_vm_t *vm, void *mem, uint32_t size) {
         js_agen_init(vm) != 0 || js_typed_init(vm) != 0 || js_text_init(vm) != 0 ||
         js_intl_init(vm) != 0 || js_crypto_init(vm) != 0 ||
         js_blob_init(vm) != 0 || js_abort_init(vm) != 0 || js_stream_init(vm) != 0) return -1;
+    /* Lot 154: the built-ins are all live; count the script's allocations
+     * from here for the collection inside a run */
+    vm->gc_since = 0;
+#if defined(JS_GC_RUN_STRESS)
+    vm->gc_run_every = JS_GC_RUN_STRESS;      /* tests: collect every N allocations inside runs */
+#endif
+#if defined(JS_GC_RUN_POISON)
+    vm->gc_poison = 1;                        /* tests: freed blocks are overwritten */
+#endif
     return vm->ctl == CTL_ABORT ? -1 : 0;
 }
 

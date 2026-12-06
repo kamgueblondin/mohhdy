@@ -85,6 +85,7 @@ typedef struct {
 #define V_CONST 1u
 #define V_LET   2u
 #define V_TDZ   4u
+#define V_SBUILD 8u   /* Lot 154: the slot alone holds its string, which has room to grow (wf_jsrun.c) */
 enum { E_GLOBAL = 0, E_FUNC, E_ARROW, E_BLOCK, E_CATCH };
 #define E_KIND(k) ((k) & 0xFFu)
 #define E_CAPTURED 0x100u     /* a closure holds it: never recycled */
@@ -214,6 +215,7 @@ enum {
 #define JS_GC_CLASSES 16
 #define JS_GC_MSTACK 512
 #define JS_GC_MIN_STEP (256u * 1024u)
+#define JS_GC_XROOTS 16   /* Lot 154: extra root areas (statics of the parser, JSON, RegExp) */
 
 /* error kinds */
 enum { JE_ERROR = 0, JE_TYPE, JE_RANGE, JE_SYNTAX, JE_REFERENCE, JE_URI, JE_EVAL, JE_COUNT };
@@ -322,6 +324,14 @@ struct js_vm {
     uint32_t gc_weak_cleared;             /* entries dropped in the last run */
     js_gc_roots_fn gc_roots;
     void *gc_roots_ctx;
+    /* Lot 154: collection inside a run (wf_jsgc.c js_gc_run) */
+    uint32_t gc_run_step, gc_run_every, gc_run_count, gc_run_next;
+    int gc_run_off, gc_in;
+    uint32_t gc_inrun_runs, gc_inrun_full;
+    uint32_t sb_appends, sb_grows;        /* Lot 154: string builders (wf_jsrun.c) */
+    const void *gc_xr_p[JS_GC_XROOTS];    /* Lot 154: C statics that hold references during a call */
+    uint32_t gc_xr_n[JS_GC_XROOTS];
+    int gc_nxr, gc_xr_over;
     /* Lot 153: a timer of the host (the page runtime): fn(arg) after ms;
      * 0 when there is none (AbortSignal.timeout then never fires) */
     int (*timer_hook)(js_vm_t *vm, jv fn, jv arg, uint32_t ms);
@@ -355,6 +365,14 @@ int js_gc_busy(const js_vm_t *vm);
 void js_gc_mark_ref(js_vm_t *vm, uint32_t r);
 int js_gc_check(js_vm_t *vm);
 void js_co_gc_scan(js_vm_t *vm, uint32_t c);        /* wf_jsco.c: a JK_CO record */
+void js_co_gc_scan_running(js_vm_t *vm);            /* Lot 154: the stacks below the running coroutines */
+uint32_t js_gc_block_bytes(js_vm_t *vm, uint32_t r); /* Lot 154: the payload size of a block */
+/* Lot 154: a C static that holds references while the code that fills it
+ * allocates (the parser state, JSON.stringify, the RegExp compiler):
+ * scanned by every collection until popped. push returns the mark to give
+ * to pop; past JS_GC_XROOTS areas no collection runs inside the run. */
+int js_gc_root_push(js_vm_t *vm, const void *p, uint32_t bytes);
+void js_gc_root_pop(js_vm_t *vm, int mark);
 void js_abort(js_vm_t *vm, const char *msg);
 uint32_t js_str_new(js_vm_t *vm, const char *s, int len);
 uint32_t js_str_cat(js_vm_t *vm, uint32_t a, uint32_t b);

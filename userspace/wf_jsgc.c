@@ -111,6 +111,27 @@ int js_gc_init(js_vm_t *vm) {
 
 /* ---- allocation ---- */
 
+uint32_t js_gc_run(js_vm_t *vm);
+static void gc_prelude(js_vm_t *vm);
+static void gc_finish(js_vm_t *vm);
+static void scan_xroots(js_vm_t *vm);
+
+/* Lot 154: the allocation volume after which a run collects again: the
+ * configured step, else half the live size (at least JS_GC_MIN_STEP),
+ * and never more than half of the room the last collection left
+ * (gc_run_next), so a loop that keeps little alive collects before the
+ * arena is found full */
+static uint32_t run_next(js_vm_t *vm) {
+    uint32_t step = vm->gc_run_step;
+    if (!step) {
+        step = vm->gc_live / 2u;
+        if (step < JS_GC_MIN_STEP) step = JS_GC_MIN_STEP;
+        if (vm->gc_run_next && step > vm->gc_run_next / 2u) step = vm->gc_run_next / 2u;
+        if (step < 16384u) step = 16384u;
+    }
+    return step;
+}
+
 static void free_push(js_vm_t *vm, uint32_t r, uint32_t bytes) {
     int c = size_class(bytes);
     HDR(vm, r) = ((bytes >> 2) << 8) | H_FREE;
@@ -147,6 +168,7 @@ static uint32_t from_free(js_vm_t *vm, uint32_t n) {
 
 uint32_t js_alloc_k(js_vm_t *vm, uint32_t n, int kind) {
     uint32_t r = 0, i;
+    int tried = 0;
     n = (n + 3u) & ~3u;
     if (!n) n = 4u;
     if (!vm->gc_bits) {
@@ -158,9 +180,25 @@ uint32_t js_alloc_k(js_vm_t *vm, uint32_t n, int kind) {
         return r;
     }
     if ((n >> 2) > MAX_WORDS) goto full;
+    /* Lot 154: inside a run, collect at this safe point when enough was
+     * allocated (or every gc_run_every allocations in the stress mode) */
+    if (vm->gc_hold && !vm->gc_in && !vm->gc_run_off && !vm->gc_off) {
+        if (vm->gc_since >= run_next(vm) || (vm->gc_run_every && ++vm->gc_run_count >= vm->gc_run_every)) {
+            vm->gc_run_count = 0;
+            js_gc_run(vm);
+        }
+    }
+retry:
     if (vm->gc_free_bytes >= n) r = from_free(vm, n);
     if (!r) {
-        if (n + 4u > vm->limit || vm->top > vm->limit - n - 4u) goto full;
+        if (n + 4u > vm->limit || vm->top > vm->limit - n - 4u) {
+            /* the arena looks full: collect inside the run, then retry once */
+            if (!tried && vm->gc_hold && !vm->gc_in && !vm->gc_run_off && !vm->gc_off) {
+                tried = 1;
+                if (js_gc_run(vm)) { vm->gc_inrun_full++; goto retry; }
+            }
+            goto full;
+        }
         r = vm->top + 4u;
         vm->top += n + 4u;
         HDR(vm, r) = (n >> 2) << 8;
@@ -429,9 +467,67 @@ static void scan_vm(js_vm_t *vm) {
 int js_gc_busy(const js_vm_t *vm) { return vm->gc_hold > 0 || vm->co_cur != 0; }
 
 uint32_t js_gc(js_vm_t *vm) {
-    int k;
     if (!vm->gc_bits || js_gc_busy(vm)) return 0;
     /* recycled lists: their blocks are garbage, let the sweep take them */
+    gc_prelude(vm);
+    scan_vm(vm);
+    drain(vm);
+    if (vm->gc_roots) vm->gc_roots(vm, vm->gc_roots_ctx);
+    drain(vm);
+    scan_xroots(vm);
+    gc_finish(vm);
+    return vm->gc_freed_last;
+}
+
+/* Lot 154: a collection inside a running script.
+ *
+ * Why it is safe. Blocks never move, so every offset and pointer the C
+ * code holds stays valid; the only question is which blocks are live.
+ * While a script runs, a live block is reached from the js_gc roots or
+ * from a C local of a frame between the host's call and this point. All
+ * those frames are on the realm's private stack (on_stack moves there)
+ * or on coroutine stacks (blocks of the arena), never on the host's own
+ * stack, except the argument array the host gave js_call_value. So the
+ * extra roots are:
+ *  - the callee-saved registers (ebx, esi, edi, ebp), stored here into
+ *    a local; the caller-saved ones are dead or saved by their callers;
+ *  - the current stack from the stack pointer up to its top (the
+ *    private stack, or the running coroutine's stack);
+ *  - for every running coroutine (co_cur and its resumers), the frames
+ *    of the stack it was resumed from, above the saved stack pointer
+ *    (wf_jsco.c js_co_gc_scan_running), registers included since the
+ *    switch pushes them first;
+ *  - vm->run_argv[0..run_argc), the host's arguments.
+ * Every word there is a candidate as an offset and as a pointer (mem +
+ * offset), the same conservative test as for coroutine stacks: a stale
+ * word can keep garbage alive, never free a live block.
+ *
+ * What the engine must not do (and does not): keep a reference only in
+ * a form the scan cannot see (shifted, xored, or one byte past a block
+ * end as the only copy), or keep one in a C static the host roots do not
+ * report while it allocates.
+ *
+ * Bounds: no memory beyond js_gc's; the scanned stack is at most
+ * JS_STACK_SIZE plus JS_CO_MAX coroutine stacks. Not on hosts other than
+ * i386 (no private stack there): js_gc_run then returns 0. */
+#if defined(__i386__)
+static uint32_t current_sp(uint32_t *regs) {
+    uint32_t sp;
+    __asm__ volatile(
+        "movl %%ebx, 0(%1)\n\t"
+        "movl %%esi, 4(%1)\n\t"
+        "movl %%edi, 8(%1)\n\t"
+        "movl %%ebp, 12(%1)\n\t"
+        "movl %%esp, %0\n\t"
+        : "=r"(sp)
+        : "r"(regs)
+        : "memory");
+    return sp;
+}
+#endif
+
+static void gc_prelude(js_vm_t *vm) {
+    int k;
     vm->free_env = 0;
     for (k = 0; k < 8; k++) vm->free_vars[k] = 0;
     vm->rec_free = 0;
@@ -445,16 +541,99 @@ uint32_t js_gc(js_vm_t *vm) {
     vm->gc_last = 0;
     vm->gc_last_end = 0;
     vm->gc_nweak = 0;
-    scan_vm(vm);
-    drain(vm);
-    if (vm->gc_roots) vm->gc_roots(vm, vm->gc_roots_ctx);
+}
+
+static void gc_finish(js_vm_t *vm) {
     drain(vm);
     rescan(vm);
     weak_settle(vm);
     sweep(vm);
     vm->gc_runs++;
     vm->gc_since = 0;
-    return vm->gc_freed_last;
+    vm->gc_run_next = js_mem_free(vm);
+}
+
+uint32_t js_gc_run(js_vm_t *vm) {
+#if defined(__i386__)
+    volatile uint32_t regs[4];
+    uint32_t sp, lo, hi, i;
+    if (!vm->gc_bits || vm->gc_in || !vm->gc_hold || vm->gc_off || vm->gc_run_off) return 0;
+    if (!vm->stack_top || !vm->stack_base) return 0;
+    sp = current_sp((uint32_t *)regs);
+    lo = (uint32_t)(unsigned long)vm->stack_base;
+    hi = (uint32_t)(unsigned long)vm->stack_top;
+    if (sp < lo || sp >= hi) return 0;          /* not on a stack the realm knows */
+    if (vm->gc_xr_over) return 0;               /* an extra root could not be recorded */
+    vm->gc_in = 1;
+    gc_prelude(vm);
+    scan_vm(vm);
+    drain(vm);
+    if (vm->gc_roots) vm->gc_roots(vm, vm->gc_roots_ctx);
+    drain(vm);
+    vm->gc_last = 0;
+    vm->gc_last_end = 0;
+    js_gc_scan(vm, (const void *)regs, (uint32_t)sizeof(regs));
+    js_gc_scan(vm, (const void *)(unsigned long)sp, hi - sp);
+    drain(vm);
+    js_co_gc_scan_running(vm);
+    drain(vm);
+    scan_xroots(vm);
+    if (vm->run_argv && vm->run_argc > 0) {
+        for (i = 0; i < (uint32_t)vm->run_argc && i < 4096u; i++) {
+            vm->gc_last = 0;
+            vm->gc_last_end = 0;
+            scan_jv(vm, &vm->run_argv[i]);
+        }
+    }
+    gc_finish(vm);
+    vm->gc_inrun_runs++;
+    vm->gc_in = 0;
+    return vm->gc_freed_last ? vm->gc_freed_last : 1u;
+#else
+    (void)vm;
+    return 0;
+#endif
+}
+
+int js_gc_root_push(js_vm_t *vm, const void *p, uint32_t bytes) {
+    int mark = vm->gc_nxr;
+    if (vm->gc_nxr < JS_GC_XROOTS) {
+        vm->gc_xr_p[vm->gc_nxr] = p;
+        vm->gc_xr_n[vm->gc_nxr] = bytes;
+    } else {
+        vm->gc_xr_over++;
+    }
+    vm->gc_nxr++;
+    return mark;
+}
+
+void js_gc_root_pop(js_vm_t *vm, int mark) {
+    while (vm->gc_nxr > mark) {
+        vm->gc_nxr--;
+        if (vm->gc_nxr >= JS_GC_XROOTS && vm->gc_xr_over) vm->gc_xr_over--;
+    }
+}
+
+static void scan_xroots(js_vm_t *vm) {
+    int i;
+    for (i = 0; i < vm->gc_nxr && i < JS_GC_XROOTS; i++) {
+        vm->gc_last = 0;
+        vm->gc_last_end = 0;
+        js_gc_scan(vm, vm->gc_xr_p[i], vm->gc_xr_n[i]);
+        drain(vm);
+    }
+}
+
+void js_gc_run_config(js_vm_t *vm, uint32_t step, uint32_t every, int off) {
+    vm->gc_run_step = step;
+    vm->gc_run_every = every;
+    vm->gc_run_count = 0;
+    vm->gc_run_off = off;
+}
+
+uint32_t js_gc_block_bytes(js_vm_t *vm, uint32_t r) {
+    if (!vm->gc_bits || r < vm->gc_heap_lo + 4u || r >= vm->top) return 0;
+    return H_WORDS(HDR(vm, r)) << 2;
 }
 
 uint32_t js_mem_free(const js_vm_t *vm) { return vm->limit - vm->top + vm->gc_free_bytes; }
@@ -491,6 +670,10 @@ void js_gc_stats(const js_vm_t *vm, js_gc_stats_t *st) {
     st->free_bytes = js_mem_free(vm);
     st->top = vm->top;
     st->bitmap = vm->gc_bitmap_bytes;
+    st->inrun_runs = vm->gc_inrun_runs;
+    st->inrun_full = vm->gc_inrun_full;
+    st->sb_appends = vm->sb_appends;
+    st->sb_grows = vm->sb_grows;
 }
 
 /* a heap walk for the tests: -1 when a header or the bitmap is wrong */

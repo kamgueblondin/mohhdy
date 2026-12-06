@@ -608,7 +608,18 @@ static void prescan(rc_t *c) {
     total_groups = g;
 }
 
+static uint32_t compile_rc(js_vm_t *vm, const char *src, int len, uint32_t flags, const char **err);
+
+/* Lot 154: the compiler state is a static that keeps group names (arena
+ * strings) while the compiler allocates: an extra root meanwhile */
 static uint32_t compile(js_vm_t *vm, const char *src, int len, uint32_t flags, const char **err) {
+    int mark = js_gc_root_push(vm, &g_rc, (uint32_t)sizeof(g_rc));
+    uint32_t r = compile_rc(vm, src, len, flags, err);
+    js_gc_root_pop(vm, mark);
+    return r;
+}
+
+static uint32_t compile_rc(js_vm_t *vm, const char *src, int len, uint32_t flags, const char **err) {
     rc_t *c = &g_rc;
     uint32_t pref, code;
     re_prog_t *p;

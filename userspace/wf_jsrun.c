@@ -105,7 +105,30 @@ static js_prop_t *env_own(js_vm_t *vm, uint32_t env, uint32_t name) {
     uint32_t i;
     if (!e->vars) return 0;
     v = (js_prop_t *)JPTR(vm, e->vars);
-    for (i = 0; i < e->n; i++) if (v[i].key == name) return &v[i];
+    for (i = 0; i < e->n; i++) {
+        if (v[i].key == name) {
+            /* Lot 154: any access but the builder's own lets the string
+             * out of the slot: it may no longer grow in place */
+            v[i].flags &= ~V_SBUILD;
+            return &v[i];
+        }
+    }
+    return 0;
+}
+
+/* Lot 154: the slot of name without letting its string out (the builder) */
+static js_prop_t *env_slot_raw(js_vm_t *vm, uint32_t env, uint32_t name, int *global) {
+    uint32_t e = env, i;
+    *global = 0;
+    while (e) {
+        js_env_t *ee = JENV(vm, e);
+        if (ee->vars) {
+            js_prop_t *v = (js_prop_t *)JPTR(vm, ee->vars);
+            for (i = 0; i < ee->n; i++) if (v[i].key == name) return &v[i];
+        }
+        e = ee->parent;
+    }
+    *global = 1;
     return 0;
 }
 
@@ -1112,6 +1135,141 @@ static jv eval_assign(js_vm_t *vm, uint32_t env, uint32_t n) {
     return v;
 }
 
+/* ---- Lot 154: string builders ----
+ *
+ * `s += piece` in a loop used to copy the whole string at every step (a
+ * quadratic volume of garbage that exhausted the arena long before the
+ * result was large). When such an assignment is a statement (its value
+ * is not used, only kept as the completion value), the variable is a
+ * declared binding (not a property of the global object) and both sides
+ * are strings, the new string is made with spare room (twice its length)
+ * and the binding is flagged V_SBUILD: "this slot alone holds the string".
+ * The next `s += piece` statement then appends into the spare room
+ * instead of copying. The flag is cleared by every other access to the
+ * binding (env_own: a read, a typeof, a closure call, an assignment) and
+ * when a for-let scope is copied, so a string that anything else can see
+ * never changes: strings stay immutable for the program. The completion
+ * value is the one exception the program cannot observe while it runs;
+ * the for-update path checks it too. Number, boolean, null and undefined
+ * pieces are converted first (no user code runs); objects take the
+ * normal path. A piece that starts with a low surrogate half (it may
+ * join the previous half, wf_jsu16.c) takes the normal path too.
+ * Bounds: the room is at most 1 MiB beyond the length, and only when the
+ * arena has that much free; otherwise the exact size. */
+#define SB_MIN 64u
+#define SB_MAX_ROOM (1024u * 1024u)
+
+static int sb_piece(js_vm_t *vm, jv rhs, uint32_t *out) {
+    if (rhs.t == JT_STR) { *out = rhs.a; return 1; }
+    if (rhs.t == JT_INT || rhs.t == JT_NUM || rhs.t == JT_BOOL || rhs.t == JT_UNDEF || rhs.t == JT_NULL) {
+        *out = js_to_string(vm, rhs);
+        return !vm->ctl;
+    }
+    return 0;
+}
+
+/* name op= rhs as a statement; 1 when done here (value in *res) */
+static int sb_assign(js_vm_t *vm, uint32_t env, uint32_t name, uint32_t rhs_node, int for_update, jv *res) {
+    js_prop_t *p;
+    jv old, rhs, v;
+    uint32_t piece, la, lb, cap, have, r, i;
+    int global, owned;
+    js_str_t *ps, *pp;
+    p = env_slot_raw(vm, env, name, &global);
+    if (!p || (p->flags & (V_TDZ | V_CONST)) || p->v.t != JT_STR) return 0;
+    old = p->v;
+    owned = (p->flags & V_SBUILD) != 0;
+    la = JSTR(vm, old.a)->len;      /* the value read now: a call in rhs may append to the same block */
+    rhs = ev(vm, env, rhs_node);
+    if (vm->ctl) { *res = jv_undef(); return 1; }
+    if (!sb_piece(vm, rhs, &piece)) {
+        if (vm->ctl) { *res = jv_undef(); return 1; }
+        v = binary(vm, OP_ADD, old, rhs);
+        if (!vm->ctl) assign_var(vm, env, name, v);
+        *res = v;
+        return 1;
+    }
+    p = env_slot_raw(vm, env, name, &global);
+    if (!p || (p->flags & (V_TDZ | V_CONST))) {
+        v = jv_str(js_str_cat(vm, old.a, piece));
+        if (!vm->ctl) assign_var(vm, env, name, v);
+        *res = v;
+        return 1;
+    }
+    ps = JSTR(vm, old.a);
+    pp = JSTR(vm, piece);
+    lb = pp->len;
+    if (ps->len != la) owned = 0;   /* grown meanwhile: copy the prefix we read */
+    if (lb == 0 && ps->len == la) {
+        *res = old;
+        if (p->v.t != JT_STR || p->v.a != old.a) { p->v = old; p->flags &= ~V_SBUILD; }
+        return 1;
+    }
+    if ((uint8_t)pp->s[0] == 0xED || la == 0 || ps->interned) {
+        p->flags &= ~V_SBUILD;
+        if (ps->len != la) old = jv_str(js_str_new(vm, ps->s, (int)la));
+        v = jv_str(js_str_cat(vm, old.a, piece));
+        p = env_slot_raw(vm, env, name, &global);
+        if (p && !vm->ctl) p->v = v;
+        *res = v;
+        return 1;
+    }
+    if (owned && (p->flags & V_SBUILD) && p->v.t == JT_STR && p->v.a == old.a &&
+        !(for_update && vm->completion.t == JT_STR && vm->completion.a == old.a)) {
+        have = js_gc_block_bytes(vm, old.a);
+        if (have >= 13u && have - 13u >= la + lb && la + lb >= la) {
+            for (i = 0; i < lb; i++) ps->s[la + i] = pp->s[i];
+            ps->s[la + lb] = 0;
+            ps->len = la + lb;
+            ps->hash = 0;
+            if (vm->u16_str == old.a) { vm->u16_str = 0; vm->u16_unit = 0; vm->u16_byte = 0; }
+            vm->sb_appends++;
+            *res = old;
+            return 1;
+        }
+    }
+    /* a new block: with room when the string is long enough to be worth it */
+    cap = la + lb;
+    if (cap < la) { js_throw_err(vm, JE_RANGE, "Invalid string length"); *res = jv_undef(); return 1; }
+    if (cap >= SB_MIN) {
+        uint32_t room = cap < SB_MAX_ROOM ? cap : SB_MAX_ROOM;
+        if (js_mem_free(vm) > (cap + room) + (cap + room) / 4u + 65536u) cap += room;
+    }
+    r = js_alloc_k(vm, 12u + cap + 1u, JK_LEAF);
+    if (!r) { *res = jv_undef(); return 1; }
+    ps = JSTR(vm, old.a);
+    pp = JSTR(vm, piece);
+    {
+        js_str_t *pn = JSTR(vm, r);
+        for (i = 0; i < la; i++) pn->s[i] = ps->s[i];
+        for (i = 0; i < lb; i++) pn->s[la + i] = pp->s[i];
+        pn->s[la + lb] = 0;
+        pn->len = la + lb;
+    }
+    p = env_slot_raw(vm, env, name, &global);
+    if (!p) { *res = jv_str(r); assign_var(vm, env, name, *res); return 1; }
+    p->v = jv_str(r);
+    if (cap > la + lb) { p->flags |= V_SBUILD; vm->sb_grows++; }
+    else p->flags &= ~V_SBUILD;
+    *res = jv_str(r);
+    return 1;
+}
+
+/* an assignment statement s += x or s = s + x: the builder when it applies */
+static int sb_stmt(js_vm_t *vm, uint32_t env, uint32_t n, int for_update, jv *res) {
+    js_node_t *as = NODE(n), *t;
+    if (as->k != N_ASSIGN) return 0;
+    t = NODE(as->a);
+    if (t->k != N_IDENT) return 0;
+    if (as->op == OP_ADD_A) return sb_assign(vm, env, t->a, as->b, for_update, res);
+    if (as->op == OP_ASSIGN) {
+        js_node_t *b = NODE(as->b);
+        if (b->k == N_BINARY && b->op == OP_ADD && NODE(b->a)->k == N_IDENT && NODE(b->a)->a == t->a)
+            return sb_assign(vm, env, t->a, b->b, for_update, res);
+    }
+    return 0;
+}
+
 static jv eval_unary(js_vm_t *vm, uint32_t env, uint32_t n) {
     js_node_t *u = NODE(n);
     int op = u->op;
@@ -1416,6 +1574,9 @@ static uint32_t env_copy(js_vm_t *vm, uint32_t src) {
     if (!e) return 0;
     for (i = 0; i < JENV(vm, src)->n; i++) {
         js_prop_t *v = (js_prop_t *)JPTR(vm, JENV(vm, src)->vars) + i;
+        /* Lot 154: two slots now hold the string (a closure may keep the
+         * old scope): neither may grow it in place */
+        v->flags &= ~V_SBUILD;
         if (!js_env_declare(vm, e, v->key, v->v, v->flags)) return 0;
     }
     return e;
@@ -1451,7 +1612,10 @@ static void ex_for(js_vm_t *vm, uint32_t env, uint32_t n, uint32_t label) {
             env_free(vm, loop_env);
             loop_env = c;
         }
-        if (NODE(n)->c) (void)ev(vm, loop_env, NODE(n)->c);
+        if (NODE(n)->c) {
+            jv u;
+            if (!sb_stmt(vm, loop_env, NODE(n)->c, 1, &u)) (void)ev(vm, loop_env, NODE(n)->c);
+        }
     }
     if (per_iter) env_free(vm, loop_env);
 }
@@ -1737,7 +1901,8 @@ static void ex(js_vm_t *vm, uint32_t env, uint32_t n) {
     s = NODE(n);
     switch (s->k) {
     case N_EXPR: {
-        jv v = ev(vm, env, s->a);
+        jv v;
+        if (!sb_stmt(vm, env, s->a, 0, &v)) v = ev(vm, env, s->a);
         if (!vm->ctl) vm->completion = v;
         return;
     }
