@@ -204,9 +204,9 @@ As in mawk, cmd | getline does not count in NR; unlike mawk, the
 command is the whole concatenation on the left of the |.
 
 New module shell_sum.c: md5sum, sha1sum, sha512sum, sha384sum (on the
-SHA-512 code of the TLS stack), cksum (POSIX CRC), expand and unexpand
+SHA-512 code of the TLS stack), b2sum (BLAKE2b-512, RFC 7693), cksum (POSIX CRC), expand and unexpand
 (-t, -i, -a; the GNU unexpand algorithm), base32 (-d, -w).
-test_lot156_sum.c checks digests against Python hashlib and GNU cksum,
+test_lot156_sum.c checks digests against Python hashlib (MD5, SHA-1, BLAKE2b) and GNU cksum,
 expand/unexpand on 400 random lines and base32 at three widths against
 GNU coreutils. QEMU types awk cmd | getline and system(), md5sum,
 sha1sum, base32 and cksum of a file awk wrote.

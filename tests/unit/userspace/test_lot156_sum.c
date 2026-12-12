@@ -432,6 +432,28 @@ static const tabcase_t k_tabs[] = {
     { "  bax    x b\n   \nx\nb    a xa\t\n b\n b\n", 4, "  bax    x b\n   \nx\nb    a xa   \n b\n b\n", "  bax    x b\n   \nx\nb    a xa\t\n b\n b\n", "  bax    x b\n   \nx\nb    a xa\t\n b\n b\n", "  bax\t x b\n   \nx\nb\t a xa\t\n b\n b\n" },
 };
 
+/* BLAKE2b-512 of the same buffers (Python hashlib.blake2b), then 129 bytes */
+static const char *const k_b2[] = {
+    "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce",
+    "f5e25392a404fdde29fff6087777f9087d7c216ad4213030b011c1aabc9c7592ef7b3b8ff318c272a31fe7a827400db89e4932c3cf0808d0cb9388b560336cfe",
+    "60966b79e1a0f31a1ccc5334b8da3ba33e649d16efa5b5f2ec8ce17439aecab4c107f90dfcff30f7d83b31338317e8124823af22239f93f3a087b4af50946e36",
+    "5aeba8733dda63946bf56c7b0d5ef4d20a9fca9c191db8642066eeefb8914fe8660a104721f4504626c35d911c4724354b3e99a7222126aa259398774ca89f69",
+    "d6082b2756b1b45166c1aed472aecfe308cc96cf656a9401044dbe921b86b487813f5cf626ab2d0b9a9302854d83ba1c71651d80fb131f2988b417cdd743115c",
+    "b050c79f922f7cb70ee03f07a97810076596fbc3234a091766b0d438ca47e93b827192ae10417e531027bebb9c1dd8f21ebfc4607adae05d2a999678a9fbe3f8",
+    "f6b39ffe3fb0a3f553198395bc1f40d8ba09124b6d02add0b1ec76a04005a5db6feb1e5a64ca2ff4f87b2f7ca3299d80810b178ca0f89f844365667c1ed84103",
+    "04b017780b3cb020ebb61a0f3310f074dd2a723662ad277e41bea807044914ac8839f3558006d650ac7488f682d74b67dcdf230e739af7542383b6d3db250cd4",
+    "f68d58686a0d4199a1b468a5e081f7eabba94648435042902a40563f83f24358a818d49dec8ad316bca97913899deb1584fcc089aaca074b282ce7c934a6ef04",
+    "f91e563a8a742444fa2892936bbf225298e33e50b02ae4f72f6039856dfa56a4c476cb521b10cd0bc0397195c1eb35c5b31a759e70c8f35ec0a19eccf3912088",
+    "336177c38823ed1e52b4a288e4b7e0fb1ee91f248d96cb5a345a84fa25ac550001ab315cadc3e846235743e07957655834ac67e1d9e1c8f12e1c6b771497d312",
+    "ab3386c09dad58b3d33e4c05b4b0990c8fbcccc384ccdd0ba8884a9552ccf9aa9ca540982bfbf17c71f8686a33b4f01fb4f3051d02e6e7bc4087f80e974836da",
+    "a7b57dba995e20f757a9793ebc8e7cba952c60edddb5bd5e7ffeeb9aa4f36f2cefd66df22deecb664428c45f5cde5756a944f2478efaac33c5faae5683b08f04",
+    "96f3982c627cd99fb8026442d434111f3b4fbe0dcff984fe64941bd6738ffc1f24f16217d316968d273e1a6570f374744014fc719f621fdbc1476f81649e38d5",
+    "1e19becf4c74502f3e74a7747215776cc8759df3a2768d2b976f4826516ddaac4dfc7c62b3a8be1a60146e603d58d520e4ef4acb938164b5f2d1f7631c1a3c30",
+    "1079d462116cd9f7c1f0274d7a28ab71c158b8671522060347d2c99b2428b1772de443895321678f70e98875d26b07d565f13ce5a7dd90c66ae7dc372d021e74",
+    "541dd86368ef2f49387df10db79cd24242f6e88a378e4538a775b1e31c007fbf2bef15a5200b4b2e8b186fcdec33b6885cf4a4aa8b1e3553a6e9ce9cdb072e0e",
+    "614dd1090951e2bc499dcbed1c3704fbff1630704fc116dbc24dcd16620d9949d3d50154a79d5a0aa0d0c30c1122537aa138279875dae3e73361434abf37f38a",
+};
+
 static unsigned char g_data[65536];
 static char g_buf[4096];
 
@@ -449,6 +471,15 @@ static void test_digests_vs_coreutils(void) {
         shsm_hex(d, 20, hex);
         TEST_ASSERT_EQUAL_STRING(k_sums[k].sha1, hex);
         TEST_ASSERT_TRUE(k_sums[k].ck == shsm_cksum(g_data, L));
+    }
+    for (k = 0; k < sizeof(k_b2) / sizeof(k_b2[0]); k++) {
+        unsigned char d[64];
+        char hex[129];
+        int i, L = k < sizeof(k_sums) / sizeof(k_sums[0]) ? k_sums[k].len : 129;
+        for (i = 0; i < L; i++) g_data[i] = (unsigned char)((i * 7 + L * 13) & 255);
+        shsm_blake2b(g_data, L, d);
+        shsm_hex(d, 64, hex);
+        TEST_ASSERT_EQUAL_STRING(k_b2[k], hex);
     }
     {   /* RFC 1321 and FIPS 180 examples */
         unsigned char d[20];
@@ -625,6 +656,8 @@ static void test_commands(void) {
     TEST_ASSERT_EQUAL(0, run(SHSM_SHA384SUM, 1, "a.txt", 0, 0));
     TEST_ASSERT_EQUAL_STRING("cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7  a.txt\n", g_out);
     TEST_ASSERT_EQUAL(6, shsm_lookup("sha512sum"));
+    TEST_ASSERT_EQUAL(0, run(SHSM_B2SUM, 1, "a.txt", 0, 0));
+    TEST_ASSERT_EQUAL_STRING("ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923  a.txt\n", g_out);
     TEST_ASSERT_EQUAL(0, run(SHSM_BASE32, 1, "a.txt", 0, 0));
     TEST_ASSERT_EQUAL_STRING("MFRGG===\n", g_out);
     mfs_add("/w/b.txt", 0, "MFRGG===\n", 9);

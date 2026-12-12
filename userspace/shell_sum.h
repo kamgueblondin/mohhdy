@@ -13,7 +13,8 @@
 #define SHSM_BASE32 5
 #define SHSM_SHA512SUM 6
 #define SHSM_SHA384SUM 7
-#define SHSM_COUNT 8
+#define SHSM_B2SUM 8
+#define SHSM_COUNT 9
 #define SHSM_TAB_MAX 64      /* largest tab width of -t */
 #define SHSM_FILES_MAX 8     /* files of one checksum command */
 
@@ -26,6 +27,8 @@ int shsm_run(const fsops_io_t *io, const char *cwd, int prog, char args[][128], 
 /* digests and the POSIX cksum CRC of a byte buffer */
 void shsm_md5(const unsigned char *p, int n, unsigned char dig[16]);
 void shsm_sha1(const unsigned char *p, int n, unsigned char dig[20]);
+/* BLAKE2b-512 (RFC 7693), unkeyed, as b2sum */
+void shsm_blake2b(const unsigned char *p, int n, unsigned char dig[64]);
 unsigned int shsm_cksum(const unsigned char *p, int n);
 /* hex of n bytes into out (2n + 1 bytes) */
 void shsm_hex(const unsigned char *d, int n, char *out);

@@ -38,7 +38,7 @@
   checked against glibc), sin cos atan2 exp log sqrt rand srand, array
   parameters, length(array), close(), cmd | getline and system()
   through the shared shell path. The shell printf gains %f %e %g. New
-  tools md5sum, sha1sum, sha512sum, sha384sum, cksum, expand, unexpand,
+  tools md5sum, sha1sum, sha512sum, sha384sum, b2sum, cksum, expand, unexpand,
   base32 (shell_sum.c, checked against coreutils). No print | cmd.
 - Premier ecart pour le Lot 157 : pipelines du shell (cmd1 | cmd2) avec
   une entree standard bornee.

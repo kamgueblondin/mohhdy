@@ -14,7 +14,7 @@
 #define MOHHDY_OSUI_PYTHON_FACADE 0
 #define MOHHDY_OSUI_LLM_KIND "stub_echo"
 #define MOHHDY_SHELL_PROMPT "MOHHDY>"
-#define MOHHDY_SHELL_COMMAND_COUNT 549
+#define MOHHDY_SHELL_COMMAND_COUNT 550
 
 static const char * const mohhdy_shell_commands[] = {
     "[",
@@ -57,6 +57,7 @@ static const char * const mohhdy_shell_commands[] = {
     "attach",
     "autofill",
     "awk",
+    "b2sum",
     "base32",
     "base64",
     "basename",
