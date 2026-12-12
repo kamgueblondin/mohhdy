@@ -17,6 +17,7 @@ int shsm_lookup(const char *name) {
     if (!sm_strcmp(name, "cksum")) return SHSM_CKSUM;
     if (!sm_strcmp(name, "expand")) return SHSM_EXPAND;
     if (!sm_strcmp(name, "unexpand")) return SHSM_UNEXPAND;
+    if (!sm_strcmp(name, "base32")) return SHSM_BASE32;
     return -1;
 }
 
@@ -237,6 +238,57 @@ int shsm_unexpand(const char *in, int n, int tab, int all, char *out, int cap) {
     return sb_end(&b);
 }
 
+/* ---- base32 (RFC 4648) ---- */
+static const char k_b32[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+int shsm_b32_encode(const unsigned char *in, int n, int wrap, char *out, int cap) {
+    sb_t b;
+    int i, col = 0;
+    b.p = out; b.cap = cap; b.len = 0; b.over = 0;
+    for (i = 0; i < n; i += 5) {
+        unsigned char g[5] = { 0, 0, 0, 0, 0 };
+        int k, take = n - i < 5 ? n - i : 5, chars;
+        static const int k_chars[6] = { 0, 2, 4, 5, 7, 8 };
+        for (k = 0; k < take; k++) g[k] = in[i + k];
+        chars = k_chars[take];
+        for (k = 0; k < 8; k++) {
+            int bit = k * 5, v;
+            char c;
+            v = ((g[bit / 8] << 8) | (bit / 8 + 1 < 5 ? g[bit / 8 + 1] : 0)) >> (11 - bit % 8);
+            c = k < chars ? k_b32[v & 31] : '=';
+            if (wrap > 0 && col == wrap) { sb_put(&b, '\n'); col = 0; }
+            sb_put(&b, c);
+            col++;
+        }
+    }
+    if (wrap > 0 && b.len > 0) sb_put(&b, '\n');   /* GNU: no newline with -w 0 */
+    return sb_end(&b);
+}
+
+int shsm_b32_decode(const char *in, int n, unsigned char *out, int cap) {
+    unsigned int acc = 0;
+    int bits = 0, len = 0, i, pad = 0;
+    for (i = 0; i < n; i++) {
+        char c = in[i];
+        int v;
+        if (c == '\n' || c == '\r') continue;
+        if (c == '=') { pad = 1; continue; }
+        if (pad) return -1;                       /* data after the padding */
+        if (c >= 'A' && c <= 'Z') v = c - 'A';
+        else if (c >= '2' && c <= '7') v = c - '2' + 26;
+        else return -1;
+        acc = (acc << 5) | (unsigned int)v;
+        bits += 5;
+        if (bits >= 8) {
+            bits -= 8;
+            if (len >= cap) return -1;
+            out[len++] = (unsigned char)(acc >> bits);
+            acc &= (1U << bits) - 1;
+        }
+    }
+    return len;
+}
+
 /* ---- the commands ---- */
 static char g_sm_in[FSOPS_FILE_MAX + 1];
 static char g_sm_out[FSOPS_FILE_MAX * 2 + 2];
@@ -309,6 +361,44 @@ static int run_sums(const fsops_io_t *io, const char *cwd, int prog, char args[]
     return rc;
 }
 
+/* base32 [-d] [-w N] FILE; a decoded text that holds a NUL byte is cut
+ * there when printed (the shell prints C strings) */
+static int run_b32(const fsops_io_t *io, const char *cwd, char args[][128], int argc,
+                   shsm_out_fn out, shsm_out_fn err) {
+    char path[FSOPS_PATH_MAX];
+    int i, dec = 0, wrap = 76, file = -1, n, r;
+    for (i = 0; i < argc; i++) {
+        const char *a = args[i];
+        if (!sm_strcmp(a, "-d")) dec = 1;
+        else if (a[0] == '-' && a[1] == 'w') {
+            const char *v = a[2] ? a + 2 : (i + 1 < argc ? args[++i] : "");
+            int w = 0;
+            if (!*v) { msg3(err, "base32", "-w: largeur manquante", 0); return 1; }
+            for (; *v; v++) {
+                if (*v < '0' || *v > '9' || w > 100000) { msg3(err, "base32", "-w: largeur invalide", 0); return 1; }
+                w = w * 10 + (*v - '0');
+            }
+            wrap = w;
+        } else if (a[0] == '-' && a[1]) { msg3(err, "base32", a, "option inconnue"); return 1; }
+        else if (file < 0) file = i;
+        else { msg3(err, "base32", "un seul fichier", 0); return 1; }
+    }
+    if (file < 0) { msg3(err, "base32", "fichier attendu", 0); return 1; }
+    fsops_resolve(cwd, args[file], path, FSOPS_PATH_MAX);
+    n = fsops_read(io, path, g_sm_in, FSOPS_FILE_MAX);
+    if (n < 0) { msg3(err, "base32", args[file], "introuvable"); return 1; }
+    if (dec) {
+        r = shsm_b32_decode(g_sm_in, n, (unsigned char *)g_sm_out, (int)sizeof(g_sm_out) - 1);
+        if (r < 0) { msg3(err, "base32", args[file], "entree invalide"); return 1; }
+        g_sm_out[r] = 0;
+    } else {
+        r = shsm_b32_encode((const unsigned char *)g_sm_in, n, wrap, g_sm_out, (int)sizeof(g_sm_out));
+        if (r < 0) { msg3(err, "base32", args[file], "sortie trop longue"); return 1; }
+    }
+    out(g_sm_out);
+    return 0;
+}
+
 int shsm_run(const fsops_io_t *io, const char *cwd, int prog, char args[][128], int argc,
              shsm_out_fn out, shsm_out_fn err) {
     const char *cmd = prog == SHSM_EXPAND ? "expand" : "unexpand";
@@ -316,6 +406,7 @@ int shsm_run(const fsops_io_t *io, const char *cwd, int prog, char args[][128], 
     int i, tab = 8, flag = 0, file = -1, n, r;
     if (prog < 0 || prog >= SHSM_COUNT) return 1;
     if (prog <= SHSM_CKSUM) return run_sums(io, cwd, prog, args, argc, out, err);
+    if (prog == SHSM_BASE32) return run_b32(io, cwd, args, argc, out, err);
     for (i = 0; i < argc; i++) {
         const char *a = args[i];
         if (a[0] == '-' && a[1] == 't') {
