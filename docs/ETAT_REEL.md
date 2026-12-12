@@ -25,8 +25,9 @@
   credentials, cache, referrer and keepalive stay simulated (kept, not
   applied).
 - Shell awk: associative arrays (a[k], SUBSEP, in, for-in, delete,
-  split), bounded to 256 elements, host test test_lot156_awk.c checked
-  against mawk. Still integer-only, with no user functions.
+  split; 256 elements) and user functions (recursion, locals, return;
+  16 functions, depth 32). Host test test_lot156_awk.c is checked
+  against mawk. Still integer-only, with no array parameters.
 - GUI: chat, status pane, explorer and full-screen browser pass the
   shared chrome at 2x (q=8): maximize, resize, minimize, restore from
   the dock and close.

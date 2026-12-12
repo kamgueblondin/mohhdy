@@ -11,10 +11,12 @@
  * concatenation, + - * / %, comparisons (numeric when both sides look
  * like numbers, else string), ~ !~, && || !, ?:, and the functions
  * length, substr, index, toupper, tolower. Lot 156: associative arrays
- * (a[k], a[i, j] with SUBSEP, (k) in a, for (k in a), delete, split).
+ * (a[k], a[i, j] with SUBSEP, (k) in a, for (k in a), delete, split)
+ * and user functions (function f(a, b) { return a + b }, recursion,
+ * scalar parameters as locals; 16 functions, depth 32).
  *
  * Simulated / missing (honest): numbers are 32-bit integers (no floating
- * point), no user functions, no getline, no output
+ * point), no array parameters, no getline, no output
  * redirection. Bounds: 64 variables, 256 array elements, SHAWK_STEPS_MAX statements per run,
  * program text 1024 bytes, input FSOPS_FILE_MAX. */
 #ifndef SHELL_AWK_H

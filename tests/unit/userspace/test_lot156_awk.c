@@ -1,4 +1,4 @@
-/* test_lot156_awk.c - Lot 156: awk associative arrays
+/* test_lot156_awk.c - Lot 156: awk associative arrays and user functions
  * (userspace/shell_awk.c): a[k], a[i, j] with SUBSEP, (k) in a,
  * for (k in a), delete a[k] / delete a, split(s, a [, sep]). Every
  * expected output was produced by mawk 1.3.4 on the same program and
@@ -66,6 +66,58 @@ static void test_arrays_vs_mawk(void) {
     }
 }
 
+static const acase_t k_funcs[] = {
+    { "function sq(x) { return x * x } BEGIN { print sq(7), sq(sq(2)) }",
+      "", "49 16\n" },
+    { "function fact(n) { if (n <= 1) return 1; return n * fact(n - 1) } BEGIN { print fact(10) }",
+      "", "3628800\n" },
+    { "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) } BEGIN { print fib(15) }",
+      "", "610\n" },
+    { "function max(a, b) { return a > b ? a : b } { m = max(m, $2) } END { print m }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "35\n" },
+    { "function greet(who) { return \"hi \" who } { print greet($1) }",
+      "ann\nbo\n", "hi ann\nhi bo\n" },
+    { "function loc(a,   tmp) { tmp = a + 1; return tmp } BEGIN { tmp = 5; print loc(1), tmp }",
+      "", "2 5\n" },
+    { "function noret(x) { y = x } BEGIN { r = noret(3); print \"[\" r \"]\", y }",
+      "", "[] 3\n" },
+    { "function setg(v) { g = v; return } BEGIN { setg(9); print g }",
+      "", "9\n" },
+    { "function cnt(s,  n, i) { n = 0; for (i = 1; i <= length(s); i++) if (substr(s, i, 1) == \"a\") n++; return n } { print cnt($0) }",
+      "banana\nxyz\n", "3\n0\n" },
+    { "function early(n,  i) { for (i = 0; i < 100; i++) if (i == n) return i * 10; return -1 } BEGIN { print early(4), early(200) }",
+      "", "40 -1\n" },
+    { "function add(a, b) { return a + b } BEGIN { print add(1), add(2, 3) }",
+      "", "1 5\n" },
+    { "{ print twice($1) } function twice(s) { return s s }",
+      "ab\n", "abab\n" },
+};
+
+/* Lot 156: user functions (scalar parameters are locals, extra
+ * parameters are the usual awk locals, recursion, return without value) */
+static void test_functions_vs_mawk(void) {
+    unsigned k;
+    for (k = 0; k < sizeof(k_funcs) / sizeof(k_funcs[0]); k++) {
+        int rc = shawk_exec(k_funcs[k].prog, 0, k_funcs[k].in, (int)strlen(k_funcs[k].in), g_res, sizeof(g_res), &g_msg);
+        if (rc != 0 || strcmp(g_res, k_funcs[k].want)) printf("func %u: rc %d got [%s] msg %s\n", k, rc, g_res, g_msg ? g_msg : "");
+        TEST_ASSERT_EQUAL(0, rc);
+        TEST_ASSERT_EQUAL_STRING(k_funcs[k].want, g_res);
+    }
+}
+
+static void test_function_errors(void) {
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { print nope(1) }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("fonction non definie", g_msg);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { return 1 }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("return hors d'une fonction", g_msg);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("function f(x) { return 1 } function f(y) { return 2 } BEGIN { }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("fonction definie deux fois", g_msg);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("function r(n) { return r(n + 1) } BEGIN { r(0) }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("appels de fonctions trop profonds (borne 32)", g_msg);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("function f(a) { a[1] = 2 } BEGIN { }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("tableau en parametre non gere", g_msg);
+}
+
 static void test_array_bound(void) {
     TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { for (i = 0; i < 300; i++) a[i] = i }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
     TEST_ASSERT_EQUAL_STRING("tableaux pleins (borne de 256 elements)", g_msg);
@@ -88,6 +140,8 @@ static void test_array_syntax_errors(void) {
 int main(void) {
     unity_init();
     RUN_TEST(test_arrays_vs_mawk);
+    RUN_TEST(test_functions_vs_mawk);
+    RUN_TEST(test_function_errors);
     RUN_TEST(test_array_bound);
     RUN_TEST(test_array_syntax_errors);
     unity_print_results();

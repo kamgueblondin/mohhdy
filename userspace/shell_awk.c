@@ -66,7 +66,8 @@ enum {
     T_DOLLAR, T_ASSIGN, T_ADDA, T_SUBA, T_MULA, T_DIVA, T_MODA, T_INC, T_DEC, T_PLUS, T_MINUS, T_MUL,
     T_DIV, T_MOD, T_LT, T_LE, T_GT, T_GE, T_EQ, T_NE, T_MATCH, T_NOMATCH, T_AND, T_OR, T_NOT,
     T_QUEST, T_COLON,
-    T_LBRACK, T_RBRACK, T_IN, T_DELETE   /* Lot 156: arrays */
+    T_LBRACK, T_RBRACK, T_IN, T_DELETE,  /* Lot 156: arrays */
+    T_FUNCTION, T_RETURN                 /* Lot 156: user functions */
 };
 
 typedef struct { int t; long num; char s[VSTR]; } tok_t;
@@ -101,6 +102,7 @@ static void lex_next(lex_t *L) {
         L->p = p;
         L->prev_value = 1;
         t->t = T_NAME;
+        t->num = *p == '(';     /* Lot 156: name( with no blank: a user function call */
         if (!ak_strcmp(t->s, "BEGIN")) t->t = T_BEGIN;
         else if (!ak_strcmp(t->s, "END")) t->t = T_END;
         else if (!ak_strcmp(t->s, "print")) { t->t = T_PRINT; L->prev_value = 0; }
@@ -111,6 +113,8 @@ static void lex_next(lex_t *L) {
         else if (!ak_strcmp(t->s, "for")) t->t = T_FOR;
         else if (!ak_strcmp(t->s, "next")) t->t = T_NEXT;
         else if (!ak_strcmp(t->s, "exit")) t->t = T_EXIT;
+        else if (!ak_strcmp(t->s, "function") || !ak_strcmp(t->s, "func")) t->t = T_FUNCTION;
+        else if (!ak_strcmp(t->s, "return")) { t->t = T_RETURN; L->prev_value = 0; }
         else if (!ak_strcmp(t->s, "in")) { t->t = T_IN; L->prev_value = 0; }
         else if (!ak_strcmp(t->s, "delete")) { t->t = T_DELETE; L->prev_value = 0; }
         else for (i = 0; i < 6; i++) if (!ak_strcmp(t->s, g_funcs[i])) { t->t = T_FUNC; t->num = i; }
@@ -197,7 +201,8 @@ enum {
     N_NUM, N_STR, N_RE, N_VAR, N_FIELD, N_ASSIGN, N_PREINC, N_POSTINC, N_BIN, N_CONCAT, N_MATCH,
     N_AND, N_OR, N_NOT, N_NEG, N_COND, N_CALL,
     N_PRINT, N_PRINTF, N_IF, N_WHILE, N_FOR, N_BLOCK, N_NEXT, N_EXIT, N_EXPR,
-    N_ELEM, N_IN, N_FORIN, N_DELETE   /* Lot 156: arrays */
+    N_ELEM, N_IN, N_FORIN, N_DELETE,  /* Lot 156: arrays */
+    N_LOCAL, N_UCALL, N_RETURN        /* Lot 156: user functions */
 };
 
 #define NODES_MAX 1024
@@ -224,6 +229,36 @@ static elem_t g_el[SHAWK_ELEMS_MAX];
 static int g_nel;
 static const char *g_rerr;
 static void arr_reset(void) { g_nel = 0; }
+
+/* Lot 156: user functions. Parameters are locals (scalars only: an
+ * array argument is not supported), a frame per call, bounded depth. */
+#define FN_MAX 16
+#define FN_PARAMS 8
+#define FN_DEPTH 32
+typedef struct { char name[32]; int nparams; char params[FN_PARAMS][32]; int body; int defined; } ufn_t;
+static ufn_t g_fn[FN_MAX];
+static int g_nfn;
+static int g_cur_fn = -1;         /* the function being parsed */
+static val_t g_frame[FN_DEPTH][FN_PARAMS];
+static int g_depth;
+static int g_ret;
+static val_t g_retval;
+static int fn_index(const char *name) {
+    int i;
+    for (i = 0; i < g_nfn; i++) if (!ak_strcmp(g_fn[i].name, name)) return i;
+    if (g_nfn >= FN_MAX) return -1;
+    ak_copy(g_fn[g_nfn].name, name, 32);
+    g_fn[g_nfn].nparams = 0;
+    g_fn[g_nfn].body = -1;
+    g_fn[g_nfn].defined = 0;
+    return g_nfn++;
+}
+static int param_index(const char *name) {
+    int i;
+    if (g_cur_fn < 0) return -1;
+    for (i = 0; i < g_fn[g_cur_fn].nparams; i++) if (!ak_strcmp(g_fn[g_cur_fn].params[i], name)) return i;
+    return -1;
+}
 
 typedef struct { int kind; int pattern; int action; } rule_t; /* kind 0 normal, 1 BEGIN, 2 END */
 static rule_t g_rules[32];
@@ -279,7 +314,7 @@ static int p_subscripts(void) {
     return first;
 }
 
-static int is_lvalue(int x) { return g_n[x].k == N_VAR || g_n[x].k == N_FIELD || g_n[x].k == N_ELEM; }
+static int is_lvalue(int x) { return g_n[x].k == N_VAR || g_n[x].k == N_FIELD || g_n[x].k == N_ELEM || g_n[x].k == N_LOCAL; }
 
 static int p_primary(int no_gt) {
     int x;
@@ -324,7 +359,39 @@ static int p_primary(int no_gt) {
         return x;
     }
     case T_NAME: {
-        int v = var_index(g_L.tok.s);
+        int v, pi;
+        if (g_L.tok.num) {
+            /* Lot 156: f(args), a user function (defined before or after) */
+            int f = fn_index(g_L.tok.s), last = -1, nargs = 0;
+            if (f < 0) { g_L.err = "plus de 16 fonctions"; return -1; }
+            x = nnew(N_UCALL); if (x < 0) return -1;
+            g_n[x].num = f;
+            lex_next(&g_L);
+            if (expect(T_LPAREN) < 0) return -1;
+            if (TK != T_RPAREN) {
+                for (;;) {
+                    int e = p_ternary(0);
+                    if (e < 0) return -1;
+                    if (last < 0) g_n[x].a = e; else g_n[last].next = e;
+                    last = e;
+                    nargs++;
+                    if (!accept(T_COMMA)) break;
+                }
+            }
+            if (expect(T_RPAREN) < 0) return -1;
+            if (nargs > FN_PARAMS) { g_L.err = "plus de 8 arguments"; return -1; }
+            g_n[x].c = nargs;
+            return x;
+        }
+        pi = param_index(g_L.tok.s);
+        if (pi >= 0) {
+            x = nnew(N_LOCAL); if (x < 0) return -1;
+            g_n[x].num = pi;
+            lex_next(&g_L);
+            if (TK == T_LBRACK) { g_L.err = "tableau en parametre non gere"; return -1; }
+            return x;
+        }
+        v = var_index(g_L.tok.s);
         if (v < 0) return -1;
         x = nnew(N_VAR); if (x < 0) return -1;
         g_n[x].num = v;
@@ -700,6 +767,13 @@ static int p_stmt(void) {
         g_n[x].a = i; g_n[x].b = c; g_n[x].c = s; g_n[x].d = a;
         return x;
     }
+    case T_RETURN:
+        lex_next(&g_L);
+        if (g_cur_fn < 0) { g_L.err = "return hors d'une fonction"; return -1; }
+        x = nnew(N_RETURN); if (x < 0) return -1;
+        if (TK != T_SEMI && TK != T_NL && TK != T_RBRACE && TK != T_EOF) { g_n[x].a = p_expr(0); if (g_n[x].a < 0) return -1; }
+        if (end_stmt() < 0) return -1;
+        return x;
     case T_DELETE: {
         /* Lot 156: delete a[i] or delete a (every element) */
         int v;
@@ -739,6 +813,7 @@ static int p_stmt(void) {
 static int parse_program(const char *src) {
     g_nn = 0; g_pl = 0; g_nvar = 0; g_nrules = 0;
     arr_reset();
+    g_nfn = 0; g_cur_fn = -1;
     g_L.p = src; g_L.err = 0; g_L.prev_value = 0;
     var_index("NR");
     var_index("NF");
@@ -747,6 +822,35 @@ static int parse_program(const char *src) {
     while (TK != T_EOF) {
         rule_t *r;
         if (g_nrules >= 32) { g_L.err = "plus de 32 regles"; return -1; }
+        if (TK == T_FUNCTION) {
+            /* Lot 156: function NAME(p1, p2) { body } */
+            int f;
+            lex_next(&g_L);
+            if (TK != T_NAME) { g_L.err = "nom de fonction attendu"; return -1; }
+            f = fn_index(g_L.tok.s);
+            if (f < 0) { g_L.err = "plus de 16 fonctions"; return -1; }
+            if (g_fn[f].defined) { g_L.err = "fonction definie deux fois"; return -1; }
+            lex_next(&g_L);
+            if (expect(T_LPAREN) < 0) return -1;
+            g_fn[f].nparams = 0;
+            while (TK == T_NAME) {
+                if (g_fn[f].nparams >= FN_PARAMS) { g_L.err = "plus de 8 parametres"; return -1; }
+                ak_copy(g_fn[f].params[g_fn[f].nparams++], g_L.tok.s, 32);
+                lex_next(&g_L);
+                if (!accept(T_COMMA)) break;
+                skip_only_nl();
+            }
+            if (expect(T_RPAREN) < 0) return -1;
+            skip_only_nl();
+            if (TK != T_LBRACE) { g_L.err = "corps de fonction attendu"; return -1; }
+            g_cur_fn = f;
+            g_fn[f].body = p_block();
+            g_cur_fn = -1;
+            if (g_fn[f].body < 0) return -1;
+            g_fn[f].defined = 1;
+            skip_nl();
+            continue;
+        }
         r = &g_rules[g_nrules];
         r->kind = 0; r->pattern = -1; r->action = -1;
         if (TK == T_BEGIN || TK == T_END) {
@@ -761,6 +865,10 @@ static int parse_program(const char *src) {
         g_nrules++;
         skip_nl();
         if (g_L.err) return -1;
+    }
+    if (!g_L.err) {
+        int f;
+        for (f = 0; f < g_nfn; f++) if (!g_fn[f].defined) { g_L.err = "fonction non definie"; return -1; }
     }
     return g_L.err ? -1 : 0;
 }
@@ -851,6 +959,7 @@ static void set_field(long i, const char *s) {
 }
 
 static void eval(int x, val_t *out);
+static void exec(int x);
 
 static int cmp_vals(const val_t *a, const val_t *b) {
     long na, nb;
@@ -957,6 +1066,7 @@ static long do_split(const char *s, int arr, const char *sep) {
 
 static void assign_to(int target, const val_t *v) {
     if (g_n[target].k == N_VAR) g_var[g_n[target].num] = *v;
+    else if (g_n[target].k == N_LOCAL) { if (g_depth > 0) g_frame[g_depth - 1][g_n[target].num] = *v; }
     else if (g_n[target].k == N_ELEM) {
         char key[SHAWK_KEY_MAX];
         int e;
@@ -1011,6 +1121,24 @@ static void eval(int x, val_t *out) {
     case N_STR: set_str(out, g_pool + n->str); break;
     case N_RE: set_num(out, re_match(g_pool + n->str, g_rec)); break;
     case N_VAR: *out = g_var[n->num]; break;
+    case N_LOCAL: if (g_depth > 0) *out = g_frame[g_depth - 1][n->num]; break;
+    case N_UCALL: {
+        val_t args[FN_PARAMS];
+        int f = (int)n->num, i, e = n->a;
+        for (i = 0; i < FN_PARAMS; i++) set_str(&args[i], "");
+        for (i = 0; e >= 0 && i < FN_PARAMS; i++, e = g_n[e].next) eval(e, &args[i]);
+        if (g_rerr) break;
+        if (g_depth >= FN_DEPTH) { g_rerr = "appels de fonctions trop profonds (borne 32)"; break; }
+        for (i = 0; i < FN_PARAMS; i++) g_frame[g_depth][i] = args[i];
+        g_depth++;
+        g_ret = 0;
+        set_str(&g_retval, "");
+        exec(g_fn[f].body);
+        g_depth--;
+        *out = g_retval;
+        g_ret = 0;
+        break;
+    }
     case N_ELEM: {
         char key[SHAWK_KEY_MAX];
         int e;
@@ -1146,7 +1274,7 @@ static void eval(int x, val_t *out) {
 }
 
 static void exec(int x) {
-    for (; x >= 0 && !g_rerr && !g_exit && !g_next; x = g_n[x].next) {
+    for (; x >= 0 && !g_rerr && !g_exit && !g_next && !g_ret; x = g_n[x].next) {
         node_t *n = &g_n[x];
         val_t v;
         if (++g_steps > SHAWK_STEPS_MAX) { g_rerr = "programme trop long a executer (borne de pas)"; return; }
@@ -1190,7 +1318,7 @@ static void exec(int x) {
                 eval(n->a, &v);
                 if (g_rerr || !vtrue(&v)) break;
                 exec(n->b);
-                if (g_rerr || g_exit || g_next) break;
+                if (g_rerr || g_exit || g_next || g_ret) break;
             }
             break;
         case N_FOR:
@@ -1198,7 +1326,7 @@ static void exec(int x) {
             for (;;) {
                 if (n->b >= 0) { eval(n->b, &v); if (g_rerr || !vtrue(&v)) break; }
                 exec(n->d);
-                if (g_rerr || g_exit || g_next) break;
+                if (g_rerr || g_exit || g_next || g_ret) break;
                 if (n->c >= 0) eval(n->c, &v);
             }
             break;
@@ -1210,7 +1338,7 @@ static void exec(int x) {
                 if (!g_el[idx[q]].used || g_el[idx[q]].arr != (int)n->c) continue;   /* deleted meanwhile */
                 set_str(&g_var[n->num], g_el[idx[q]].key);
                 exec(n->d);
-                if (g_rerr || g_exit || g_next) break;
+                if (g_rerr || g_exit || g_next || g_ret) break;
             }
             break;
         }
@@ -1226,6 +1354,11 @@ static void exec(int x) {
             break;
         case N_BLOCK: exec(n->a); break;
         case N_NEXT: g_next = 1; break;
+        case N_RETURN:
+            if (n->a >= 0) { eval(n->a, &v); g_retval = v; }
+            else set_str(&g_retval, "");
+            g_ret = 1;
+            break;
         case N_EXIT:
             if (n->a >= 0) { eval(n->a, &v); g_exit_code = (int)vnum(&v); }
             g_exit = 1;
@@ -1258,7 +1391,7 @@ int shawk_exec(const char *prog, char fs, const char *in, int n, char *out, int 
     if (cap > 0) out[0] = 0;
     if (parse_program(prog) < 0) { *msg = g_L.err ? g_L.err : E_SYN; return -1; }
     g_fsep = fs;
-    g_steps = 0; g_rerr = 0; g_exit = 0; g_exit_code = 0; g_next = 0;
+    g_steps = 0; g_rerr = 0; g_exit = 0; g_exit_code = 0; g_next = 0; g_depth = 0; g_ret = 0;
     g_rec[0] = 0;
     g_nf = 0;
     set_num(&g_var[0], 0);
