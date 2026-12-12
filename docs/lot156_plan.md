@@ -189,6 +189,28 @@ Host tests: k_float, k_arrparams in test_lot156_awk.c (mawk outputs),
 test_printf_floats in test_lot155_more.c (Python % outputs). QEMU types
 an awk average with printf %.3f %g and a shell printf %.2f %e.
 
+## 10. awk close(), cmd | getline, system(); checksum and tab tools
+
+close(name) writes an output file at once (a later > starts it again,
+as in mawk) and frees its slot, or forgets the getline file so it is
+read again. cmd | getline [var] and system(cmd) run one shell command
+line through handle_line, the one shell code path of console and GUI
+terminal (shell_awk_cmd in shell.c), with the shell's printed text
+captured in a bounded buffer (8 KiB; commands under 120 bytes, a longer
+one is refused, never cut). close(cmd) returns its exit status. These
+commands stay out of the history, window commands (/...) and awk inside
+awk are refused, and output of programs they spawn goes to the console.
+As in mawk, cmd | getline does not count in NR; unlike mawk, the
+command is the whole concatenation on the left of the |.
+
+New module shell_sum.c: md5sum, sha1sum, sha512sum, sha384sum (on the
+SHA-512 code of the TLS stack), cksum (POSIX CRC), expand and unexpand
+(-t, -i, -a; the GNU unexpand algorithm), base32 (-d, -w).
+test_lot156_sum.c checks digests against Python hashlib and GNU cksum,
+expand/unexpand on 400 random lines and base32 at three widths against
+GNU coreutils. QEMU types awk cmd | getline and system(), md5sum,
+sha1sum, base32 and cksum of a file awk wrote.
+
 ## 5. QEMU proof
 
 make qemu-lot156 (tests/scripts/test_qemu_lot156.py, CI job
@@ -199,8 +221,9 @@ of every window type. LOT156_ONLY=shell, atoms or gui runs one step.
 
 ## Not done in Lot 156 (honest list)
 
-- awk has no command pipes (cmd | getline, print | cmd), no close(),
-  no system() and no printf %a. rand is a small LCG, not mawk's
+- awk has no print | cmd (the shell has no pipelines and no stdin for
+  commands) and no printf %a. Programs spawned by cmd | getline or
+  system() print to the console, not into awk. rand is a small LCG, not mawk's
   generator, so rand sequences differ from mawk.
 - The 64 KiB VFS file and archive bounds are unchanged.
 - RequestInit mode, credentials, cache, referrer and keepalive are not
@@ -210,10 +233,11 @@ of every window type. LOT156_ONLY=shell, atoms or gui runs one step.
 
 ## First gap for Lot 157
 
-awk now computes in binary64, but it cannot talk to other commands: no
-cmd | getline, no print | cmd and no close(), so a script cannot read
-the output of ls or date, sort its output with sort, or reread a file
-it wrote. Lot 157 should add bounded command pipes to the shell awk on
-the shared shell code path (one pipe of each kind at a time, output
-captured in a bounded buffer) plus close(), checked against mawk on the
-host and typed in QEMU.
+The shell has no pipelines: cmd1 | cmd2 is not parsed, and no command
+reads a standard input, so tee, print | cmd in awk, sort | uniq -c and
+grep | wc must go through files. Lot 157 should add bounded pipelines
+to the one shell code path (console and GUI terminal): the output of
+each stage captured in a bounded buffer and given to the next stage as
+its input when no file is named, for the text tools first (sort, uniq,
+grep, wc, head, tail, cut, tr, sed, awk), with host tests checked
+against bash and coreutils and typed in QEMU.

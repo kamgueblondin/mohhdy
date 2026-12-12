@@ -36,15 +36,17 @@
   [< file], print > / >> file (4 files of 4 KiB per run), binary64
   numbers (soft-float) with exact printf %f %e %g (shell_awknum.c,
   checked against glibc), sin cos atan2 exp log sqrt rand srand, array
-  parameters and length(array). The shell printf gains %f %e %g. No
-  command pipes and no close() yet.
-- Premier ecart pour le Lot 157 : pipes de commandes dans awk
-  (cmd | getline, print | cmd) et close().
+  parameters, length(array), close(), cmd | getline and system()
+  through the shared shell path. The shell printf gains %f %e %g. New
+  tools md5sum, sha1sum, sha512sum, sha384sum, cksum, expand, unexpand,
+  base32 (shell_sum.c, checked against coreutils). No print | cmd.
+- Premier ecart pour le Lot 157 : pipelines du shell (cmd1 | cmd2) avec
+  une entree standard bornee.
 - GUI: chat, status pane, explorer and full-screen browser pass the
   shared chrome at 2x (q=8): maximize, resize, minimize, restore from
   the dock and close.
 - make qemu-lot156, CI job lot156-atoms-chrome2x. US-031 partial,
-  phase3_complete=false. First gap for Lot 157: awk command pipes (cmd | getline, print | cmd) and close(). Details: docs/lot156_plan.md.
+  phase3_complete=false. First gap for Lot 157: shell pipelines (cmd1 | cmd2) with a bounded stdin buffer, which print | cmd in awk also needs. Details: docs/lot156_plan.md.
 
 ## Lot 155 (network relay ring, shell text and file tools; base 96a774f, PR 314)
 
