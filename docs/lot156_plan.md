@@ -164,6 +164,31 @@ terminal (the shell dispatch).
   with % and a quoted blank, sed -E with capitals and groups, and an
   open quote, all typed key by key.
 
+## 9. awk binary64 numbers, math built-ins, array parameters
+
+awk numbers are IEEE binary64 values computed by the soft-float code of
+wf_jsnum.c (Ring 3 has no FPU use): + - * / % ^ ** and the assignment
+forms, fractions and exponents in the source, and strings converted by
+the longest numeric prefix. Numbers print with OFMT and convert with
+CONVFMT (both %.6g); integral values in [-2^63, 2^64] print exactly, as
+mawk does. New built-ins: sin, cos, atan2, exp, log, sqrt, rand, srand
+(a bounded LCG). printf and sprintf go through shell_awknum.c, an exact
+formatter (bigint decimal expansion, round half to even on the exact
+value) for d i o u x X c s e E f F g G with the flags - + space # 0,
+width, precision and *, bounded to precision 60 and width 200.
+test_lot156_awknum.c compares it with glibc snprintf on fixed vectors
+and 20000 random doubles. The divisions use one divl instruction, so
+the guest needs no libgcc helper.
+
+Arrays can be passed to user functions by reference (a parameter used
+as an array, or given to split, is an array parameter), local arrays
+are freed at return, and length(array) counts elements. The shell
+printf gains %f %e %g %E %G %F and the # flag through the same
+formatter (an argument that is not wholly numeric is an error).
+Host tests: k_float, k_arrparams in test_lot156_awk.c (mawk outputs),
+test_printf_floats in test_lot155_more.c (Python % outputs). QEMU types
+an awk average with printf %.3f %g and a shell printf %.2f %e.
+
 ## 5. QEMU proof
 
 make qemu-lot156 (tests/scripts/test_qemu_lot156.py, CI job
@@ -174,9 +199,9 @@ of every window type. LOT156_ONLY=shell, atoms or gui runs one step.
 
 ## Not done in Lot 156 (honest list)
 
-- awk is still integer-only (no floating point, no printf %f of a
-  fraction), with no array parameters, no command pipes (cmd | getline,
-  print | cmd) and no close().
+- awk has no command pipes (cmd | getline, print | cmd), no close(),
+  no system() and no printf %a. rand is a small LCG, not mawk's
+  generator, so rand sequences differ from mawk.
 - The 64 KiB VFS file and archive bounds are unchanged.
 - RequestInit mode, credentials, cache, referrer and keepalive are not
   applied (see section 2).
@@ -185,8 +210,10 @@ of every window type. LOT156_ONLY=shell, atoms or gui runs one step.
 
 ## First gap for Lot 157
 
-awk numbers are 32-bit integers: 7 / 2 is 3 and there is no %f, so the
-usual averages and ratios of awk scripts give wrong-looking answers.
-Lot 157 should give the shell awk bounded floating point (a freestanding
-double formatter and parser, OFMT/CONVFMT %.6g, printf %f %e %g) with
-tests checked against mawk, and typed in QEMU.
+awk now computes in binary64, but it cannot talk to other commands: no
+cmd | getline, no print | cmd and no close(), so a script cannot read
+the output of ls or date, sort its output with sort, or reread a file
+it wrote. Lot 157 should add bounded command pipes to the shell awk on
+the shared shell code path (one pipe of each kind at a time, output
+captured in a bounded buffer) plus close(), checked against mawk on the
+host and typed in QEMU.

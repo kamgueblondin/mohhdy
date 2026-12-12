@@ -33,15 +33,18 @@
   split; 256 elements) and user functions (recursion, locals, return;
   16 functions, depth 32). Host test test_lot156_awk.c is checked
   against mawk. Also sub, gsub, match, sprintf, int, getline [var]
-  [< file], print > / >> file (4 files of 4 KiB per run). Still
-  integer-only, with no array parameters and no command pipes.
-- Premier ecart pour le Lot 157 : awk en virgule flottante.
+  [< file], print > / >> file (4 files of 4 KiB per run), binary64
+  numbers (soft-float) with exact printf %f %e %g (shell_awknum.c,
+  checked against glibc), sin cos atan2 exp log sqrt rand srand, array
+  parameters and length(array). The shell printf gains %f %e %g. No
+  command pipes and no close() yet.
+- Premier ecart pour le Lot 157 : pipes de commandes dans awk
+  (cmd | getline, print | cmd) et close().
 - GUI: chat, status pane, explorer and full-screen browser pass the
   shared chrome at 2x (q=8): maximize, resize, minimize, restore from
   the dock and close.
 - make qemu-lot156, CI job lot156-atoms-chrome2x. US-031 partial,
-  phase3_complete=false. First gap for Lot 157: pass the redirect mode
-  to the page request hook. Details: docs/lot156_plan.md.
+  phase3_complete=false. First gap for Lot 157: awk command pipes (cmd | getline, print | cmd) and close(). Details: docs/lot156_plan.md.
 
 ## Lot 155 (network relay ring, shell text and file tools; base 96a774f, PR 314)
 
