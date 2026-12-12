@@ -76,6 +76,29 @@ def step_relay_ring(mon, proc, u):
         % (secs, UPLOAD_LIMIT_S, m2.group(0), time.monotonic() - t0))
 
 
+def step_text_tools(mon, proc):
+    """Lot 155 text tools (userspace/shell_text.c, the console and the
+    desktop terminal run the same code)."""
+    lw.run(mon, proc, "mkdir /x155", "mkdir ok", 20)
+    lw.run(mon, proc, "write /x155/a.txt alpha beta gamma", "write ok", 20)
+    lw.run(mon, proc, "write /x155/b.txt alpha beta delta", "write ok", 20)
+    out = lw.run(mon, proc, "diff -u /x155/a.txt /x155/b.txt", "+alpha beta delta", 20)
+    need(out, ["--- /x155/a.txt", "+++ /x155/b.txt", "@@ -1 +1 @@", "-alpha beta gamma"], "diff -u")
+    lw.run(mon, proc, "cmp /x155/a.txt /x155/b.txt", "differ: byte 12, line 1", 20)
+    out = lw.run(mon, proc, "seq -s , 1 2 9", "1,3,5,7,9", 20)
+    lw.run(mon, proc, "tr a-z n-za-m /x155/a.txt", "nycun orgn tnzzn", 20)
+    lw.run(mon, proc, "base64 /x155/a.txt /x155/a.b64", "base64 ok a.b64 ", 20, fail=["[ERROR]"])
+    lw.run(mon, proc, "base64 -d /x155/a.b64 /x155/c.txt", "base64 ok c.txt ", 20, fail=["[ERROR]"])
+    out = lw.run(mon, proc, "sha256sum /x155/a.txt /x155/c.txt", "  /x155/c.txt", 20)
+    sums = re.findall(r"([0-9a-f]{64})  /x155/[ac]\.txt", out)
+    if len(sums) != 2 or sums[0] != sums[1]:
+        raise RuntimeError("sha256sum after a base64 round trip: %r" % sums)
+    lw.run(mon, proc, "xxd -l 5 /x155/a.txt", "00000000: 616c 7068 61", 20)
+    lw.run(mon, proc, "rev /x155/a.txt", "ammag ateb ahpla", 20)
+    lw.run(mon, proc, "cut -d . -f 1 /x155/a.txt", "alpha beta gamma", 20)
+    say("diff -u, cmp, seq, tr (rot13), base64 round trip checked by sha256sum, xxd, rev and cut in the shell")
+
+
 def boot(hp):
     proc, mon, qmp = l88.boot(8, hp)
     try:
@@ -83,6 +106,7 @@ def boot(hp):
         time.sleep(0.5)
         u = "http://10.0.2.2:%d" % hp
         step_relay_ring(mon, proc, u)
+        step_text_tools(mon, proc)
     finally:
         l88.stop(proc, mon, qmp)
         l88.keep_log("qemu-lot155-serial-2x.log")

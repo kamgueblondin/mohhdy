@@ -235,6 +235,10 @@ run_test_body() {
         extra_src="$extra_src $BASE_DIR/userspace/shell_tar.c $BASE_DIR/userspace/shell_zip.c $BASE_DIR/userspace/shell_gzip.c $BASE_DIR/userspace/shell_arcmeta.c $BASE_DIR/userspace/fsops.c $BASE_DIR/userspace/wf_deflate.c $BASE_DIR/userspace/wf_zstream.c $BASE_DIR/userspace/wf_inflate.c"
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
+    if [ "$(basename "$test_file")" = "test_lot155_text.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_text.c $BASE_DIR/userspace/fsops.c $BASE_DIR/userspace/wf_deflate.c $BASE_DIR/userspace/wf_zstream.c $BASE_DIR/userspace/wf_inflate.c $BASE_DIR/kernel/sha256.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
     if [ "$(basename "$test_file")" = "test_lot153_gzip.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_gzip.c $BASE_DIR/userspace/shell_arcmeta.c $BASE_DIR/userspace/fsops.c $BASE_DIR/userspace/wf_deflate.c $BASE_DIR/userspace/wf_zstream.c $BASE_DIR/userspace/wf_inflate.c"
         cflags="$cflags -I$BASE_DIR/userspace"
