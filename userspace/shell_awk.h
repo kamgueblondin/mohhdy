@@ -24,7 +24,9 @@
  * and OFMT, printf %f %e %g %d %x %o %c %s with flags, width, precision
  * and *, sin cos atan2 exp log sqrt rand srand.
  *
- * Simulated / missing (honest): no array parameters, no command pipes
+ * Lot 156: array parameters by reference, local arrays.
+ *
+ * Simulated / missing (honest): no command pipes
  * (cmd | getline, print | cmd), no close(); a division by zero is an
  * error (mawk too); print of inf / nan is the C text, not mawk's. Bounds: 64 variables, 256 array elements, SHAWK_STEPS_MAX statements per run,
  * program text 1024 bytes, input FSOPS_FILE_MAX. */

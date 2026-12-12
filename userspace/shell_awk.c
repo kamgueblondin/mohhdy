@@ -241,15 +241,22 @@ static const char *g_rerr;
 static void arr_reset(void) { g_nel = 0; }
 
 /* Lot 156: user functions. Parameters are locals (scalars only: an
- * array argument is not supported), a frame per call, bounded depth. */
+ * Lot 156: array parameters by reference), a frame per call, bounded depth. */
 #define FN_MAX 16
 #define FN_PARAMS 8
 #define FN_DEPTH 32
-typedef struct { char name[32]; int nparams; char params[FN_PARAMS][32]; int body; int defined; } ufn_t;
+/* Lot 156: parr: bit i set when parameter i is used as an array (then
+ * it is passed by reference, or is a local array when no argument is
+ * given); lo..hi: the nodes of the body (for the propagation of parr
+ * through calls) */
+typedef struct { char name[32]; int nparams; char params[FN_PARAMS][32]; int body; int defined; int parr; int lo, hi; } ufn_t;
 static ufn_t g_fn[FN_MAX];
 static int g_nfn;
 static int g_cur_fn = -1;         /* the function being parsed */
 static val_t g_frame[FN_DEPTH][FN_PARAMS];
+/* Lot 156: the array each parameter of a frame stands for (-1: none) */
+static int g_aref[FN_DEPTH][FN_PARAMS];
+#define AK_LOCAL_ARR(depth, slot) (SHAWK_VARS_MAX + (depth) * FN_PARAMS + (slot))
 static int g_depth;
 static int g_ret;
 static val_t g_retval;
@@ -261,6 +268,8 @@ static int fn_index(const char *name) {
     g_fn[g_nfn].nparams = 0;
     g_fn[g_nfn].body = -1;
     g_fn[g_nfn].defined = 0;
+    g_fn[g_nfn].parr = 0;
+    g_fn[g_nfn].lo = g_fn[g_nfn].hi = 0;
     return g_nfn++;
 }
 static int param_index(const char *name) {
@@ -268,6 +277,16 @@ static int param_index(const char *name) {
     if (g_cur_fn < 0) return -1;
     for (i = 0; i < g_fn[g_cur_fn].nparams; i++) if (!ak_strcmp(g_fn[g_cur_fn].params[i], name)) return i;
     return -1;
+}
+
+/* Lot 156: an array name: a global (its variable index, >= 0) or a
+ * parameter of the function being parsed (-(index + 1)), marked as
+ * used as an array */
+static int var_index(const char *name);
+static int arr_name(const char *name) {
+    int pi = param_index(name);
+    if (pi >= 0) { g_fn[g_cur_fn].parr |= 1 << pi; return -(pi + 1); }
+    return var_index(name);
 }
 
 typedef struct { int kind; int pattern; int action; } rule_t; /* kind 0 normal, 1 BEGIN, 2 END */
@@ -351,8 +370,8 @@ static int p_primary(int no_gt) {
             if (TK != T_IN) { g_L.err = "liste (a, b) hors de in"; return -1; }
             lex_next(&g_L);
             if (TK != T_NAME) { g_L.err = "nom de tableau attendu apres in"; return -1; }
-            v = var_index(g_L.tok.s);
-            if (v < 0) return -1;
+            v = arr_name(g_L.tok.s);
+            if (v < 0 && g_L.err) return -1;
             lex_next(&g_L);
             y = nnew(N_IN); if (y < 0) return -1;
             g_n[y].a = x; g_n[y].num = v;
@@ -420,7 +439,15 @@ static int p_primary(int no_gt) {
             x = nnew(N_LOCAL); if (x < 0) return -1;
             g_n[x].num = pi;
             lex_next(&g_L);
-            if (TK == T_LBRACK) { g_L.err = "tableau en parametre non gere"; return -1; }
+            if (TK == T_LBRACK) {
+                /* Lot 156: p[i] on a parameter: an array parameter */
+                int sb = p_subscripts();
+                if (sb < 0) return -1;
+                g_fn[g_cur_fn].parr |= 1 << pi;
+                g_n[x].k = N_ELEM;
+                g_n[x].num = -(pi + 1);
+                g_n[x].a = sb;
+            }
             return x;
         }
         v = var_index(g_L.tok.s);
@@ -459,6 +486,11 @@ static int p_primary(int no_gt) {
             static const int lo[AK_NFUNCS] = { 0, 2, 2, 1, 1, 2, 1, 2, 2, 2, 1, 1, 1, 2, 1, 1, 1, 0, 0 };
             static const int hi[AK_NFUNCS] = { 1, 3, 2, 1, 1, 3, 16, 3, 3, 2, 1, 1, 1, 2, 1, 1, 1, 0, 1 };
             if (nargs < lo[f] || nargs > hi[f]) { g_L.err = "nombre d'arguments invalide"; return -1; }
+            if (f == 5 && g_cur_fn >= 0) {
+                /* Lot 156: split(s, p) on a parameter makes it an array parameter */
+                int an = g_n[g_n[x].a].next;
+                if (an >= 0 && g_n[an].k == N_LOCAL) g_fn[g_cur_fn].parr |= 1 << g_n[an].num;
+            }
             if (f == 7 || f == 8) {
                 /* sub/gsub: the target (third argument) must be assignable */
                 int tn = g_n[g_n[x].a].next;
@@ -601,8 +633,8 @@ static int p_in(int no_gt) {
         int y, v;
         lex_next(&g_L);
         if (TK != T_NAME) { g_L.err = "nom de tableau attendu apres in"; return -1; }
-        v = var_index(g_L.tok.s);
-        if (v < 0) return -1;
+        v = arr_name(g_L.tok.s);
+        if (v < 0 && g_L.err) return -1;
         lex_next(&g_L);
         y = nnew(N_IN); if (y < 0) return -1;
         g_n[y].a = x; g_n[y].num = v;
@@ -803,20 +835,21 @@ static int p_stmt(void) {
             /* Lot 156: for (key in array) */
             const char *sp = g_L.p;
             tok_t st = g_L.tok;
-            int pv = g_L.prev_value, kv = var_index(g_L.tok.s), av;
+            int pv = g_L.prev_value, kp = param_index(g_L.tok.s), kv = kp >= 0 ? kp : var_index(g_L.tok.s), av;
             if (kv < 0) return -1;
             lex_next(&g_L);
             if (TK == T_IN) {
                 lex_next(&g_L);
                 if (TK != T_NAME) { g_L.err = "nom de tableau attendu apres in"; return -1; }
-                av = var_index(g_L.tok.s);
-                if (av < 0) return -1;
+                av = arr_name(g_L.tok.s);
+                if (av < 0 && g_L.err) return -1;
                 lex_next(&g_L);
                 if (expect(T_RPAREN) < 0) return -1;
                 a = p_simple_or_block();
                 if (a < 0) return -1;
                 x = nnew(N_FORIN); if (x < 0) return -1;
                 g_n[x].num = kv; g_n[x].c = av; g_n[x].d = a;
+                g_n[x].op = kp >= 0;          /* Lot 156: the key is a local */
                 return x;
             }
             g_L.p = sp; g_L.tok = st; g_L.prev_value = pv;
@@ -845,8 +878,8 @@ static int p_stmt(void) {
         int v;
         lex_next(&g_L);
         if (TK != T_NAME) { g_L.err = "nom de tableau attendu apres delete"; return -1; }
-        v = var_index(g_L.tok.s);
-        if (v < 0) return -1;
+        v = arr_name(g_L.tok.s);
+        if (v < 0 && g_L.err) return -1;
         lex_next(&g_L);
         x = nnew(N_DELETE); if (x < 0) return -1;
         g_n[x].num = v;
@@ -914,7 +947,9 @@ static int parse_program(const char *src) {
             skip_only_nl();
             if (TK != T_LBRACE) { g_L.err = "corps de fonction attendu"; return -1; }
             g_cur_fn = f;
+            g_fn[f].lo = g_nn;
             g_fn[f].body = p_block();
+            g_fn[f].hi = g_nn;
             g_cur_fn = -1;
             if (g_fn[f].body < 0) return -1;
             g_fn[f].defined = 1;
@@ -939,6 +974,29 @@ static int parse_program(const char *src) {
     if (!g_L.err) {
         int f;
         for (f = 0; f < g_nfn; f++) if (!g_fn[f].defined) { g_L.err = "fonction non definie"; return -1; }
+        {
+            /* Lot 156: a parameter handed on to an array parameter is an
+             * array parameter too (f(a) { g(a) }); repeat until stable */
+            int changed = 1, guard = 0;
+            while (changed && guard++ < FN_MAX + 1) {
+                changed = 0;
+                for (f = 0; f < g_nfn; f++) {
+                    int x;
+                    for (x = g_fn[f].lo; x < g_fn[f].hi; x++) {
+                        int e, i;
+                        if (g_n[x].k != N_UCALL) continue;
+                        for (e = g_n[x].a, i = 0; e >= 0 && i < FN_PARAMS; e = g_n[e].next, i++) {
+                            int callee = (int)g_n[x].num;
+                            if (g_n[e].k == N_LOCAL && (g_fn[callee].parr & (1 << i)) &&
+                                !(g_fn[f].parr & (1 << g_n[e].num))) {
+                                g_fn[f].parr |= 1 << g_n[e].num;
+                                changed = 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     return g_L.err ? -1 : 0;
 }
@@ -1070,6 +1128,18 @@ static int cmp_vals(const val_t *a, const val_t *b) {
 static void re_arg(int x, char *re) {
     if (g_n[x].k == N_RE) ak_copy(re, g_pool + g_n[x].str, VSTR);
     else { val_t v; eval(x, &v); vstr(&v, re); }
+}
+
+/* Lot 156: the array an array name of a node stands for (see arr_name);
+ * -1 with g_rerr set when a parameter used as an array got a scalar */
+static int arr_id(long aref) {
+    int slot, id;
+    if (aref >= 0) return (int)aref;
+    slot = (int)(-aref - 1);
+    if (g_depth <= 0 || slot >= FN_PARAMS) { g_rerr = "tableau hors d'une fonction"; return -1; }
+    id = g_aref[g_depth - 1][slot];
+    if (id < 0) { g_rerr = "tableau attendu en argument"; return -1; }
+    return id;
 }
 
 static int re_find(const char *re, const char *s, int n, int from, shsed_match_t *m) {
@@ -1206,8 +1276,9 @@ static void assign_to(int target, const val_t *v) {
     else if (g_n[target].k == N_ELEM) {
         char key[SHAWK_KEY_MAX];
         int e;
+        int arr = arr_id(g_n[target].num);
         key_of(g_n[target].a, key);
-        e = g_rerr ? -1 : el_get((int)g_n[target].num, key);
+        e = (g_rerr || arr < 0) ? -1 : el_get(arr, key);
         if (e >= 0) g_el[e].v = *v;
     }
     else {
@@ -1250,17 +1321,43 @@ static void eval(int x, val_t *out) {
     case N_LOCAL: if (g_depth > 0) *out = g_frame[g_depth - 1][n->num]; break;
     case N_UCALL: {
         val_t args[FN_PARAMS];
-        int f = (int)n->num, i, e = n->a;
-        for (i = 0; i < FN_PARAMS; i++) set_str(&args[i], "");
-        for (i = 0; e >= 0 && i < FN_PARAMS; i++, e = g_n[e].next) eval(e, &args[i]);
-        if (g_rerr) break;
+        int refs[FN_PARAMS];
+        int f = (int)n->num, i, e = n->a, pa = g_fn[f].parr;
         if (g_depth >= FN_DEPTH) { g_rerr = "appels de fonctions trop profonds (borne 32)"; break; }
-        for (i = 0; i < FN_PARAMS; i++) g_frame[g_depth][i] = args[i];
+        for (i = 0; i < FN_PARAMS; i++) { set_str(&args[i], ""); refs[i] = -1; }
+        for (i = 0; e >= 0 && i < FN_PARAMS; i++, e = g_n[e].next) {
+            if (pa & (1 << i)) {
+                /* Lot 156: an array argument is passed by reference */
+                if (g_n[e].k == N_VAR) refs[i] = (int)g_n[e].num;
+                else if (g_n[e].k == N_LOCAL && g_depth > 0) {
+                    int r = g_aref[g_depth - 1][g_n[e].num];
+                    if (r < 0) {
+                        /* the caller's own unused local: becomes its local array */
+                        r = AK_LOCAL_ARR(g_depth - 1, (int)g_n[e].num);
+                        g_aref[g_depth - 1][g_n[e].num] = r;
+                    }
+                    refs[i] = r;
+                } else { g_rerr = "tableau attendu en argument"; break; }
+            } else eval(e, &args[i]);
+        }
+        if (g_rerr) break;
+        for (i = 0; i < FN_PARAMS; i++) {
+            g_frame[g_depth][i] = args[i];
+            if ((pa & (1 << i)) && refs[i] < 0) {
+                /* no argument: a local array of this frame, empty */
+                refs[i] = AK_LOCAL_ARR(g_depth, i);
+                el_clear(refs[i]);
+            }
+            g_aref[g_depth][i] = refs[i];
+        }
         g_depth++;
         g_ret = 0;
         set_str(&g_retval, "");
         exec(g_fn[f].body);
         g_depth--;
+        /* Lot 156: the local arrays of the frame go away with it */
+        for (i = 0; i < FN_PARAMS; i++)
+            if (g_aref[g_depth][i] == AK_LOCAL_ARR(g_depth, i)) el_clear(g_aref[g_depth][i]);
         *out = g_retval;
         g_ret = 0;
         break;
@@ -1268,15 +1365,17 @@ static void eval(int x, val_t *out) {
     case N_ELEM: {
         char key[SHAWK_KEY_MAX];
         int e;
+        int arr = arr_id(n->num);
         key_of(n->a, key);
-        e = g_rerr ? -1 : el_get((int)n->num, key);
+        e = (g_rerr || arr < 0) ? -1 : el_get(arr, key);
         if (e >= 0) *out = g_el[e].v;
         break;
     }
     case N_IN: {
         char key[SHAWK_KEY_MAX];
+        int arr = arr_id(n->num);
         key_of(n->a, key);
-        set_num(out, el_find((int)n->num, key) >= 0);
+        set_num(out, arr >= 0 && el_find(arr, key) >= 0);
         break;
     }
     case N_FIELD: eval(n->a, &a); get_field(vint(&a), out); break;
@@ -1344,10 +1443,13 @@ static void eval(int x, val_t *out) {
             char sep[VSTR];
             eval(n->a, &a);
             vstr(&a, s);
-            if (g_n[an].k != N_VAR) { g_rerr = "split: le deuxieme argument doit etre un tableau"; break; }
+            int arr;
+            if (g_n[an].k != N_VAR && g_n[an].k != N_LOCAL) { g_rerr = "split: le deuxieme argument doit etre un tableau"; break; }
+            arr = arr_id(g_n[an].k == N_VAR ? g_n[an].num : -(g_n[an].num + 1));
+            if (arr < 0) break;
             if (sn >= 0) { eval(sn, &b); vstr(&b, sep); }
             else { sep[0] = g_fsep; sep[1] = 0; }
-            set_num(out, do_split(s, (int)g_n[an].num, sep));
+            set_num(out, do_split(s, arr, sep));
             break;
         }
         if (f == 6) {
@@ -1668,26 +1770,31 @@ static void exec_one(int x) {
             break;
         case N_FORIN: {
             /* Lot 156: the keys present when the loop starts, in creation order */
-            int idx[SHAWK_ELEMS_MAX], cnt = 0, q;
-            for (q = 0; q < g_nel; q++) if (g_el[q].used && g_el[q].arr == (int)n->c) idx[cnt++] = q;
+            int idx[SHAWK_ELEMS_MAX], cnt = 0, q, arr = arr_id(n->c);
+            if (arr < 0) break;
+            for (q = 0; q < g_nel; q++) if (g_el[q].used && g_el[q].arr == arr) idx[cnt++] = q;
             for (q = 0; q < cnt; q++) {
-                if (!g_el[idx[q]].used || g_el[idx[q]].arr != (int)n->c) continue;   /* deleted meanwhile */
-                set_str(&g_var[n->num], g_el[idx[q]].key);
+                if (!g_el[idx[q]].used || g_el[idx[q]].arr != arr) continue;   /* deleted meanwhile */
+                if (n->op) { if (g_depth > 0) set_str(&g_frame[g_depth - 1][n->num], g_el[idx[q]].key); }
+                else set_str(&g_var[n->num], g_el[idx[q]].key);
                 exec(n->d);
                 if (g_rerr || g_exit || g_next || g_ret) break;
             }
             break;
         }
-        case N_DELETE:
-            if (n->a < 0) el_clear((int)n->num);
+        case N_DELETE: {
+            int arr = arr_id(n->num);
+            if (arr < 0) break;
+            if (n->a < 0) el_clear(arr);
             else {
                 char key[SHAWK_KEY_MAX];
                 int e;
                 key_of(n->a, key);
-                e = el_find((int)n->num, key);
+                e = el_find(arr, key);
                 if (e >= 0) g_el[e].used = 0;
             }
             break;
+        }
         case N_BLOCK: exec(n->a); break;
         case N_NEXT: g_next = 1; break;
         case N_RETURN:

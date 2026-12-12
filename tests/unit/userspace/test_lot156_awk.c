@@ -114,8 +114,9 @@ static void test_function_errors(void) {
     TEST_ASSERT_EQUAL_STRING("fonction definie deux fois", g_msg);
     TEST_ASSERT_EQUAL(-1, shawk_exec("function r(n) { return r(n + 1) } BEGIN { r(0) }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
     TEST_ASSERT_EQUAL_STRING("appels de fonctions trop profonds (borne 32)", g_msg);
-    TEST_ASSERT_EQUAL(-1, shawk_exec("function f(a) { a[1] = 2 } BEGIN { }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
-    TEST_ASSERT_EQUAL_STRING("tableau en parametre non gere", g_msg);
+    /* Lot 156: array parameters are supported; a scalar given to one is an error */
+    TEST_ASSERT_EQUAL(-1, shawk_exec("function f(a) { a[1] = 2 } BEGIN { f(3) }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("tableau attendu en argument", g_msg);
 }
 
 static void test_array_bound(void) {
@@ -467,6 +468,57 @@ static void test_float_extras(void) {
     TEST_ASSERT_EQUAL_STRING("0 1\n", g_res);
 }
 
+/* Lot 156: array parameters (by reference), local arrays (an array
+ * parameter given no argument, empty at each call), arrays handed on
+ * through two calls, recursion with an array; outputs from mawk 1.3.4 */
+static const acase_t k_arrparams[] = {
+    { "function fill(a, n,   i) { for (i = 1; i <= n; i++) a[i] = i * i } BEGIN { fill(sq, 4); print sq[1], sq[2], sq[3], sq[4] }",
+      "", "1 4 9 16\n" },
+    { "function sum(a,   k, s) { for (k in a) s += a[k]; return s } { t[NR] = $2 } END { print sum(t) }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "90\n" },
+    { "function count(a, key) { return (key in a) } BEGIN { m[\"x\"] = 1; print count(m, \"x\"), count(m, \"y\") }",
+      "", "1 0\n" },
+    { "function clear(a) { delete a } BEGIN { z[1] = 1; z[2] = 2; clear(z); n = 0; for (k in z) n++; print n }",
+      "", "0\n" },
+    { "function wipe(a, k) { delete a[k] } BEGIN { z[1] = 1; z[2] = 2; wipe(z, 1); print (1 in z), (2 in z) }",
+      "", "0 1\n" },
+    { "function words(s, w) { return split(s, w) } BEGIN { n = words(\"a b c\", arr); print n, arr[3] }",
+      "", "3 c\n" },
+    { "function inner(a) { a[\"k\"] = \"v\" } function outer(b) { inner(b) } BEGIN { outer(q); print q[\"k\"] }",
+      "", "v\n" },
+    { "function f(   loc) { loc[1] = 5; return loc[1] + length(loc) } BEGIN { print f(), f() }",
+      "", "6 6\n" },
+    { "function f(   loc, n) { n = 0; for (k in loc) n++; loc[\"x\"] = 1; return n } BEGIN { print f(), f() }",
+      "", "0 0\n" },
+    { "function maxof(a,   k, m, first) { first = 1; for (k in a) if (first || a[k] > m) { m = a[k]; first = 0 } return m } { v[$1] = $2 } END { print maxof(v) }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "35\n" },
+    { "function grid(g, r, c,   i, j) { for (i = 1; i <= r; i++) for (j = 1; j <= c; j++) g[i, j] = i * j } BEGIN { grid(G, 3, 3); print G[2, 3], G[3, 3], ((1, 2) in G) }",
+      "", "6 9 1\n" },
+    { "function rec(a, n) { if (n == 0) return 0; a[n] = n; return n + rec(a, n - 1) } BEGIN { print rec(A, 5), A[5], A[1] }",
+      "", "15 5 1\n" },
+    { "function cp(src, dst,   k) { for (k in src) dst[k] = src[k] } BEGIN { s[\"a\"] = 1; s[\"b\"] = 2; cp(s, d); print d[\"a\"] + d[\"b\"] }",
+      "", "3\n" },
+    { "function keys(a,   k, n) { for (k in a) n++; return n + 0 } { c[$3]++ } END { print keys(c), c[\"paris\"] }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "2 2\n" },
+    { "function h(x, arr) { arr[x] = x * 2; return x } BEGIN { h(3, T); h(4, T); print T[3], T[4] }",
+      "", "6 8\n" },
+};
+
+static void test_array_params_vs_mawk(void) {
+    unsigned k;
+    for (k = 0; k < sizeof(k_arrparams) / sizeof(k_arrparams[0]); k++) {
+        int rc = shawk_exec(k_arrparams[k].prog, 0, k_arrparams[k].in, (int)strlen(k_arrparams[k].in), g_res, sizeof(g_res), &g_msg);
+        if (rc != 0 || strcmp(g_res, k_arrparams[k].want)) printf("arrparam %u: rc %d got [%s] msg %s\n", k, rc, g_res, g_msg ? g_msg : "");
+        TEST_ASSERT_EQUAL(0, rc);
+        TEST_ASSERT_EQUAL_STRING(k_arrparams[k].want, g_res);
+    }
+    /* local arrays are freed with their frame: 300 calls with 10
+     * elements each stay inside the 256-element pool */
+    TEST_ASSERT_EQUAL(0, shawk_exec("function f(   t, i) { for (i = 0; i < 10; i++) t[i] = i; return length(t) } BEGIN { for (n = 0; n < 300; n++) s += f(); print s }",
+                                    0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("3000\n", g_res);
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_arrays_vs_mawk);
@@ -480,6 +532,7 @@ int main(void) {
     RUN_TEST(test_io_bounds_and_errors);
     RUN_TEST(test_float_vs_mawk);
     RUN_TEST(test_float_extras);
+    RUN_TEST(test_array_params_vs_mawk);
     unity_print_results();
     unity_cleanup();
     return unity_stats.tests_failed == 0 ? 0 : 1;
