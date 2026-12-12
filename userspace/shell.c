@@ -3982,21 +3982,23 @@ static void cmd_spawn(shell_context_t* ctx, char args[][128], int arg_count) {
             return;
         }
     }
-    pid = spawn(args[0], 0);
-    if (pid == OS_TASK_CHILD_LIMIT) {
-        print_error("spawn: capacité de quatre enfants atteinte");
-        return;
-    }
-    if (pid < 0) {
-        char alt[80];
-        int i = 0;
-        alt[0] = 'b'; alt[1] = 'i'; alt[2] = 'n'; alt[3] = '/';
-        while (args[0][i] && i < 70) {
-            alt[4 + i] = args[0][i];
-            i++;
+    /* Lot 157: the program gets its words as argv (kernel/exec_args.c) */
+    {
+        static char* sargv[18];
+        int sargc = shell_spawn_argv(args[0], &args[1], arg_count - 1, sargv, 18);
+        if (sargc < 0) {
+            print_error("spawn: arguments trop longs (16 mots, 1024 octets)");
+            return;
         }
-        alt[4 + i] = '\0';
-        pid = spawn(alt, 0);
+        pid = spawn(args[0], sargv);
+        if (pid < 0 && pid != OS_TASK_CHILD_LIMIT) {
+            static char alt0[80];
+            int i = 0;
+            alt0[0] = 'b'; alt0[1] = 'i'; alt0[2] = 'n'; alt0[3] = '/';
+            while (args[0][i] && i < 70) { alt0[4 + i] = args[0][i]; i++; }
+            alt0[4 + i] = 0;
+            pid = spawn(alt0, sargv);
+        }
     }
     if (pid == OS_TASK_CHILD_LIMIT) {
         print_error("spawn: capacité de quatre enfants atteinte");
@@ -7964,18 +7966,18 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
     return 0; // Commande non trouvée
 }
 
+static int shell_cmd_known(const char *name);
+/* Lot 157: a known command first (web-open URL?q=1 included) is never a
+ * question; a '?' inside a word or a URL is not a question mark
+ * (shell_util.c shell_is_question). */
 int is_question(const char* input) {
-    // Détection simple de questions
-    if (strstr(input, "?") != NULL) return 1;
-    if (strncmp(input, "comment", 7) == 0) return 1;
-    if (strncmp(input, "pourquoi", 8) == 0) return 1;
-    if (strncmp(input, "qu'est-ce", 9) == 0) return 1;
-    if (strncmp(input, "explain", 7) == 0) return 1;
-    if (strncmp(input, "what", 4) == 0) return 1;
-    if (strncmp(input, "how", 3) == 0) return 1;
-    if (strncmp(input, "why", 3) == 0) return 1;
-    
-    return 0;
+    char first[64];
+    int i = 0, k = 0;
+    if (!input) return 0;
+    while (input[i] == ' ' || input[i] == '\t') i++;
+    while (input[i] && input[i] != ' ' && input[i] != '\t' && k < (int)sizeof(first) - 1) first[k++] = input[i++];
+    first[k] = 0;
+    return shell_is_question(input, k > 0 && shell_cmd_known(first));
 }
 
 // ==============================================================================
@@ -8711,7 +8713,8 @@ void main() {
                                                       shell_page_request, shell_page_load, shell_page_preview,
                                                       shell_page_fill_cmd, shell_page_css_cmd, shell_desk_offer,
                                                       shell_desk_offer_at, shell_desk_offer_drop,
-                                                      shell_desk_offer_touch, shell_page_geom, shell_page_js };
+                                                      shell_desk_offer_touch, shell_page_geom, shell_page_js,
+                                                      shell_page_restore_post };
         osui_gui_set_web_page_ops(&page_ops);
     }
     osui_gui_set_search_url(shell_search_url);   /* Lot 69: search-open on the desktop */   /* Lot 67: /browser over the network */

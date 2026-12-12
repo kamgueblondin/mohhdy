@@ -103,6 +103,34 @@ int main(void) {
     CHECK(!strcmp((const char *)g_block + sizeof(g_block) - 10, "two words"));
     CHECK(!strcmp(str_at(a1), "one"));
 
+    /* every argument count from 0 to EXEC_ARGS_MAX with words of rising
+     * length: the array, the strings and the stack pointer never overlap
+     * and every string reads back whole */
+    {
+        static char words[EXEC_ARGS_MAX][40];
+        char *vec[EXEC_ARGS_MAX + 1];
+        int n, j;
+        for (n = 0; n <= EXEC_ARGS_MAX; n++) {
+            uint32_t av2 = 0, sp2 = 0, a12 = 0;
+            int rc;
+            for (j = 0; j < n; j++) {
+                memset(words[j], 'a' + j, (size_t)(j * 2 + 1));
+                words[j][j * 2 + 1] = 0;
+                vec[j] = words[j];
+            }
+            vec[n] = 0;
+            CHECK(exec_args_copy(&g_a, n ? vec : 0) == EXEC_ARGS_OK);
+            CHECK(g_a.argc == n);
+            rc = exec_args_pack(&g_a, TOP, g_block, (int)sizeof(g_block), &av2, &sp2, &a12);
+            CHECK(rc > 0);
+            CHECK(av2 + 4u * (uint32_t)(n + 1) <= TOP - (uint32_t)g_a.used);   /* array below the strings */
+            CHECK(sp2 + 16u <= av2 && (sp2 & 15u) == 0);
+            for (j = 0; j < n; j++) CHECK(!strcmp(str_at(get32(av2 + 4u * (uint32_t)j)), words[j]));
+            CHECK(get32(av2 + 4u * (uint32_t)n) == 0);
+            CHECK(n == 0 ? a12 == 0 : a12 == get32(av2 + (n > 1 ? 4u : 0u)));
+        }
+    }
+
     printf("test_lot157_argv: %d checks, %d failures\n", checks, fails);
     return fails != 0;
 }

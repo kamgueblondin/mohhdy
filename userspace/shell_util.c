@@ -128,3 +128,59 @@ void shell_ai_latency(uint32_t ticks, uint32_t hz, uint32_t tokens,
     if (total_ms) *total_ms = ms;
     if (per_token_ms) *per_token_ms = tokens ? ms / tokens : 0U;
 }
+
+/* Lot 157 (see shell_util.h) */
+static int qu_word_is(const char *in, const char *w) {
+    int k;
+    for (k = 0; w[k]; k++) if (in[k] != w[k]) return 0;
+    return in[k] == 0 || in[k] == ' ' || in[k] == '\t' || in[k] == '?' || in[k] == ',';
+}
+
+int shell_is_question(const char *in, int first_is_command) {
+    static const char *const k_open[] = { "comment", "pourquoi", "qu'est-ce", "explain", "what", "how", "why", 0 };
+    int i, k;
+    if (!in) return 0;
+    while (*in == ' ' || *in == '\t') in++;
+    if (!*in || first_is_command) return 0;
+    for (k = 0; k_open[k]; k++) if (qu_word_is(in, k_open[k])) return 1;
+    i = 0;
+    while (in[i]) {
+        int start, end, j, url = 0;
+        while (in[i] == ' ' || in[i] == '\t') i++;
+        start = i;
+        while (in[i] && in[i] != ' ' && in[i] != '\t') i++;
+        end = i;
+        for (j = start; j + 2 < end; j++)
+            if (in[j] == ':' && in[j + 1] == '/' && in[j + 2] == '/') { url = 1; break; }
+        if (url) continue;
+        /* a question mark ends the word (trailing ? ! . ) are allowed) */
+        for (j = start; j < end; j++) {
+            if (in[j] != '?') continue;
+            {
+                int q = j + 1;
+                while (q < end && (in[q] == '?' || in[q] == '!' || in[q] == '.' || in[q] == ')' || in[q] == '"')) q++;
+                if (q == end) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+int shell_spawn_argv(const char *prog, char args[][SHELL_ARG_MAX_LEN], int n, char **out, int max_out) {
+    int k, total = 0, len;
+    if (!prog || !out || n < 0 || max_out < 2 || (n > 0 && !args)) return -1;
+    if (n + 2 > max_out || n + 1 > 16) return -1;
+    for (len = 0; prog[len]; len++) {}
+    if (len > 255) return -1;
+    total = len + 1;
+    out[0] = (char *)prog;
+    for (k = 0; k < n; k++) {
+        for (len = 0; len < SHELL_ARG_MAX_LEN && args[k][len]; len++) {}
+        if (len >= SHELL_ARG_MAX_LEN) return -1;   /* not terminated */
+        total += len + 1;
+        out[k + 1] = args[k];
+    }
+    if (total >= 1024) return -1;
+    out[n + 1] = 0;
+    return n + 1;
+}

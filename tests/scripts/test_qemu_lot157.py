@@ -57,6 +57,10 @@ def step_shell(mon, proc):
     out = lw.run(mon, proc, "argecho alpha beta | tac | nl", "5\targecho argc 3", 90)
     need(out, ["1\targecho end null", "2\targv[2]=<beta>", "3\targv[1]=<alpha>", "4\targv[0]=<argecho>",
                "5\targecho argc 3"], "argv of a spawned pipeline stage, reversed by tac")
+    # the spawn builtin hands its words to the program too (background child)
+    out = lw.run(mon, proc, "spawn argecho red green blue", "argecho end", 60)
+    need(out, ["spawn ok pid", "argecho argc 4", "argv[1]=<red>", "argv[2]=<green>", "argv[3]=<blue>",
+               "argecho end null"], "argv of a program started by spawn")
     out = lw.run(mon, proc, "argecho", "argecho end", 60)
     need(out, ["argecho argc 1", "argv[0]=<argecho>", "argecho end null"], "argv with no arguments")
     out = lw.run(mon, proc, "printf 'ab\\ncd\\n' | pipeupper | tac", "AB", 90)
@@ -145,6 +149,17 @@ def server_log():
         return ""
 
 
+def step_prompt_url(mon, proc, u):
+    """Lot 157: a URL with a query typed at the prompt is a command, not a
+    question for the assistant (shell_util.c shell_is_question)."""
+    out = lw.run(mon, proc, "web-open %s/lot157/about.html?from=prompt" % u, "osui web page sections", 120,
+                 fail=["error=", "AI (instruction)", "[AI] start"])
+    refuse(out, ["ai_assistant", "[AI] start"], "a URL with ? at the prompt")
+    out = lw.run(mon, proc, "web-read", "about page157", 60)
+    need(out, ["about page157"], "the page of the URL typed with a query")
+    say("a URL with a query at the prompt opens the page (no assistant)")
+
+
 def step_browser(mon, proc, u, tag):
     """Lot 157: a search through the local engine of lot67_web_server.py:
     the search page, typing into the box, the GET and POST forms, the
@@ -171,48 +186,57 @@ def step_browser(mon, proc, u, tag):
     out = lw.run(mon, proc, "web-read", "snippet 3", 60)
     need(out, ["results157 for [mohhdy os]"], "web-back to the results (%s)" % tag)
     lw.run(mon, proc, "web-open %s/lot157/search.html" % u, "osui web page sections", 120, fail=["error="])
-    lw.run(mon, proc, "web-input 2 post one", "osui web input", 30)
+    pq = "post one" if tag == "1x" else "post two"   # one query per boot (the boots run together)
+    lw.run(mon, proc, "web-input 2 %s" % pq, "osui web input", 30)
     lw.run(mon, proc, "web-submit 2", "osui web form submit", 120, fail=["form error"])
     out = lw.run(mon, proc, "web-read", "snippet 3", 60)
-    need(out, ["results157 for [post one] via POST"], "POST form results (%s)" % tag)
+    need(out, ["results157 for [%s] via POST" % pq], "POST form results (%s)" % tag)
     # Lot 157: the POST answer has the DuckDuckGo Lite shape (big form,
     # results in table rows): its links, a click on one, back to the kept
     # POST answer (not fetched again) and forward
     out = lw.run(mon, proc, "web-links", "osui web links", 30, fail=["render error"])
-    m = re.search(r"link (\d+) result1 post one[^\n]*-> (\S+)", out)
-    if not m or "/lot157/r/1?q=post+one" not in m.group(2):
+    m = re.search(r"link (\d+) result1 %s[^\n]*-> (\S+)" % pq, out)
+    if not m or "/lot157/r/1?q=%s" % pq.replace(" ", "+") not in m.group(2):
         raise RuntimeError("web-links of the POST table results (%s):\n%s" % (tag, out[-1500:]))
-    if "result3 post one" not in out:
+    if "result3 %s" % pq not in out:
         raise RuntimeError("table links after the first (%s):\n%s" % (tag, out[-1500:]))
     lw.run(mon, proc, "web-follow %s" % m.group(1), "osui web", 120, fail=["error="])
     out = lw.run(mon, proc, "web-read", "page157", 60)
-    need(out, ["page157 number 1 for [post one]"], "result of the POST table (%s)" % tag)
+    need(out, ["page157 number 1 for [%s]" % pq], "result of the POST table (%s)" % tag)
     out = lw.run(mon, proc, "web-back", "web-history", 120)
     need(out, ["osui web form result kept", "web-history http", "/lot157/results"], "web-back to a POST answer (%s)" % tag)
     out = lw.run(mon, proc, "web-links", "osui web links", 30)
-    need(out, ["result1 post one", "result2 post one"], "links of the kept POST answer (%s)" % tag)
+    need(out, ["result1 %s" % pq, "result2 %s" % pq], "links of the kept POST answer (%s)" % tag)
+    out = lw.run(mon, proc, "web-read", "snippet 3", 60)
+    need(out, ["results157 for [%s] via POST" % pq], "web-read of the kept POST answer (%s)" % tag)
     out = lw.run(mon, proc, "web-forward", "web-history", 120)
     need(out, ["web-history http", "/lot157/r/1"], "web-forward after the POST answer (%s)" % tag)
     log = server_log()
     need(log, ["LOT157 GET /lot157/results q=mohhdy os", "LOT157 GET /lot157/r/2 q=mohhdy os",
-               "LOT157 POST /lot157/results q=post one", "LOT157 GET /lot157/r/1 q=post one"], "server log (%s)" % tag)
-    if log.count("LOT157 POST /lot157/results q=post one") != (1 if tag == "1x" else 2):
+               "LOT157 POST /lot157/results q=%s" % pq, "LOT157 GET /lot157/r/1 q=%s" % pq], "server log (%s)" % tag)
+    if log.count("LOT157 POST /lot157/results q=%s" % pq) != 1:
         raise RuntimeError("the POST form was sent again by web-back (%s)" % tag)
     say("browser at %s: search page, typed query, GET and POST forms, results, web-links, "
         "web-follow (GUI click path) and web-back against the local engine" % tag)
 
-def boot(hp):
+def boot_1x(hp):
     u = "http://10.0.2.2:%d" % hp
     proc, mon, qmp = l88.boot(4, hp)
     try:
         g.wait_for(proc, "net-driver stack ring3 ready", g.CMD_TIMEOUT)
         time.sleep(0.5)
         step_shell(mon, proc)
+        step_prompt_url(mon, proc, u)
         step_browser(mon, proc, u, "1x")
     finally:
         l88.stop(proc, mon, qmp)
         l88.keep_log("qemu-lot157-serial-1x.log")
-    # the same browser steps with the shared chrome at 2x
+
+
+def boot_2x(hp):
+    """the same browser steps with the shared chrome at 2x (its own QEMU,
+    serial log, sockets and overlay disk: it runs beside boot_1x)"""
+    u = "http://10.0.2.2:%d" % hp
     proc, mon, qmp = l88.boot(8, hp)
     try:
         g.wait_for(proc, "net-driver stack ring3 ready", g.CMD_TIMEOUT)
@@ -223,7 +247,24 @@ def boot(hp):
         l88.keep_log("qemu-lot157-serial-2x.log")
 
 
+def start_2x(hp):
+    """Lot 157: the 2x boot in a child process with its own files, so the
+    two boots overlap (the job used to run them one after the other)."""
+    env = dict(os.environ)
+    env["OSUI_GUI_LOG"] = os.path.join(LOGS, "qemu-lot157-serial-b.log")
+    env["OSUI_GUI_ERR"] = os.path.join(LOGS, "qemu-lot157-stderr-b.log")
+    env["OSUI_GUI_MON_SOCK"] = "/tmp/mohhdy-lot157-mon-b-%d.sock" % os.getpid()
+    env["OSUI_GUI_QMP_SOCK"] = "/tmp/mohhdy-lot157-qmp-b-%d.sock" % os.getpid()
+    env["OVERLAY_DISK"] = os.path.join(LOGS, "qemu-lot157-overlay-b.img")
+    return subprocess.Popen([sys.executable, os.path.abspath(__file__), "--boot-2x", str(hp)], env=env)
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--boot-2x":
+        t0 = time.monotonic()
+        boot_2x(int(sys.argv[2]))
+        say("2x boot ok in %.1fs" % (time.monotonic() - t0))
+        return 0
     if not os.path.isfile(os.path.join(lw.PKI, "test_ca.pem")):
         subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "lot67_gen_pki.py"), lw.PKI], check=True)
     os.makedirs(g.LOG_DIR, exist_ok=True)
@@ -232,10 +273,19 @@ def main():
     srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "scripts", "lot67_web_server.py"), lw.PKI,
                             str(hp), str(hp + 1)], stdout=srv_log, stderr=subprocess.STDOUT)
     t0 = time.monotonic()
+    child = None
     try:
         time.sleep(1.0)
-        boot(hp)
+        child = start_2x(hp)
+        boot_1x(hp)
+        rc = child.wait(timeout=900)
+        child = None
+        if rc != 0:
+            raise RuntimeError("the 2x boot failed (rc %d), see test_logs/qemu-lot157-serial-2x.log" % rc)
     finally:
+        if child is not None and child.poll() is None:
+            child.terminate()
+            child.wait()
         srv.terminate()
         srv.wait()
         srv_log.close()

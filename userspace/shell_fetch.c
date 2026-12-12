@@ -50,6 +50,16 @@ static int g_cur;
 static int g_page_ok;
 static char g_blocks[2048];
 static int g_blocks_n;
+/* Lot 157: the reduced answer of the last POST form, bounded, so
+ * web-back shows it again (a GET of a POST address is another page) */
+#define POST_KEEP_MAX (32 * 1024)
+static char g_post_full[POST_KEEP_MAX];
+static int g_post_n;
+static wf_sections_t g_post_sec;
+static wf_form_page_t g_post_forms;
+static char g_post_blocks[sizeof(g_blocks)];
+static int g_post_blocks_n;
+static char g_post_url[WF_FORM_SUBMIT_MAX];
 
 /* Lot 72: images of the page shown in the GUI (atlas + decode buffers,
  * about 1.7 MiB, see wf_webimg.h) */
@@ -691,6 +701,7 @@ int shell_page_form_set(int n, const char* value) {
     return 0;
 }
 
+static void post_keep(const char* url);
 /* Lot 74: a form of the rendered page (webeng_finput.inc) sent with POST */
 int shell_page_request(const char* url, const char* body, int body_len, const char* ctype,
                        char* src, int src_max, char* final_url, int url_max,
@@ -700,7 +711,45 @@ int shell_page_request(const char* url, const char* body, int body_len, const ch
     if (!url || !body || body_len < 0) return -1;
     rq.method = "POST"; rq.body = body; rq.body_len = body_len;
     rq.ctype = (ctype && ctype[0]) ? ctype : "application/x-www-form-urlencoded"; rq.extra = 0;
-    return page_fetch(url, &rq, src, src_max, final_url, url_max, status, st_max);
+    {
+        int r = page_fetch(url, &rq, src, src_max, final_url, url_max, status, st_max);
+        if (r >= 0) post_keep(final_url && final_url[0] ? final_url : url);   /* Lot 157 */
+        return r;
+    }
+}
+
+/* Lot 157: keeps the page just presented (the answer of a POST form)
+ * when it fits POST_KEEP_MAX; else nothing is kept. */
+static void post_keep(const char* url) {
+    int i;
+    g_post_n = 0;
+    g_post_url[0] = 0;
+    if (!g_page_ok || g_full_n <= 0 || g_full_n > POST_KEEP_MAX || !url) return;
+    for (i = 0; i < g_full_n; i++) g_post_full[i] = g_full[i];
+    g_post_n = g_full_n;
+    g_post_sec = g_sec;
+    g_post_forms = g_forms;
+    for (i = 0; i < g_blocks_n && i < (int)sizeof(g_post_blocks); i++) g_post_blocks[i] = g_blocks[i];
+    g_post_blocks_n = i;
+    for (i = 0; url[i] && i < (int)sizeof(g_post_url) - 1; i++) g_post_url[i] = url[i];
+    g_post_url[i] = 0;
+}
+
+/* The kept POST answer becomes the shell page again (section 0 to src). */
+int shell_page_restore_post(const char* url, char* src, int src_max) {
+    int i;
+    if (!url || !src || g_post_n <= 0 || !g_post_url[0] || !s_eq(url, g_post_url)) return -1;
+    for (i = 0; i < g_post_n; i++) g_full[i] = g_post_full[i];
+    g_full_n = g_post_n;
+    g_sec = g_post_sec;
+    g_forms = g_post_forms;
+    for (i = 0; i < g_post_blocks_n; i++) g_blocks[i] = g_post_blocks[i];
+    g_blocks_n = g_post_blocks_n;
+    for (i = 0; g_post_url[i] && i < (int)sizeof(g_res.url) - 1; i++) g_res.url[i] = g_post_url[i];
+    g_res.url[i] = 0;
+    g_page_ok = 1;
+    g_cur = 0;
+    return shell_page_section(0, src, src_max);
 }
 
 /* Submits the form of the focused field (or field n when n >= 0): GET
@@ -762,8 +811,11 @@ int shell_page_submit(int n, char* src, int src_max, char* final_url, int url_ma
         }
     }
     if (sub.method == WF_METHOD_POST) {
+        int r;
         rq.method = "POST"; rq.body = sub.body; rq.body_len = sub.body_len; rq.ctype = sub.content_type; rq.extra = 0;
-        return page_fetch(url, &rq, src, src_max, final_url, url_max, status, st_max);
+        r = page_fetch(url, &rq, src, src_max, final_url, url_max, status, st_max);
+        if (r >= 0) post_keep(final_url && final_url[0] ? final_url : url);
+        return r;
     }
     return page_fetch(url, 0, src, src_max, final_url, url_max, status, st_max);
 }

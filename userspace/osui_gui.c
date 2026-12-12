@@ -424,14 +424,13 @@ static void web_target(const char *frag, char *out, int out_max) {
     app_out(out, out_max, "osui web target id=", m);
 }
 
-/* Lot 157: the last submitted form result (a POST answer cannot be
- * fetched again by its address: a GET of a search engine's POST URL is
- * its home page). Its source is kept, bounded by OSUI_WEB_SRC_MAX, with
- * the history entry it belongs to, so web-back / web-forward show it
+/* Lot 157: the history entry of the last POST form answer. A POST
+ * answer cannot be fetched again by its address (a GET of a search
+ * engine's POST URL is its home page): the shell keeps the answer
+ * (shell_page_restore_post, bounded) and web-back / web-forward show it
  * again without sending the form twice. */
-static char g_web_post_src[OSUI_WEB_SRC_MAX];
 static char g_web_post_url[256];
-static int g_web_post_n, g_web_post_hi = -1;
+static int g_web_post_hi = -1;
 
 static void web_hist_push(const char *entry) {
     int k;
@@ -446,26 +445,34 @@ static void web_hist_push(const char *entry) {
     if (g_web_post_hi >= g_web_hi) g_web_post_hi = -1;   /* its entry was replaced */
 }
 
-/* the page now shown (g_web_src) is the answer of a form: keep it with
- * its history entry (pushed just before) */
-static void web_post_keep(int len) {
-    int k;
-    if (len <= 0 || len >= OSUI_WEB_SRC_MAX || g_web_hi < 0) { g_web_post_hi = -1; return; }
-    for (k = 0; k < len; k++) g_web_post_src[k] = g_web_src[k];
-    g_web_post_src[len] = 0;
-    g_web_post_n = len;
+/* 1 when a fetch status line says the request was a POST */
+static int web_status_post(const char *status) {
+    const char *p;
+    for (p = status; p && *p; p++)
+        if (sncmp(p, " method POST", 12) == 0) return 1;
+    return 0;
+}
+
+/* the page now shown is the answer of a form whose fetch status is
+ * status: a POST answer is remembered with its history entry (pushed
+ * just before); a GET answer is fetched again like any page */
+static void web_post_keep(const char *status) {
+    if (!web_status_post(status) || g_web_hi < 0 || !g_wops || !g_wops->restore_post) return;
     g_web_post_hi = g_web_hi;
     scpy(g_web_post_url, (int)sizeof(g_web_post_url), g_web_hist[g_web_hi]);
 }
 
-/* 0 when history entry to is the kept form answer and it is shown again */
+/* 0 when history entry to is the kept POST answer and it is shown again */
 static int web_post_restore(int to) {
-    int k;
-    if (to < 0 || to != g_web_post_hi || g_web_post_n <= 0 || scmp(g_web_hist[to], g_web_post_url) != 0) return -1;
-    for (k = 0; k <= g_web_post_n; k++) g_web_src[k] = g_web_post_src[k];
+    int n;
+    if (to < 0 || to != g_web_post_hi || !g_wops || !g_wops->restore_post || scmp(g_web_hist[to], g_web_post_url) != 0)
+        return -1;
+    n = g_wops->restore_post(g_web_post_url, g_web_src, OSUI_WEB_SRC_MAX);
+    if (n <= 0) { g_web_post_hi = -1; return -1; }
+    g_web_src[n < OSUI_WEB_SRC_MAX ? n : OSUI_WEB_SRC_MAX - 1] = 0;
     we_forms_init(&g_web_forms);
     web_js_fields_reset();
-    if (osui_web_pipeline(g_web_src, g_web_post_n) != 0) return -1;
+    if (osui_web_pipeline(g_web_src, n < OSUI_WEB_SRC_MAX ? n : OSUI_WEB_SRC_MAX - 1) != 0) return -1;
     scpy(g_web_file, (int)sizeof(g_web_file), g_web_post_url);
     g_web_active = 1;
     g_web_mobile = 0;
@@ -600,7 +607,7 @@ static int web_submit(int n, char *out, int out_max) {
     g_web_mobile = 0;
     g_web_scroll = 0;
     web_hist_push(g_web_file);
-    web_post_keep(len < OSUI_WEB_SRC_MAX ? len : OSUI_WEB_SRC_MAX - 1);
+    web_post_keep(status);
     return 0;
 }
 
@@ -1127,7 +1134,7 @@ static int web_form_post(const char *url, const we_form_req_t *q, char *out, int
     g_web_mobile = 0;
     g_web_scroll = 0;
     web_hist_push(g_web_file);
-    web_post_keep(len < OSUI_WEB_SRC_MAX ? len : OSUI_WEB_SRC_MAX - 1);
+    web_post_keep(status);
     return 0;
 }
 

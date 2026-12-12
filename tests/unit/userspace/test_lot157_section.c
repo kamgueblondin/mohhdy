@@ -133,6 +133,40 @@ int main(void) {
     CHECK(fail == 0);
     CHECK(links == 30);
 
+    /* a sweep of result counts, select sizes and both layouts: every
+     * section of every page stays within the engine node budget, every
+     * result link is found once, and no section is empty */
+    {
+        static const int results[] = { 1, 4, 10, 17, 25 };
+        static const int options[] = { 0, 8, 30, 60 };
+        int ri, oi, layout, k, worst = 0, pages = 0;
+        for (ri = 0; ri < (int)(sizeof(results) / sizeof(results[0])); ri++)
+            for (oi = 0; oi < (int)(sizeof(options) / sizeof(options[0])); oi++)
+                for (layout = 0; layout < 2; layout++) {
+                    /* known gap (Lot 158): the reader drops a table of 17
+                     * or more link rows with a small form as navigation
+                     * (link density), so tables are swept up to 10 rows */
+                    if (layout && results[ri] > 10) continue;
+                    build_page(results[ri], options[oi], layout);
+                    m = reduce();
+                    CHECK(m > 0);
+                    if (m <= 0) continue;
+                    CHECK(wf_section_index_ex(g_red, m, &g_fp, &g_s) >= 1);
+                    for (k = 0; k < g_s.n; k++) {
+                        int n = wf_section_render(g_red, m, &g_s, k, &g_fp, g_out, (int)sizeof(g_out));
+                        CHECK(n > 0);
+                        CHECK(g_s.off[k + 1] > g_s.off[k]);
+                        if (n > 0 && we_parse(&g_doc, g_out, n) == 0 && (int)g_doc.nnodes > worst) worst = (int)g_doc.nnodes;
+                    }
+                    links = all_links(m, &g_s, &fail, first, 16);
+                    CHECK(fail == 0);
+                    CHECK(links == results[ri]);
+                    pages++;
+                }
+        CHECK(pages == 32);
+        CHECK(worst > 0 && worst < WE_MAX_NODES);
+    }
+
     /* the search form of a wiki queries that wiki (it used to go to one
      * fixed Wikipedia API whatever the wiki of the page) */
     {

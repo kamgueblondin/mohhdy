@@ -1187,6 +1187,100 @@ static int find_link(const char *want, int *x, int *y) {
             }
     return 0;
 }
+/* Lot 157: a POST form answer in the browser history. web-back to it
+ * asks the shell for its kept answer (restore_post) instead of a GET of
+ * the POST address; a GET answer is fetched again; a dropped answer
+ * falls back to a fetch. */
+static int g_p_fetches, g_p_restores, g_p_restore_ok, g_p_post;
+static char g_p_last[128];
+static int p_fetch(const char *url, char *src, int src_max, char *final_url, int url_max, char *status, int st_max) {
+    (void)url_max; (void)st_max;
+    g_p_fetches++;
+    snprintf(g_p_last, sizeof(g_p_last), "%s", url);
+    snprintf(final_url, 96, "%s", url);
+    snprintf(status, 64, "osui web fetch ok fake");
+    return snprintf(src, (size_t)src_max, "<html><head><title>P</title></head><body><p>page %s</p>"
+                    "<p><a href=\"https://example.com/other\">other</a></p></body></html>", url);
+}
+static int p_sections(void) { return 1; }
+static int p_submit(int n, char *src, int src_max, char *final_url, int url_max, char *status, int st_max) {
+    (void)n; (void)url_max; (void)st_max;
+    snprintf(final_url, 96, "https://example.com/results");
+    snprintf(status, 96, "osui web fetch ok fake method %s", g_p_post ? "POST" : "GET");
+    return snprintf(src, (size_t)src_max, "<html><head><title>R</title></head><body><p>answer</p>"
+                    "<p><a href=\"https://example.com/r/1\">result1</a></p></body></html>");
+}
+static int p_restore(const char *url, char *src, int src_max) {
+    g_p_restores++;
+    if (!g_p_restore_ok || strcmp(url, "https://example.com/results") != 0) return -1;
+    return snprintf(src, (size_t)src_max, "<html><head><title>R</title></head><body><p>kept answer</p>"
+                    "<p><a href=\"https://example.com/r/1\">result1</a></p></body></html>");
+}
+static int p_has_link(const char *want) {
+    char href[128], text[64];
+    int k, x, y;
+    for (k = 0; k < 20 && we_link_nth(osui_gui_web_doc(), k, href, (int)sizeof(href), &x, &y, text, (int)sizeof(text)); k++)
+        if (strcmp(href, want) == 0) return 1;
+    return 0;
+}
+static void p_run(int post, int restore_ok) {
+    static osui_web_page_ops_t ops;
+    memset(&ops, 0, sizeof(ops));
+    ops.sections = p_sections;
+    ops.submit = p_submit;
+    ops.restore_post = p_restore;
+    setup();
+    osui_gui_set_web_fetch(p_fetch);
+    osui_gui_set_web_page_ops(&ops);
+    g_p_fetches = g_p_restores = 0;
+    g_p_post = post;
+    g_p_restore_ok = restore_ok;
+    memset(g_out, 0, sizeof(g_out));
+    TEST_ASSERT_EQUAL(1, osui_gui_web_command("web-open https://example.com/search", g_out, (int)sizeof(g_out)));
+    TEST_ASSERT_EQUAL(1, g_p_fetches);
+    memset(g_out, 0, sizeof(g_out));
+    TEST_ASSERT_EQUAL(1, osui_gui_web_command("web-submit 0", g_out, (int)sizeof(g_out)));
+    TEST_ASSERT_NULL(strstr(g_out, "render error"));
+    TEST_ASSERT_TRUE(p_has_link("https://example.com/r/1"));
+    memset(g_out, 0, sizeof(g_out));
+    TEST_ASSERT_EQUAL(1, osui_gui_web_command("web-open https://example.com/r/1", g_out, (int)sizeof(g_out)));
+    TEST_ASSERT_EQUAL(2, g_p_fetches);
+    memset(g_out, 0, sizeof(g_out));
+    TEST_ASSERT_EQUAL(1, osui_gui_web_command("web-back", g_out, (int)sizeof(g_out)));
+    TEST_ASSERT_NOT_NULL(strstr(g_out, "web-history https://example.com/results"));
+}
+static void test_lot157_post_answer_history(void) {
+    /* POST: the kept answer, no fetch */
+    p_run(1, 1);
+    TEST_ASSERT_EQUAL(1, g_p_restores);
+    TEST_ASSERT_EQUAL(2, g_p_fetches);
+    TEST_ASSERT_NOT_NULL(strstr(g_out, "osui web form result kept"));
+    TEST_ASSERT_TRUE(p_has_link("https://example.com/r/1"));
+    /* forward goes on to the followed page by a fetch */
+    memset(g_out, 0, sizeof(g_out));
+    TEST_ASSERT_EQUAL(1, osui_gui_web_command("web-forward", g_out, (int)sizeof(g_out)));
+    TEST_ASSERT_EQUAL(3, g_p_fetches);
+    TEST_ASSERT_EQUAL_STRING("https://example.com/r/1", g_p_last);
+    /* back again: the kept answer once more */
+    memset(g_out, 0, sizeof(g_out));
+    TEST_ASSERT_EQUAL(1, osui_gui_web_command("web-back", g_out, (int)sizeof(g_out)));
+    TEST_ASSERT_EQUAL(2, g_p_restores);
+    TEST_ASSERT_EQUAL(3, g_p_fetches);
+
+    /* GET: fetched again like any page, the shell is not asked */
+    p_run(0, 1);
+    TEST_ASSERT_EQUAL(0, g_p_restores);
+    TEST_ASSERT_EQUAL(3, g_p_fetches);
+    TEST_ASSERT_EQUAL_STRING("https://example.com/results", g_p_last);
+    TEST_ASSERT_NULL(strstr(g_out, "form result kept"));
+
+    /* POST whose answer the shell no longer keeps: a fetch, no loop */
+    p_run(1, 0);
+    TEST_ASSERT_EQUAL(1, g_p_restores);
+    TEST_ASSERT_EQUAL(3, g_p_fetches);
+    TEST_ASSERT_NULL(strstr(g_out, "form result kept"));
+}
+
 static void test_lot71_web_sections_and_form(void) {
     static const osui_web_page_ops_t ops = { m_sections, m_current, m_section, m_form_link, m_form_key,
                                              m_form_set, m_submit, m_flist };
@@ -2424,6 +2518,7 @@ int main(void) {
     RUN_TEST(test_lot74_gui_fragment);
     RUN_TEST(test_lot104_page_geom);
     RUN_TEST(test_lot105_scroll_refresh);
+    RUN_TEST(test_lot157_post_answer_history);
     unity_print_results();
     unity_cleanup();
     return (unity_stats.tests_failed == 0) ? 0 : 1;

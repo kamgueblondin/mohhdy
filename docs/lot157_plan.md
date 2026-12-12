@@ -244,6 +244,10 @@ QEMU (1x): printf | ed FILE, pr -t -n, csplit -f, printf | patch FILE.
     name=search), web-input 0 Mauritius, web-submit 0 fetched
     https://en.wikipedia.org/wiki/Mauritius (200, the exact title opens
     the article as the real form does) from the page's own wiki.
+  - The web-read after the Wikipedia search printed the article text
+    (a first reading of the log missed it under the driver lines); a
+    URL with "?" typed at the prompt went to the assistant in AI mode,
+    fixed below.
   - Google: section 7 (enablejs wall).
 - Root causes fixed after the first live run:
   - "links in tables, no history after a POST": the reduced DuckDuckGo
@@ -256,10 +260,20 @@ QEMU (1x): printf | ed FILE, pr -t -n, csplit -f, printf | patch FILE.
     uses it). web_submit says "osui web form render error rc=N" if a
     render still fails.
   - POST answers in history: web_submit and the form2 path push through
-    web_hist_push and keep the submitted answer (bounded by
-    OSUI_WEB_SRC_MAX, one entry) with its history slot; web-back and
-    web-forward show it again instead of a GET of the POST address (a
-    search engine answers that with its home page).
+    web_hist_push. A POST answer (fetch status "method POST") is kept by
+    the shell (shell_page_restore_post: the reduced page up to 32 KiB, its
+    sections, forms and blocks, one entry) and the GUI remembers its
+    history slot; web-back and web-forward ask the page op restore_post
+    for it instead of a GET of the POST address (a search engine answers
+    that with its home page), so the window, web-read, web-forms and the
+    sections are that answer again. A GET answer is fetched again like
+    any page (the first version kept GET answers in the window only and
+    web-read then read the followed page).
+  - A URL with a query typed at the prompt: is_question sent any line
+    holding "?" to the assistant in AI mode. shell_is_question
+    (shell_util.c): a known command first is never a question, and a "?"
+    counts only at the end of a word, not inside a word or in a word
+    holding "://"; the opening words count as whole words.
   - Wikipedia search form: wf_wiki_search_url builds
     SCHEME://HOST[:PORT]/w/index.php?search=Q&title=Special%3ASearch for
     the host of the page's own form; the fixed fr.wikipedia.org API path
@@ -286,19 +300,38 @@ QEMU (1x): printf | ed FILE, pr -t -n, csplit -f, printf | patch FILE.
   EBX = argv[1] (else argv[0]) as before. userspace/start.s calls
   main(argc, argv) with them when ESI holds the magic, and keeps the old
   two-slot argv otherwise (the boot shell, workers).
-- The shell already passes command and arguments (quoted words kept
-  whole) on the one shared path, pipelines included.
+- The shell passes command and arguments on the one shared path,
+  pipelines included; an initrd program takes POSIX quoting ('two
+  words' is one argument; an open quote keeps the old words). The spawn
+  builtin passes its words too (shell_spawn_argv, same bounds; too long
+  words are refused before the kernel).
 - Tests: tests/unit/kernel/test_lot157_argv.c (132 checks: layout read
   back as the child sees it, alignment, bounds, empty strings, too small
-  block); make qemu-lot157 runs argecho (test initrd only) with
-  argecho one 'two words' three, argecho alpha beta | tac, and argecho
-  alone.
+  block); test_lot157_shellq.c (53 checks: questions, URLs, spawn
+  argv bounds); test_osui_gui.c test_lot157_post_answer_history (POST
+  kept, GET fetched, dropped answer falls back). make qemu-lot157 runs
+  argecho (test initrd only) with argecho one 'two words' three,
+  argecho alpha beta | tac | nl, spawn argecho red green blue and
+  argecho alone, and web-open of a URL with a query at the prompt.
+
+## 12. qemu-lot157 time
+
+- The 1x boot (shell steps, prompt URL, browser at 1x) and the 2x boot
+  (browser at 2x) now run at the same time: the 2x boot is a child
+  process of the test with its own serial log, monitor and QMP sockets
+  and overlay disk, against the same local web server; each boot uses
+  its own POST query so the server log checks stay exact. No step was
+  removed or shortened.
 
 ## 10. Not done yet in Lot 157
 
 - Live Google search (section 7, enablejs wall).
 - Streaming pipes between spawned stages (each stage still gets the
   whole previous output, 16 KiB).
+- Reader gap found by the test_lot157_section sweep: a results table of
+  17 or more link rows beside a small form is dropped by the reader as
+  navigation (link density), so the page shows no results; tables are
+  swept up to 10 rows (the live DuckDuckGo Lite page has 10).
 
 ## First gap for Lot 158
 
@@ -307,4 +340,5 @@ output (16 KiB) to the next. Lot 158 should run the stages of a
 pipeline that are spawned programs at the same time with a bounded
 kernel pipe between them (blocking reads and writes, end of file when
 the writer exits), so yes | head and long outputs work without the
-16 KiB cut.
+16 KiB cut. The reader's link-density rule should keep a long table of
+result links (section 10).

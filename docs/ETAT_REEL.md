@@ -35,7 +35,12 @@
   history; the POST answer of a search form is laid out (form-weighted
   sections) and kept in history; a wiki search form queries its own
   wiki. Verified live on lite.duckduckgo.com (search, links, a real
-  result opened, back) and en.wikipedia.org (search opens the article).
+  result opened, back) and en.wikipedia.org (search opens the article,
+  web-read prints it). The shell keeps the last POST answer (32 KiB) so
+  back restores it for the window and web-read alike.
+- A URL with a query typed at the prompt is a command, not a question
+  for the assistant (shell_is_question); spawn passes its words as argv.
+- make qemu-lot157 runs its 1x and 2x boots side by side.
 - Partial: the stage input is the whole previous output (16 KiB), not a
   stream; live Google stops at its enablejs wall. US-031 partial,
   phase3_complete=false.
