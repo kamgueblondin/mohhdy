@@ -56,6 +56,10 @@ void net_relay_fail(int32_t error);
 /* Owner task gone: slot freed, a late reply becomes stale. */
 void net_relay_drop_owner(void);
 void net_relay_note_denied(void);
+/* Lot 155: relay ring. Stage/put accept up to OS_NET_RELAY_RING_MAX bytes
+ * (a large SYS_SOCKET_SEND in, a large SYS_SOCKET_RECEIVE out). */
+void net_relay_note_ring(int send, uint32_t bytes);
+uint32_t net_relay_bulk_pending(int32_t caller_pid);
 /* Bulk channel (OS_NET_RELAY_BULK_MAX bytes each way).
  * stage: caller side, right after begin (slot SENT). -1 = too large / no slot.
  * fetch: worker copies the staged input of the job it holds (bytes, or -1).

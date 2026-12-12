@@ -23,6 +23,8 @@ int wf_guest_fetch_ex(const char* url, const wf_fetch_req_t* req, uint8_t* body,
 const char* wf_guest_entropy(void);
 /* Lot 150: n random bytes (RDRAND, else the TSC-jitter pool); 0 on success */
 int wf_guest_random(uint8_t* out, int n);
+/* Lot 155: current bytes per SYS_SOCKET_SEND (ring, or 72 after a fallback). */
+int wf_guest_send_max(void);
 /* Root store: number of roots loaded (0 if /etc/ca-roots.pem is missing),
  * and whether the test CA (/etc/ca-test.pem, test initrd only) is in. */
 int wf_guest_roots(int* test_ca);

@@ -8,6 +8,39 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
+## Lot 155 (network relay ring, shell text and file tools; base 96a774f, PR 314)
+
+- **Relay ring (reel, teste en QEMU)** : un envoi reseau guest porte
+  jusqu'a 8192 octets (avant 72), copie une fois dans l'anneau du relais
+  noyau ; le service reseau Ring 3 l'envoie en segments TCP de 1460
+  octets. Le modele de droits du noyau ne change pas (relais a un seul
+  emplacement, canal bulk reserve au worker). Envoi de 3 Mio en
+  morceaux : environ 3,7 s en QEMU (limite 60 s) ; reception jusqu'a
+  4096 octets par appel. Le TCP reste stop-and-wait (pas de fenetre).
+- **Outils texte du shell (reel)** : diff -u (borne 256 editions), cmp,
+  seq, tr, base64, xxd, fold, paste, comm et autres, tampons de 64 Kio.
+- **Outils fichiers du shell (reel)** : find, du, tree, basename,
+  dirname, realpath ; parcours borne (12 niveaux, 64 entrees par
+  dossier, 4000 visites).
+- **sed (reel)** : moteur d'expressions regulieres ecrit a la main (BRE
+  et ERE, groupes, references arriere, intervalles, alternatives, plus
+  longue correspondance POSIX), borne a 200000 pas ; au-dela, erreur.
+- **expr, calc, factor, printf, od, strings, cal, column, join, numfmt
+  (reel)** : entiers 32 bits verifies (debordement et division par
+  zero refuses) ; cal demande l'annee (pas de lecture d'horloge).
+- **split, tsort (reel)** : morceaux aa..zz (676 au plus), tri
+  topologique avec cycle signale.
+- **awk (partiel)** : awk entier (32 bits), sans flottants, tableaux,
+  fonctions utilisateur, getline ni redirection ; borne de 500000 pas.
+- **Non fait** : collection des atomes JS (premier ecart du Lot 156),
+  RequestInit (mode, credentials, cache, integrity), limites VFS 64 Kio,
+  nouvelles actions GUI. US-031 partiel, phase3_complete=false.
+- Preuves : `make qemu-lot155`, job CI lot155-relay-ring-apps2x,
+  tests hote test_net_relay.c, test_net_stack_exec.c,
+  test_lot155_text.c, test_lot155_find.c, test_lot155_sed.c,
+  test_lot155_calc.c, test_lot155_more.c, test_lot155_awk.c,
+  test_lot155_split.c. Details : docs/lot155_plan.md.
+
 ## Lot 154 (US-031 collection inside runs, streaming compression, chunked uploads; archive metadata; explorer archive listing; base 1769b82, PR 313)
 
 - ETAT_REEL: the engine collects inside one synchronous run and one

@@ -1,4 +1,5 @@
 #include "../../framework/unity.h"
+#include <string.h>
 #include "../../../kernel/net_relay.h"
 #include "../../../kernel/net_socket.h"
 
@@ -199,6 +200,73 @@ static void test_llm_bulk_channel(void) {
     TEST_ASSERT_EQUAL(OS_NET_RELAY_TIMEOUT, (int)net_relay_take(4, &op, 0, 0U, &n));
 }
 
+/* Lot 155: relay ring. A large send is staged once (up to
+ * OS_NET_RELAY_RING_MAX), fetched by the worker of that job only, and a
+ * large receive comes back through bulk_put / bulk_result. */
+static void test_lot155_ring_send_and_receive(void) {
+    static uint8_t payload[OS_NET_RELAY_SEND_MAX + 1U], got[OS_NET_RELAY_SEND_MAX];
+    static uint8_t back[OS_NET_RELAY_RECV_MAX], dst[OS_NET_RELAY_RECV_MAX];
+    os_net_relay_status_t st;
+    uint32_t i, op = 0U, n = 0U;
+    int32_t job;
+    for (i = 0U; i < sizeof(payload); i++) payload[i] = (uint8_t)(i * 13U + 7U);
+    net_relay_init();
+    /* Staging needs the SENT slot of the owner. */
+    TEST_ASSERT_EQUAL(-1, net_relay_bulk_stage(4, payload, 100U));
+    job = net_relay_begin(4, 5, SYS_SOCKET_SEND, 0U);
+    TEST_ASSERT_TRUE(job > 0);
+    TEST_ASSERT_EQUAL(-1, net_relay_bulk_stage(6, payload, 100U));
+    TEST_ASSERT_EQUAL(-1, net_relay_bulk_stage(4, payload, OS_NET_RELAY_RING_MAX + 1U));
+    TEST_ASSERT_EQUAL(0, net_relay_bulk_stage(4, payload, OS_NET_RELAY_SEND_MAX));
+    net_relay_note_ring(1, OS_NET_RELAY_SEND_MAX);
+    /* Only the worker of this job fetches, into a buffer big enough. */
+    TEST_ASSERT_EQUAL(-1, net_relay_bulk_fetch(6, (uint32_t)job, got, sizeof(got)));
+    TEST_ASSERT_EQUAL(-1, net_relay_bulk_fetch(5, (uint32_t)job + 1U, got, sizeof(got)));
+    TEST_ASSERT_EQUAL(-1, net_relay_bulk_fetch(5, (uint32_t)job, got, OS_NET_RELAY_SEND_MAX - 1U));
+    TEST_ASSERT_EQUAL((int)OS_NET_RELAY_SEND_MAX, net_relay_bulk_fetch(5, (uint32_t)job, got, sizeof(got)));
+    TEST_ASSERT_EQUAL(0, memcmp(payload, got, OS_NET_RELAY_SEND_MAX));
+    TEST_ASSERT_EQUAL(0, (int)net_relay_bulk_pending(4)); /* not DONE yet */
+    TEST_ASSERT_EQUAL(0, net_relay_complete(5, (uint32_t)job, 0, 0, 0U));
+    TEST_ASSERT_EQUAL(0, net_relay_take(4, &op, 0, 0U, &n));
+    TEST_ASSERT_EQUAL(SYS_SOCKET_SEND, (int)op);
+    /* A partial send reports the bytes acknowledged as a positive result. */
+    job = net_relay_begin(4, 5, SYS_SOCKET_SEND, 0U);
+    TEST_ASSERT_EQUAL(0, net_relay_bulk_stage(4, payload, 3000U));
+    TEST_ASSERT_EQUAL(0, net_relay_complete(5, (uint32_t)job, 1460, 0, 0U));
+    TEST_ASSERT_EQUAL(1460, net_relay_take(4, &op, 0, 0U, &n));
+    /* Receive: the worker puts up to OS_NET_RELAY_RECV_MAX bytes. */
+    for (i = 0U; i < sizeof(back); i++) back[i] = (uint8_t)(255U - (i & 0xFFU));
+    job = net_relay_begin(4, 5, SYS_SOCKET_RECEIVE, 0U);
+    TEST_ASSERT_EQUAL(-1, net_relay_bulk_put(6, (uint32_t)job, back, sizeof(back)));
+    TEST_ASSERT_EQUAL(-1, net_relay_bulk_put(5, (uint32_t)job, back, OS_NET_RELAY_RING_MAX + 1U));
+    TEST_ASSERT_EQUAL(0, net_relay_bulk_put(5, (uint32_t)job, back, sizeof(back)));
+    TEST_ASSERT_EQUAL(0, net_relay_complete(5, (uint32_t)job, 0, 0, 0U));
+    TEST_ASSERT_EQUAL((int)OS_NET_RELAY_RECV_MAX, (int)net_relay_bulk_pending(4));
+    TEST_ASSERT_EQUAL(0, (int)net_relay_bulk_pending(6));
+    TEST_ASSERT_EQUAL((int)OS_NET_RELAY_RECV_MAX, net_relay_bulk_result(4, dst, sizeof(dst)));
+    TEST_ASSERT_EQUAL(0, memcmp(back, dst, sizeof(dst)));
+    net_relay_note_ring(0, OS_NET_RELAY_RECV_MAX);
+    TEST_ASSERT_EQUAL(0, net_relay_take(4, &op, 0, 0U, &n));
+    TEST_ASSERT_EQUAL(0, (int)net_relay_bulk_pending(4)); /* slot freed */
+    /* A timed out ring send leaves nothing for a late worker. */
+    job = net_relay_begin(4, 5, SYS_SOCKET_SEND, 0U);
+    TEST_ASSERT_EQUAL(0, net_relay_bulk_stage(4, payload, 200U));
+    net_relay_fail(OS_NET_RELAY_TIMEOUT);
+    TEST_ASSERT_EQUAL(-1, net_relay_bulk_fetch(5, (uint32_t)job, got, sizeof(got)));
+    TEST_ASSERT_EQUAL(OS_NET_RELAY_TIMEOUT, net_relay_take(4, &op, 0, 0U, &n));
+    net_relay_fill_status(&st, 5);
+    TEST_ASSERT_EQUAL(1, (int)st.ring_sends);
+    TEST_ASSERT_EQUAL(1, (int)st.ring_recvs);
+    TEST_ASSERT_EQUAL((int)OS_NET_RELAY_SEND_MAX, (int)st.ring_bytes_in);
+    TEST_ASSERT_EQUAL((int)OS_NET_RELAY_RECV_MAX, (int)st.ring_bytes_out);
+    /* The request itself still fits one IPC message; the constants nest. */
+    TEST_ASSERT_TRUE(sizeof(os_net_relay_request_t) <= OS_IPC_MAX_DATA);
+    TEST_ASSERT_TRUE(OS_NET_RELAY_SEND_MAX <= OS_NET_RELAY_RING_MAX);
+    TEST_ASSERT_TRUE(OS_NET_RELAY_RECV_MAX <= OS_NET_RELAY_RING_MAX);
+    TEST_ASSERT_TRUE(OS_NET_RELAY_RECV_MAX <= 0xFFFFU && OS_NET_RELAY_SEND_MAX <= 0xFFFFU);
+    TEST_ASSERT_TRUE(OS_NET_WIRE_SEG_MAX + 54U <= 1514U);
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_supported_subset);
@@ -206,6 +274,7 @@ int main(void) {
     RUN_TEST(test_timeout_abort_cancel_drop);
     RUN_TEST(test_socket_loopback_sequence);
     RUN_TEST(test_llm_bulk_channel);
+    RUN_TEST(test_lot155_ring_send_and_receive);
     unity_print_results();
     unity_cleanup();
     return unity_stats.tests_failed == 0 ? 0 : 1;

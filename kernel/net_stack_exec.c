@@ -73,7 +73,57 @@ static void stack_view(net_tcp_view_t* v, uint16_t sp, uint16_t dp, uint32_t seq
     v->acknowledgment = ack; v->flags = flags; v->payload = 0; v->payload_length = 0U;
 }
 
+/* Lot 155: one piece of a ring send (<= OS_NET_WIRE_SEG_MAX bytes). */
+static int32_t stack_send_piece(net_stack_t* st, int id, const uint8_t* data, uint16_t length,
+                                uint8_t* out, uint16_t cap, uint16_t* out_length) {
+    net_wire_ctx_t ctx;
+    int rc;
+    if (net_wire_is_bound(id)) {
+        rc = stack_ctx(st, &ctx);
+        if (rc != 0) return rc;
+        return stack_run(st, &ctx, net_wire_op_send(&ctx, id, data, length, out, cap, out_length, 0U));
+    }
+    {
+        /* Loopback registry: the whole segment is built here, the reply
+         * carries its first cap bytes (as the wire path does). */
+        static uint8_t whole[NET_TCP_HEADER_SIZE + OS_NET_WIRE_SEG_MAX];
+        uint16_t built = 0U, i, n;
+        rc = net_socket_send(id, data, length, whole, (uint16_t)sizeof(whole), &built);
+        if (rc != 0) { *out_length = 0U; return rc; }
+        n = built < cap ? built : cap;
+        for (i = 0U; i < n; i++) out[i] = whole[i];
+        *out_length = n;
+        return 0;
+    }
+}
+
+/* Lot 155: a send staged in the relay ring. The bytes are cut into
+ * segments of at most OS_NET_WIRE_SEG_MAX, each one acknowledged before
+ * the next (the same stop-and-wait as a 72-byte send, 20 times fewer
+ * round trips). 0 = all sent, > 0 = bytes sent before an error, < 0 =
+ * nothing sent. */
+int32_t net_stack_ring_send(net_stack_t* st, int id, const uint8_t* data, uint32_t length,
+                            uint8_t* out, uint16_t cap, uint16_t* out_length) {
+    uint32_t sent = 0U;
+    int32_t rc;
+    if (!st || !data || !out || !out_length || length == 0U || length > OS_NET_RELAY_SEND_MAX)
+        return OS_SOCKET_BAD_ARGUMENT;
+    st->report.socket_ops++;
+    while (sent < length) {
+        uint32_t piece = length - sent;
+        if (piece > OS_NET_WIRE_SEG_MAX) piece = OS_NET_WIRE_SEG_MAX;
+        *out_length = 0U;
+        rc = stack_send_piece(st, id, data + sent, (uint16_t)piece, out, cap, out_length);
+        if (rc != 0) return sent > 0U ? (int32_t)sent : rc;
+        sent += piece;
+        st->report.ring_segments++;
+    }
+    return 0;
+}
+
 static int32_t stack_socket(net_stack_t* st, const os_net_relay_request_t* req,
+                            const uint8_t* bulk_in, uint32_t bulk_in_length,
+                            uint8_t* bulk_out, uint32_t* bulk_out_length,
                             uint8_t* out, uint16_t* out_length) {
     net_wire_ctx_t ctx;
     net_tcp_view_t view;
@@ -125,6 +175,13 @@ static int32_t stack_socket(net_stack_t* st, const os_net_relay_request_t* req,
             if (rc != 0) *out_length = 0U;
             return rc;
         case SYS_SOCKET_SEND:
+            if (req->arg1) {
+                int32_t r;
+                if (!bulk_in || bulk_in_length != req->arg1) return OS_SOCKET_BAD_ARGUMENT;
+                r = net_stack_ring_send(st, id, bulk_in, bulk_in_length, out, cap, out_length);
+                st->report.socket_ops--; /* counted once above */
+                return r;
+            }
             if (net_wire_is_bound(id)) {
                 rc = stack_ctx(st, &ctx);
                 if (rc != 0) return rc;
@@ -137,6 +194,22 @@ static int32_t stack_socket(net_stack_t* st, const os_net_relay_request_t* req,
         case SYS_SOCKET_FEED:
             return net_socket_feed(id, req->in, in_length);
         case SYS_SOCKET_RECEIVE:
+            if (req->arg1 > OS_NET_RELAY_MAX_OUT && bulk_out && bulk_out_length) {
+                /* Lot 155: a large receive answers through the relay ring. */
+                uint16_t got = 0U;
+                uint16_t want = (uint16_t)(req->arg1 < OS_NET_RELAY_RECV_MAX ? req->arg1 : OS_NET_RELAY_RECV_MAX);
+                if (net_wire_is_bound(id)) {
+                    rc = stack_ctx(st, &ctx);
+                    if (rc != 0) return rc;
+                    rc = stack_run(st, &ctx, net_wire_op_recv(&ctx, id, bulk_out, want, &got, 0U));
+                } else {
+                    rc = net_socket_receive(id, bulk_out, want, &got);
+                }
+                if (rc != 0) got = 0U;
+                *bulk_out_length = got;
+                if (got > 0U) st->report.ring_recvs++;
+                return rc;
+            }
             if (net_wire_is_bound(id)) {
                 rc = stack_ctx(st, &ctx);
                 if (rc != 0) return rc;
@@ -259,7 +332,8 @@ int32_t net_stack_exec(net_stack_t* stack, const os_net_relay_request_t* request
         return stack_peer(request, out, out_length);
     if (!out) return OS_SOCKET_BAD_ARGUMENT;
     {
-        int32_t rc = stack_socket(stack, request, out, &local_length);
+        int32_t rc = stack_socket(stack, request, bulk_in, bulk_in_length, bulk_out, bulk_out_length,
+                                  out, &local_length);
         if (out_length) *out_length = local_length;
         return rc;
     }

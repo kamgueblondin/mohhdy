@@ -115,7 +115,9 @@ static net_stack_t stack;
 static uint8_t stack_tx[KERNEL_LLM_FRAME_CAPACITY];
 static uint8_t stack_rx[KERNEL_LLM_FRAME_CAPACITY];
 static uint8_t bulk_in[OS_NET_RELAY_BULK_MAX];
-static uint8_t bulk_out[OS_NET_RELAY_BULK_MAX];
+/* Lot 155: relay ring buffers (a large send in, a large receive out). */
+static uint8_t ring_in[OS_NET_RELAY_SEND_MAX];
+static uint8_t bulk_out[OS_NET_RELAY_BULK_MAX > OS_NET_RELAY_RECV_MAX ? OS_NET_RELAY_BULK_MAX : OS_NET_RELAY_RECV_MAX];
 /* Lot 90: frames the worker took off the card between two relay ops
  * (net_rxq.h); the stack's poll serves them first, oldest first */
 static uint8_t rxq_mem[NET_RXQ_BYTES];
@@ -401,6 +403,9 @@ static int32_t relay_execute(const os_net_relay_request_t* req, os_net_relay_rep
             return rc;
         case SYS_SOCKET_SEND: {
             os_socket_send_request_t r;
+            /* Lot 155: no Ring 3 stack, no relay ring: the caller falls
+             * back to OS_NET_RELAY_MAX_IN pieces. */
+            if (req->arg1) return OS_SOCKET_BUFFER_SMALL;
             rc = wire_io(SYS_NET_WIRE_SEND, (int32_t)req->arg0, in, (uint16_t)in_length,
                          reply->out, (uint16_t)cap, &reply->out_length);
             if (rc != OS_NET_WIRE_NOT_BOUND) return rc;
@@ -556,7 +561,16 @@ static int32_t stack_execute(const os_net_relay_request_t* req, os_net_relay_rep
         if (got < 0) return got;
         in_length = (uint32_t)got;
     }
-    rc = net_stack_exec(&stack, req, bulk_in, in_length, reply->out, &small, bulk_out, &out_length);
+    if (req->op == SYS_SOCKET_SEND && req->arg1) {
+        /* Lot 155: the payload waits in the kernel relay ring. */
+        if (req->arg1 > sizeof(ring_in)) return OS_SOCKET_BUFFER_SMALL;
+        asm volatile("int $0x80" : "=a"(got) : "a"(SYS_NET_RELAY_BULK), "b"(OS_NET_RELAY_BULK_FETCH),
+                     "c"(req->job_id), "d"(ring_in), "S"(req->arg1));
+        if (got < 0) return got;
+        rc = net_stack_exec(&stack, req, ring_in, (uint32_t)got, reply->out, &small, bulk_out, &out_length);
+    } else {
+        rc = net_stack_exec(&stack, req, bulk_in, in_length, reply->out, &small, bulk_out, &out_length);
+    }
     reply->out_length = small;
     if (out_length) {
         asm volatile("int $0x80" : "=a"(got) : "a"(SYS_NET_RELAY_BULK), "b"(OS_NET_RELAY_BULK_PUT),

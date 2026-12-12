@@ -338,6 +338,128 @@ static void test_peer_data_bulk(void) {
     TEST_ASSERT_EQUAL(8443, back.port);
 }
 
+/* Lot 155: loopback pair for the relay ring tests (a connected, b accepted). */
+static void ring_pair(net_stack_t* st, int32_t* pa, int32_t* pb) {
+    os_net_relay_request_t r;
+    os_socket_passive_view_t pv;
+    os_socket_syn_ack_t sa;
+    uint8_t out[OS_NET_RELAY_MAX_OUT], synack[OS_NET_RELAY_MAX_OUT];
+    uint16_t n = 0U, synack_len = 0U;
+    int32_t a, b;
+    request(&r, SYS_SOCKET_OPEN, 41001U, 41002U, 500U);
+    a = net_stack_exec(st, &r, 0, 0U, out, &n, 0, 0);
+    request(&r, SYS_SOCKET_LISTEN, 41002U, 9000U, 0U);
+    b = net_stack_exec(st, &r, 0, 0U, out, &n, 0, 0);
+    TEST_ASSERT_TRUE(a >= 0 && b >= 0);
+    memset(&pv, 0, sizeof(pv));
+    pv.source_port = 41001U; pv.destination_port = 41002U; pv.sequence = 500U; pv.flags = 0x02U;
+    request(&r, SYS_SOCKET_ACCEPT_SYN, (uint32_t)b, 0U, 0U);
+    r.in_length = (uint16_t)sizeof(pv); memcpy(r.in, &pv, sizeof(pv));
+    TEST_ASSERT_EQUAL(0, net_stack_exec(st, &r, 0, 0U, out, &n, 0, 0));
+    request(&r, SYS_SOCKET_BUILD_SYN_ACK, (uint32_t)b, 0U, 0U);
+    TEST_ASSERT_EQUAL(0, net_stack_exec(st, &r, 0, 0U, synack, &synack_len, 0, 0));
+    memset(&sa, 0, sizeof(sa));
+    sa.source_port = (uint16_t)((synack[0] << 8) | synack[1]);
+    sa.destination_port = (uint16_t)((synack[2] << 8) | synack[3]);
+    sa.sequence = be32_at(synack + 4); sa.acknowledgment = be32_at(synack + 8); sa.flags = synack[13];
+    request(&r, SYS_SOCKET_ACCEPT_SYN_ACK, (uint32_t)a, 0U, 0U);
+    r.in_length = (uint16_t)sizeof(sa); memcpy(r.in, &sa, sizeof(sa));
+    TEST_ASSERT_EQUAL(0, net_stack_exec(st, &r, 0, 0U, out, &n, 0, 0));
+    memset(&pv, 0, sizeof(pv));
+    pv.source_port = 41001U; pv.destination_port = 41002U;
+    pv.sequence = sa.acknowledgment; pv.acknowledgment = sa.sequence + 1U; pv.flags = 0x10U;
+    request(&r, SYS_SOCKET_ACCEPT_ACK, (uint32_t)b, 0U, 0U);
+    r.in_length = (uint16_t)sizeof(pv); memcpy(r.in, &pv, sizeof(pv));
+    TEST_ASSERT_EQUAL(0, net_stack_exec(st, &r, 0, 0U, out, &n, 0, 0));
+    *pa = a; *pb = b;
+}
+
+/* Lot 155: a ring send of 5000 bytes leaves as 1460 + 1460 + 1460 + 620;
+ * malformed ring requests are refused; a ring receive answers through
+ * bulk_out instead of the 256-byte reply. */
+static void test_lot155_ring_send_segments(void) {
+    static uint8_t data[OS_NET_RELAY_SEND_MAX + 8U], bulk[OS_NET_RELAY_RECV_MAX];
+    net_stack_t st;
+    os_net_relay_request_t r;
+    uint8_t seg[OS_NET_RELAY_MAX_OUT], out[OS_NET_RELAY_MAX_OUT];
+    uint16_t seg_len = 0U, n = 0U;
+    uint32_t i, bulk_len = 0U;
+    int32_t a, b;
+    for (i = 0U; i < sizeof(data); i++) data[i] = (uint8_t)('a' + i % 26U);
+    stack_setup(&st, 0);
+    ring_pair(&st, &a, &b);
+    request(&r, SYS_SOCKET_SEND, (uint32_t)a, 5000U, 0U);
+    TEST_ASSERT_EQUAL(0, net_stack_exec(&st, &r, data, 5000U, seg, &seg_len, 0, 0));
+    TEST_ASSERT_EQUAL(4, (int)st.report.ring_segments);
+    /* The reply carries the last segment (20-byte header + 620 bytes, cut to 256). */
+    TEST_ASSERT_EQUAL((int)OS_NET_RELAY_MAX_OUT, (int)seg_len);
+    TEST_ASSERT_EQUAL(0, memcmp(seg + 20, data + 4380U, OS_NET_RELAY_MAX_OUT - 20U));
+    /* Length must match what the worker fetched; bounds are enforced. */
+    request(&r, SYS_SOCKET_SEND, (uint32_t)a, 5000U, 0U);
+    TEST_ASSERT_EQUAL(OS_SOCKET_BAD_ARGUMENT, net_stack_exec(&st, &r, data, 4999U, seg, &seg_len, 0, 0));
+    TEST_ASSERT_EQUAL(OS_SOCKET_BAD_ARGUMENT, net_stack_exec(&st, &r, 0, 5000U, seg, &seg_len, 0, 0));
+    request(&r, SYS_SOCKET_SEND, (uint32_t)a, OS_NET_RELAY_SEND_MAX + 1U, 0U);
+    TEST_ASSERT_EQUAL(OS_SOCKET_BAD_ARGUMENT,
+                      net_stack_exec(&st, &r, data, OS_NET_RELAY_SEND_MAX + 1U, seg, &seg_len, 0, 0));
+    TEST_ASSERT_EQUAL(OS_SOCKET_BAD_ARGUMENT, net_stack_ring_send(&st, a, data, 0U, seg, sizeof(seg), &seg_len));
+    TEST_ASSERT_EQUAL(4, (int)st.report.ring_segments);
+    /* Exactly one segment and exactly the maximum. */
+    TEST_ASSERT_EQUAL(0, net_stack_ring_send(&st, a, data, OS_NET_WIRE_SEG_MAX, seg, sizeof(seg), &seg_len));
+    TEST_ASSERT_EQUAL(5, (int)st.report.ring_segments);
+    TEST_ASSERT_EQUAL(0, net_stack_ring_send(&st, a, data, OS_NET_RELAY_SEND_MAX, seg, sizeof(seg), &seg_len));
+    TEST_ASSERT_EQUAL(5 + 6, (int)st.report.ring_segments); /* 8192 = 5 x 1460 + 892 */
+    /* Nothing sent on a socket that is not connected: the error, not 0. */
+    TEST_ASSERT_TRUE(net_stack_ring_send(&st, 7, data, 3000U, seg, sizeof(seg), &seg_len) < 0);
+    /* Ring receive: feed "pong" into b, then read it with capacity 4096. */
+    request(&r, SYS_SOCKET_SEND, (uint32_t)a, 0U, 0U);
+    r.in_length = 4U; memcpy(r.in, "pong", 4);
+    /* a's sequence moved by the ring sends: feed a fresh segment built now. */
+    TEST_ASSERT_EQUAL(0, net_stack_exec(&st, &r, 0, 0U, seg, &seg_len, 0, 0));
+    (void)out; (void)n;
+    request(&r, SYS_SOCKET_RECEIVE, (uint32_t)b, OS_NET_RELAY_RECV_MAX, 0U);
+    TEST_ASSERT_EQUAL(0, net_stack_exec(&st, &r, 0, 0U, out, &n, bulk, &bulk_len));
+    TEST_ASSERT_EQUAL(0, (int)n); /* nothing in the small reply */
+    TEST_ASSERT_EQUAL(0, (int)bulk_len); /* nothing fed to b yet */
+    TEST_ASSERT_EQUAL(0, (int)st.report.ring_recvs);
+}
+
+/* Lot 155: ring receive of data that is there. */
+static void test_lot155_ring_receive(void) {
+    static uint8_t bulk[OS_NET_RELAY_RECV_MAX];
+    net_stack_t st;
+    os_net_relay_request_t r;
+    uint8_t seg[OS_NET_RELAY_MAX_OUT], out[OS_NET_RELAY_MAX_OUT];
+    uint16_t seg_len = 0U, n = 0U;
+    uint32_t bulk_len = 0U;
+    int32_t a, b;
+    stack_setup(&st, 0);
+    ring_pair(&st, &a, &b);
+    request(&r, SYS_SOCKET_SEND, (uint32_t)a, 0U, 0U);
+    r.in_length = 5U; memcpy(r.in, "ring!", 5);
+    TEST_ASSERT_EQUAL(0, net_stack_exec(&st, &r, 0, 0U, seg, &seg_len, 0, 0));
+    request(&r, SYS_SOCKET_FEED, (uint32_t)b, 0U, 0U);
+    r.in_length = seg_len; memcpy(r.in, seg, seg_len);
+    TEST_ASSERT_EQUAL(0, net_stack_exec(&st, &r, 0, 0U, out, &n, 0, 0));
+    /* arg1 <= 256 keeps the small reply. */
+    request(&r, SYS_SOCKET_RECEIVE, (uint32_t)b, 200U, 0U);
+    r.out_capacity = 2U;
+    TEST_ASSERT_EQUAL(0, net_stack_exec(&st, &r, 0, 0U, out, &n, bulk, &bulk_len));
+    TEST_ASSERT_EQUAL(2, (int)n);
+    TEST_ASSERT_EQUAL(0, (int)bulk_len);
+    TEST_ASSERT_EQUAL(0, memcmp(out, "ri", 2));
+    /* arg1 > 256: the rest comes back through bulk_out. */
+    request(&r, SYS_SOCKET_RECEIVE, (uint32_t)b, 9000U, 0U);
+    TEST_ASSERT_EQUAL(0, net_stack_exec(&st, &r, 0, 0U, out, &n, bulk, &bulk_len));
+    TEST_ASSERT_EQUAL(0, (int)n);
+    TEST_ASSERT_EQUAL(3, (int)bulk_len);
+    TEST_ASSERT_EQUAL(0, memcmp(bulk, "ng!", 3));
+    TEST_ASSERT_EQUAL(1, (int)st.report.ring_recvs);
+    /* Without a bulk buffer the small path answers. */
+    request(&r, SYS_SOCKET_RECEIVE, (uint32_t)b, 9000U, 0U);
+    TEST_ASSERT_EQUAL(0, net_stack_exec(&st, &r, 0, 0U, out, &n, 0, 0));
+    TEST_ASSERT_EQUAL(0, (int)n);
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_bulk_sizes);
@@ -348,6 +470,8 @@ int main(void) {
     RUN_TEST(test_wire_connect_framed_in_ring3);
     RUN_TEST(test_llm_ops_bulk);
     RUN_TEST(test_peer_data_bulk);
+    RUN_TEST(test_lot155_ring_send_segments);
+    RUN_TEST(test_lot155_ring_receive);
     unity_print_results();
     unity_cleanup();
     return unity_stats.tests_failed == 0 ? 0 : 1;

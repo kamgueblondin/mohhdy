@@ -38,6 +38,13 @@ int shell_collab_line(const char* line);
 #include "osui_ide.h"
 #include "fsops.h"
 #include "shell_gzip.h"
+#include "shell_text.h"
+#include "shell_find.h"
+#include "shell_calc.h"
+#include "shell_sed.h"
+#include "shell_more.h"
+#include "shell_awk.h"
+#include "shell_split.h"
 #include "shell_tar.h"
 #include "shell_arcmeta.h"
 #include "shell_zip.h"
@@ -3696,6 +3703,10 @@ static int is_builtin(const char* cmd) {
         "kill", "spawn", "yield", "ipc-send", "ipc-recv", "service-publish", "service-grant", "service-find", "service-status", "service-watch", "service-event-pull", "cap-token", "id-key", "spill-drops", "right-token", "mount-journal", "mount-journal-add", "vfs-backend-probe", "vfs-backend-write-probe", "vfs-backend-remove-probe", "vfs-backend-rename-probe", "vfs-grant", "vfs-read", "vfs-stat", "vfs-stats", "vfs-mount-add", "vfs-mount-remove", "vfs-write", "vfs-remove", "vfs-rename", "vfs-mkdir", "vfs-rmdir", "jobs", "top", "getpid", "uptime", "date", "rtc-check", "whoami",
         "alias", "unalias", "export", "which", "rc",
         "grep", "wc", "sort", "head", "tail", "gzip", "gunzip", "zcat", "tar", "zip", "unzip",
+        "uniq", "cut", "tr", "nl", "tac", "rev", "seq", "diff", "cmp", "sha256sum", "crc32", "base64", "xxd", "fold", "paste", "comm",
+        "find", "du", "tree", "basename", "dirname", "realpath",
+        "expr", "calc", "factor", "sed",
+        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort",
         "logout", "reboot", "shutdown",
         "aistats", "aimode", "aihelp", "aitest",
         "session-new", "session-use", "session-status", "session-list", "session-end",
@@ -5284,6 +5295,12 @@ static void cmd_net_relay_status(shell_context_t* ctx, char args[][128], int arg
     print_string(" stale "); print_uint(st.stale);
     print_string(" pending "); print_uint(st.pending);
     print_string(" end\n");
+    /* Lot 155: relay ring (large sends in, large receives out). */
+    print_string("net-relay ring sends "); print_uint(st.ring_sends);
+    print_string(" recvs "); print_uint(st.ring_recvs);
+    print_string(" in "); print_uint(st.ring_bytes_in);
+    print_string(" out "); print_uint(st.ring_bytes_out);
+    print_string("\n");
 }
 
 /* Lot 4 (US-001): PCI inventory enumerated by the Ring 3 pcidriver. */
@@ -5873,6 +5890,12 @@ static void shz_print_err(const char* s) { print_error(s); }
 
 static void cmd_gz(shell_context_t* ctx, int prog, char args[][128], int arg_count) {
     ctx->last_rc = shz_run(&shell_fs_io, ctx->current_dir, prog, args, arg_count, print_string, shz_print_err);
+}
+
+/* Lot 155: uniq, cut, tr, nl, tac, rev, seq, diff, cmp, sha256sum, crc32,
+ * base64, xxd, fold, paste and comm over the kernel VFS (shell_text.c) */
+static void cmd_text(shell_context_t* ctx, int prog, char args[][128], int arg_count) {
+    ctx->last_rc = shtx_run(&shell_fs_io, ctx->current_dir, prog, args, arg_count, print_string, shz_print_err);
 }
 
 /* Lot 153: tar (ustar, gzip optional) over the kernel VFS (shell_tar.c) */
@@ -7624,6 +7647,37 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         return 1;
     } else if (strcmp(command, "gzip") == 0) {
         cmd_gz(ctx, SHZ_GZIP, args, arg_count);
+        return 1;
+    } else if (shsp_lookup(command) >= 0) {
+        /* Lot 155: split and tsort (shell_split.c) */
+        ctx->last_rc = shsp_run(&shell_fs_io, ctx->current_dir, shsp_lookup(command), args, arg_count,
+                                print_string, shz_print_err);
+        return 1;
+    } else if (shawk_lookup(command) >= 0) {
+        /* Lot 155: integer awk (shell_awk.c, regexes from shell_sed.c) */
+        ctx->last_rc = shawk_run(&shell_fs_io, ctx->current_dir, args, arg_count, print_string, shz_print_err);
+        return 1;
+    } else if (shmr_lookup(command) >= 0) {
+        /* Lot 155: printf, od, strings, cal, column, join, numfmt (shell_more.c) */
+        ctx->last_rc = shmr_run(&shell_fs_io, ctx->current_dir, shmr_lookup(command), args, arg_count,
+                                print_string, shz_print_err);
+        return 1;
+    } else if (shsed_lookup(command) >= 0) {
+        /* Lot 155: sed with a bounded POSIX regex engine (shell_sed.c) */
+        ctx->last_rc = shsed_run(&shell_fs_io, ctx->current_dir, args, arg_count, print_string, shz_print_err);
+        return 1;
+    } else if (shcl_lookup(command) >= 0) {
+        /* Lot 155: expr, calc, factor (shell_calc.c), 32-bit checked */
+        ctx->last_rc = shcl_run(shcl_lookup(command), args, arg_count, print_string, shz_print_err);
+        return 1;
+    } else if (shfd_lookup(command) >= 0) {
+        /* Lot 155: find, du, tree, basename, dirname, realpath (shell_find.c) */
+        ctx->last_rc = shfd_run(&shell_fs_io, ctx->current_dir, shfd_lookup(command), args, arg_count,
+                                print_string, shz_print_err);
+        return 1;
+    } else if (shtx_lookup(command) >= 0) {
+        /* Lot 155: text tools (shell_text.c), same code for the explorer */
+        cmd_text(ctx, shtx_lookup(command), args, arg_count);
         return 1;
     } else if (strcmp(command, "gunzip") == 0) {
         cmd_gz(ctx, SHZ_GUNZIP, args, arg_count);

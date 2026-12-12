@@ -1,0 +1,1080 @@
+/* shell_awk.c - Lot 155: integer awk (see shell_awk.h).
+ *
+ * Tree-walking interpreter: the program is parsed once into a node pool,
+ * then BEGIN, each input record and END run over it. Values are a 32-bit
+ * integer or a short string (128 bytes, truncated with a bounded copy). */
+#include "shell_awk.h"
+#include "shell_sed.h"
+#include "shell_more.h"
+#include <stddef.h>
+
+static int ak_strcmp(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+static int ak_strlen(const char *s) { int n = 0; while (s[n]) n++; return n; }
+static void ak_copy(char *d, const char *s, int cap) { int i = 0; while (s[i] && i < cap - 1) { d[i] = s[i]; i++; } d[i] = 0; }
+
+int shawk_lookup(const char *name) { return name && !ak_strcmp(name, "awk") ? 0 : -1; }
+
+/* ---- values ---- */
+#define VSTR 128
+/* strnum: a field that looks numeric compares as a number (POSIX);
+ * string constants and concatenations compare as strings. */
+typedef struct { int isnum; int strnum; long num; char str[VSTR]; } val_t;
+
+static void fmt_long(long v, char *out) {
+    char t[16];
+    int n = 0, i = 0;
+    unsigned long u;
+    if (v < 0) { out[i++] = '-'; u = (unsigned long)(-(v + 1)) + 1UL; } else u = (unsigned long)v;
+    do { t[n++] = (char)('0' + (int)(u % 10UL)); u /= 10UL; } while (u);
+    while (n) out[i++] = t[--n];
+    out[i] = 0;
+}
+/* awk "looks numeric": optional blanks, sign, digits, blanks */
+static int looks_num(const char *s, long *v) {
+    long r = 0;
+    int neg = 0, any = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '-' || *s == '+') { neg = *s == '-'; s++; }
+    while (*s >= '0' && *s <= '9') { if (r < 214748364L) r = r * 10 + (*s - '0'); else r = 2147483647L; s++; any = 1; }
+    while (*s == ' ' || *s == '\t') s++;
+    if (!any || *s) return 0;
+    *v = neg ? -r : r;
+    return 1;
+}
+/* numeric value of a string: leading number, else 0 */
+static long str_num(const char *s) {
+    long r = 0;
+    int neg = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '-' || *s == '+') { neg = *s == '-'; s++; }
+    while (*s >= '0' && *s <= '9') { if (r < 214748364L) r = r * 10 + (*s - '0'); s++; }
+    return neg ? -r : r;
+}
+static long vnum(const val_t *v) { return v->isnum ? v->num : str_num(v->str); }
+static void vstr(const val_t *v, char *out) { if (v->isnum) fmt_long(v->num, out); else ak_copy(out, v->str, VSTR); }
+static void set_num(val_t *v, long n) { v->isnum = 1; v->strnum = 0; v->num = n; v->str[0] = 0; }
+static void set_str(val_t *v, const char *s) { v->isnum = 0; v->strnum = 0; v->num = 0; ak_copy(v->str, s, VSTR); }
+static int vtrue(const val_t *v) { return v->isnum ? v->num != 0 : v->str[0] != 0; }
+
+/* ---- lexer ---- */
+enum {
+    T_EOF, T_NUM, T_STR, T_RE, T_NAME, T_FUNC, T_BEGIN, T_END, T_PRINT, T_PRINTF, T_IF, T_ELSE,
+    T_WHILE, T_FOR, T_NEXT, T_EXIT, T_LBRACE, T_RBRACE, T_LPAREN, T_RPAREN, T_SEMI, T_NL, T_COMMA,
+    T_DOLLAR, T_ASSIGN, T_ADDA, T_SUBA, T_MULA, T_DIVA, T_MODA, T_INC, T_DEC, T_PLUS, T_MINUS, T_MUL,
+    T_DIV, T_MOD, T_LT, T_LE, T_GT, T_GE, T_EQ, T_NE, T_MATCH, T_NOMATCH, T_AND, T_OR, T_NOT,
+    T_QUEST, T_COLON
+};
+
+typedef struct { int t; long num; char s[VSTR]; } tok_t;
+
+typedef struct {
+    const char *p;
+    tok_t tok;
+    const char *err;
+    int prev_value; /* last token could end a value: '/' is division */
+} lex_t;
+
+static const char *const g_funcs[5] = { "length", "substr", "index", "toupper", "tolower" };
+
+static void lex_next(lex_t *L) {
+    const char *p = L->p;
+    tok_t *t = &L->tok;
+    t->s[0] = 0;
+    while (*p == ' ' || *p == '\t' || (*p == '\\' && p[1] == '\n')) p += *p == '\\' ? 2 : 1;
+    if (*p == '#') while (*p && *p != '\n') p++;
+    if (!*p) { t->t = T_EOF; L->p = p; return; }
+    if (*p == '\n') { t->t = T_NL; L->p = p + 1; L->prev_value = 0; return; }
+    if (*p >= '0' && *p <= '9') {
+        long r = 0;
+        while (*p >= '0' && *p <= '9') { if (r > 214748364L) { L->err = "nombre trop grand"; } r = r * 10 + (*p++ - '0'); }
+        t->t = T_NUM; t->num = r; L->p = p; L->prev_value = 1; return;
+    }
+    if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_') {
+        int k = 0, i;
+        while (((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_') && k < 31)
+            t->s[k++] = *p++;
+        t->s[k] = 0;
+        L->p = p;
+        L->prev_value = 1;
+        t->t = T_NAME;
+        if (!ak_strcmp(t->s, "BEGIN")) t->t = T_BEGIN;
+        else if (!ak_strcmp(t->s, "END")) t->t = T_END;
+        else if (!ak_strcmp(t->s, "print")) { t->t = T_PRINT; L->prev_value = 0; }
+        else if (!ak_strcmp(t->s, "printf")) { t->t = T_PRINTF; L->prev_value = 0; }
+        else if (!ak_strcmp(t->s, "if")) t->t = T_IF;
+        else if (!ak_strcmp(t->s, "else")) t->t = T_ELSE;
+        else if (!ak_strcmp(t->s, "while")) t->t = T_WHILE;
+        else if (!ak_strcmp(t->s, "for")) t->t = T_FOR;
+        else if (!ak_strcmp(t->s, "next")) t->t = T_NEXT;
+        else if (!ak_strcmp(t->s, "exit")) t->t = T_EXIT;
+        else for (i = 0; i < 5; i++) if (!ak_strcmp(t->s, g_funcs[i])) { t->t = T_FUNC; t->num = i; }
+        return;
+    }
+    if (*p == '"') {
+        int k = 0;
+        p++;
+        while (*p && *p != '"') {
+            char c = *p++;
+            if (c == '\\' && *p) {
+                c = *p++;
+                c = c == 'n' ? '\n' : c == 't' ? '\t' : c;
+            }
+            if (k < VSTR - 1) t->s[k++] = c;
+        }
+        if (*p != '"') { L->err = "chaine non terminee"; t->t = T_EOF; L->p = p; return; }
+        t->s[k] = 0;
+        t->t = T_STR; L->p = p + 1; L->prev_value = 1; return;
+    }
+    if (*p == '/' && !L->prev_value) {
+        int k = 0;
+        p++;
+        while (*p && *p != '/' && *p != '\n') {
+            if (*p == '\\' && p[1] == '/') { if (k < VSTR - 1) t->s[k++] = '/'; p += 2; continue; }
+            if (k < VSTR - 1) t->s[k++] = *p;
+            p++;
+        }
+        if (*p != '/') { L->err = "expression reguliere non terminee"; t->t = T_EOF; L->p = p; return; }
+        t->s[k] = 0;
+        t->t = T_RE; L->p = p + 1; L->prev_value = 1; return;
+    }
+    {
+        int two = 1;
+        char c = p[0], d = p[1];
+        L->prev_value = 0;
+        if (c == '+' && d == '+') { t->t = T_INC; L->prev_value = 1; }
+        else if (c == '-' && d == '-') { t->t = T_DEC; L->prev_value = 1; }
+        else if (c == '+' && d == '=') t->t = T_ADDA;
+        else if (c == '-' && d == '=') t->t = T_SUBA;
+        else if (c == '*' && d == '=') t->t = T_MULA;
+        else if (c == '/' && d == '=') t->t = T_DIVA;
+        else if (c == '%' && d == '=') t->t = T_MODA;
+        else if (c == '<' && d == '=') t->t = T_LE;
+        else if (c == '>' && d == '=') t->t = T_GE;
+        else if (c == '=' && d == '=') t->t = T_EQ;
+        else if (c == '!' && d == '=') t->t = T_NE;
+        else if (c == '!' && d == '~') t->t = T_NOMATCH;
+        else if (c == '&' && d == '&') t->t = T_AND;
+        else if (c == '|' && d == '|') t->t = T_OR;
+        else {
+            two = 0;
+            switch (c) {
+            case '{': t->t = T_LBRACE; break;
+            case '}': t->t = T_RBRACE; break;
+            case '(': t->t = T_LPAREN; break;
+            case ')': t->t = T_RPAREN; L->prev_value = 1; break;
+            case ';': t->t = T_SEMI; break;
+            case ',': t->t = T_COMMA; break;
+            case '$': t->t = T_DOLLAR; break;
+            case '=': t->t = T_ASSIGN; break;
+            case '+': t->t = T_PLUS; break;
+            case '-': t->t = T_MINUS; break;
+            case '*': t->t = T_MUL; break;
+            case '/': t->t = T_DIV; break;
+            case '%': t->t = T_MOD; break;
+            case '<': t->t = T_LT; break;
+            case '>': t->t = T_GT; break;
+            case '~': t->t = T_MATCH; break;
+            case '!': t->t = T_NOT; break;
+            case '?': t->t = T_QUEST; break;
+            case ':': t->t = T_COLON; break;
+            default: L->err = "caractere inattendu"; t->t = T_EOF; L->p = p; return;
+            }
+        }
+        L->p = p + (two ? 2 : 1);
+    }
+}
+
+/* ---- AST ---- */
+enum {
+    N_NUM, N_STR, N_RE, N_VAR, N_FIELD, N_ASSIGN, N_PREINC, N_POSTINC, N_BIN, N_CONCAT, N_MATCH,
+    N_AND, N_OR, N_NOT, N_NEG, N_COND, N_CALL,
+    N_PRINT, N_PRINTF, N_IF, N_WHILE, N_FOR, N_BLOCK, N_NEXT, N_EXIT, N_EXPR
+};
+
+#define NODES_MAX 1024
+typedef struct {
+    unsigned char k, op;
+    int a, b, c, d;   /* children */
+    int next;         /* next statement / argument */
+    long num;
+    int str;          /* string pool offset */
+} node_t;
+
+static node_t g_n[NODES_MAX];
+static int g_nn;
+static char g_pool[4096];
+static int g_pl;
+
+static char g_var_name[SHAWK_VARS_MAX][32];
+static val_t g_var[SHAWK_VARS_MAX];
+static int g_nvar;
+
+typedef struct { int kind; int pattern; int action; } rule_t; /* kind 0 normal, 1 BEGIN, 2 END */
+static rule_t g_rules[32];
+static int g_nrules;
+
+static lex_t g_L;
+static const char *E_SYN = "erreur de syntaxe";
+
+static int nnew(int k) {
+    node_t *x;
+    if (g_nn >= NODES_MAX) { g_L.err = "programme trop long"; return -1; }
+    x = &g_n[g_nn];
+    x->k = (unsigned char)k; x->op = 0; x->a = x->b = x->c = x->d = -1; x->next = -1; x->num = 0; x->str = -1;
+    return g_nn++;
+}
+static int pool_add(const char *s) {
+    int n = ak_strlen(s), at = g_pl;
+    if (g_pl + n + 1 > (int)sizeof(g_pool)) { g_L.err = "programme trop long"; return -1; }
+    ak_copy(g_pool + g_pl, s, n + 1);
+    g_pl += n + 1;
+    return at;
+}
+static int var_index(const char *name) {
+    int i;
+    for (i = 0; i < g_nvar; i++) if (!ak_strcmp(g_var_name[i], name)) return i;
+    if (g_nvar >= SHAWK_VARS_MAX) { g_L.err = "plus de 64 variables"; return -1; }
+    ak_copy(g_var_name[g_nvar], name, 32);
+    set_str(&g_var[g_nvar], "");
+    return g_nvar++;
+}
+
+#define TK (g_L.tok.t)
+static int accept(int t) { if (TK == t) { lex_next(&g_L); return 1; } return 0; }
+static int expect(int t) { if (TK == t) { lex_next(&g_L); return 0; } if (!g_L.err) g_L.err = E_SYN; return -1; }
+static void skip_nl(void) { while (TK == T_NL || TK == T_SEMI) lex_next(&g_L); }
+static void skip_only_nl(void) { while (TK == T_NL) lex_next(&g_L); }
+
+static int p_expr(int no_gt);
+static int p_ternary(int no_gt);
+
+static int p_primary(int no_gt) {
+    int x;
+    switch (TK) {
+    case T_NUM: x = nnew(N_NUM); if (x < 0) return -1; g_n[x].num = g_L.tok.num; lex_next(&g_L); return x;
+    case T_STR: x = nnew(N_STR); if (x < 0) return -1; g_n[x].str = pool_add(g_L.tok.s); lex_next(&g_L); return x;
+    case T_RE: x = nnew(N_RE); if (x < 0) return -1; g_n[x].str = pool_add(g_L.tok.s); lex_next(&g_L); return x;
+    case T_LPAREN:
+        lex_next(&g_L);
+        x = p_expr(0);
+        if (x < 0 || expect(T_RPAREN) < 0) return -1;
+        return x;
+    case T_DOLLAR: {
+        int e;
+        lex_next(&g_L);
+        x = nnew(N_FIELD); if (x < 0) return -1;
+        if (TK == T_LPAREN) { lex_next(&g_L); e = p_expr(0); if (e < 0 || expect(T_RPAREN) < 0) return -1; }
+        else e = p_primary(no_gt);
+        if (e < 0) return -1;
+        g_n[x].a = e;
+        return x;
+    }
+    case T_NAME: {
+        int v = var_index(g_L.tok.s);
+        if (v < 0) return -1;
+        x = nnew(N_VAR); if (x < 0) return -1;
+        g_n[x].num = v;
+        lex_next(&g_L);
+        return x;
+    }
+    case T_FUNC: {
+        int f = (int)g_L.tok.num, nargs = 0, last = -1;
+        x = nnew(N_CALL); if (x < 0) return -1;
+        g_n[x].num = f;
+        lex_next(&g_L);
+        if (accept(T_LPAREN)) {
+            if (TK != T_RPAREN) {
+                for (;;) {
+                    int e = p_ternary(0);
+                    if (e < 0) return -1;
+                    if (last < 0) g_n[x].a = e; else g_n[last].next = e;
+                    last = e;
+                    nargs++;
+                    if (!accept(T_COMMA)) break;
+                }
+            }
+            if (expect(T_RPAREN) < 0) return -1;
+        }
+        {
+            static const int lo[5] = { 0, 2, 2, 1, 1 }, hi[5] = { 1, 3, 2, 1, 1 };
+            if (nargs < lo[f] || nargs > hi[f]) { g_L.err = "nombre d'arguments invalide"; return -1; }
+        }
+        g_n[x].c = nargs;
+        return x;
+    }
+    case T_INC: case T_DEC: {
+        int op = TK == T_INC ? 1 : -1, e;
+        lex_next(&g_L);
+        e = p_primary(no_gt);
+        if (e < 0) return -1;
+        if (g_n[e].k != N_VAR && g_n[e].k != N_FIELD) { g_L.err = "++ ou -- sur une non-variable"; return -1; }
+        x = nnew(N_PREINC); if (x < 0) return -1;
+        g_n[x].a = e; g_n[x].num = op;
+        return x;
+    }
+    case T_MINUS: case T_PLUS: case T_NOT: {
+        int t = TK, e;
+        lex_next(&g_L);
+        e = p_primary(no_gt);
+        if (e < 0) return -1;
+        if (t == T_PLUS) { x = nnew(N_NEG); if (x < 0) return -1; g_n[x].a = e; g_n[x].num = 1; return x; }
+        x = nnew(t == T_MINUS ? N_NEG : N_NOT); if (x < 0) return -1;
+        g_n[x].a = e;
+        return x;
+    }
+    default:
+        if (!g_L.err) g_L.err = E_SYN;
+        return -1;
+    }
+}
+
+static int p_postfix(int no_gt) {
+    int x = p_primary(no_gt);
+    if (x < 0) return -1;
+    if ((TK == T_INC || TK == T_DEC) && (g_n[x].k == N_VAR || g_n[x].k == N_FIELD)) {
+        int y = nnew(N_POSTINC);
+        if (y < 0) return -1;
+        g_n[y].a = x; g_n[y].num = TK == T_INC ? 1 : -1;
+        lex_next(&g_L);
+        return y;
+    }
+    return x;
+}
+
+static int bin(int op, int a, int b) {
+    int x = nnew(N_BIN);
+    if (x < 0) return -1;
+    g_n[x].op = (unsigned char)op; g_n[x].a = a; g_n[x].b = b;
+    return x;
+}
+
+static int p_mul(int no_gt) {
+    int x = p_postfix(no_gt);
+    while (x >= 0 && (TK == T_MUL || TK == T_DIV || TK == T_MOD)) {
+        int op = TK, y;
+        lex_next(&g_L);
+        y = p_postfix(no_gt);
+        if (y < 0) return -1;
+        x = bin(op, x, y);
+    }
+    return x;
+}
+static int p_add(int no_gt) {
+    int x = p_mul(no_gt);
+    while (x >= 0 && (TK == T_PLUS || TK == T_MINUS)) {
+        int op = TK, y;
+        lex_next(&g_L);
+        y = p_mul(no_gt);
+        if (y < 0) return -1;
+        x = bin(op, x, y);
+    }
+    return x;
+}
+static int starts_value(void) {
+    return TK == T_NUM || TK == T_STR || TK == T_NAME || TK == T_DOLLAR || TK == T_FUNC || TK == T_LPAREN ||
+           TK == T_NOT || TK == T_INC || TK == T_DEC || TK == T_MINUS;
+}
+static int p_concat(int no_gt) {
+    int x = p_add(no_gt);
+    while (x >= 0 && starts_value() && TK != T_MINUS) {
+        int y = p_add(no_gt), c;
+        if (y < 0) return -1;
+        c = nnew(N_CONCAT);
+        if (c < 0) return -1;
+        g_n[c].a = x; g_n[c].b = y;
+        x = c;
+    }
+    return x;
+}
+static int p_cmp(int no_gt) {
+    int x = p_concat(no_gt);
+    while (x >= 0 && (TK == T_LT || TK == T_LE || (TK == T_GT && !no_gt) || TK == T_GE || TK == T_EQ || TK == T_NE)) {
+        int op = TK, y;
+        lex_next(&g_L);
+        y = p_concat(no_gt);
+        if (y < 0) return -1;
+        x = bin(op, x, y);
+    }
+    return x;
+}
+static int p_match(int no_gt) {
+    int x = p_cmp(no_gt);
+    while (x >= 0 && (TK == T_MATCH || TK == T_NOMATCH)) {
+        int neg = TK == T_NOMATCH, y, m;
+        lex_next(&g_L);
+        y = p_cmp(no_gt);
+        if (y < 0) return -1;
+        m = nnew(N_MATCH);
+        if (m < 0) return -1;
+        g_n[m].a = x; g_n[m].b = y; g_n[m].num = neg;
+        x = m;
+    }
+    return x;
+}
+static int p_and(int no_gt) {
+    int x = p_match(no_gt);
+    while (x >= 0 && TK == T_AND) {
+        int y, a;
+        lex_next(&g_L);
+        skip_only_nl();
+        y = p_match(no_gt);
+        if (y < 0) return -1;
+        a = nnew(N_AND); if (a < 0) return -1;
+        g_n[a].a = x; g_n[a].b = y;
+        x = a;
+    }
+    return x;
+}
+static int p_or(int no_gt) {
+    int x = p_and(no_gt);
+    while (x >= 0 && TK == T_OR) {
+        int y, a;
+        lex_next(&g_L);
+        skip_only_nl();
+        y = p_and(no_gt);
+        if (y < 0) return -1;
+        a = nnew(N_OR); if (a < 0) return -1;
+        g_n[a].a = x; g_n[a].b = y;
+        x = a;
+    }
+    return x;
+}
+static int p_ternary(int no_gt) {
+    int x = p_or(no_gt);
+    if (x >= 0 && TK == T_QUEST) {
+        int a, b, c;
+        lex_next(&g_L);
+        a = p_ternary(no_gt);
+        if (a < 0 || expect(T_COLON) < 0) return -1;
+        b = p_ternary(no_gt);
+        if (b < 0) return -1;
+        c = nnew(N_COND); if (c < 0) return -1;
+        g_n[c].a = x; g_n[c].b = a; g_n[c].c = b;
+        x = c;
+    }
+    return x;
+}
+static int p_expr(int no_gt) {
+    int x = p_ternary(no_gt);
+    if (x < 0) return -1;
+    if (TK == T_ASSIGN || TK == T_ADDA || TK == T_SUBA || TK == T_MULA || TK == T_DIVA || TK == T_MODA) {
+        int op = TK, y, a;
+        if (g_n[x].k != N_VAR && g_n[x].k != N_FIELD) { g_L.err = "affectation a une non-variable"; return -1; }
+        lex_next(&g_L);
+        y = p_expr(no_gt);
+        if (y < 0) return -1;
+        a = nnew(N_ASSIGN); if (a < 0) return -1;
+        g_n[a].op = (unsigned char)op; g_n[a].a = x; g_n[a].b = y;
+        return a;
+    }
+    return x;
+}
+
+static int p_stmt(void);
+
+static int p_block(void) {
+    int b = nnew(N_BLOCK), last = -1;
+    if (b < 0 || expect(T_LBRACE) < 0) return -1;
+    skip_nl();
+    while (TK != T_RBRACE) {
+        int s;
+        if (TK == T_EOF) { if (!g_L.err) g_L.err = "} manquant"; return -1; }
+        s = p_stmt();
+        if (s < 0) return -1;
+        if (last < 0) g_n[b].a = s; else g_n[last].next = s;
+        last = s;
+        skip_nl();
+    }
+    lex_next(&g_L);
+    return b;
+}
+
+static int p_simple_or_block(void) {
+    skip_only_nl();
+    if (TK == T_LBRACE) return p_block();
+    return p_stmt();
+}
+
+static int end_stmt(void) {
+    if (TK == T_SEMI || TK == T_NL) { lex_next(&g_L); return 0; }
+    if (TK == T_RBRACE || TK == T_EOF) return 0;
+    if (!g_L.err) g_L.err = E_SYN;
+    return -1;
+}
+
+static int p_stmt(void) {
+    int x;
+    switch (TK) {
+    case T_LBRACE: return p_block();
+    case T_PRINT: case T_PRINTF: {
+        int k = TK == T_PRINT ? N_PRINT : N_PRINTF, last = -1, paren = 0;
+        lex_next(&g_L);
+        x = nnew(k); if (x < 0) return -1;
+        if (TK == T_LPAREN) {
+            /* "print (a, b)" is a parenthesised list only when the closing
+             * parenthesis ends the statement; otherwise "(2 < 10) ? ..."
+             * is an ordinary expression: parse again from the saved state. */
+            const char *save = g_L.p;
+            tok_t st = g_L.tok;
+            int pv = g_L.prev_value, nn = g_nn, depth = 0, ok = 0;
+            lex_next(&g_L);
+            for (;;) {
+                if (TK == T_EOF || TK == T_NL) break;
+                if (TK == T_LPAREN) depth++;
+                if (TK == T_RPAREN) {
+                    if (!depth) {
+                        lex_next(&g_L);
+                        ok = TK == T_SEMI || TK == T_NL || TK == T_RBRACE || TK == T_EOF;
+                        break;
+                    }
+                    depth--;
+                }
+                lex_next(&g_L);
+            }
+            g_L.p = save; g_L.tok = st; g_L.prev_value = pv; g_nn = nn; g_L.err = 0;
+            if (ok) { lex_next(&g_L); paren = 1; }
+        }
+        if (TK != T_SEMI && TK != T_NL && TK != T_RBRACE && TK != T_EOF && !(paren && TK == T_RPAREN)) {
+            for (;;) {
+                int e = p_ternary(!paren);
+                if (e < 0) return -1;
+                if (last < 0) g_n[x].a = e; else g_n[last].next = e;
+                last = e;
+                if (!accept(T_COMMA)) break;
+            }
+        }
+        if (paren && expect(T_RPAREN) < 0) return -1;
+        if (k == N_PRINTF && g_n[x].a < 0) { g_L.err = "printf sans format"; return -1; }
+        if (TK == T_GT) { g_L.err = "redirection non disponible"; return -1; }
+        if (end_stmt() < 0) return -1;
+        return x;
+    }
+    case T_IF: {
+        int c, a, b = -1;
+        lex_next(&g_L);
+        if (expect(T_LPAREN) < 0) return -1;
+        c = p_expr(0);
+        if (c < 0 || expect(T_RPAREN) < 0) return -1;
+        a = p_simple_or_block();
+        if (a < 0) return -1;
+        {
+            /* look past newlines / ';' for else */
+            const char *sp = g_L.p;
+            tok_t st = g_L.tok;
+            int pv = g_L.prev_value;
+            skip_nl();
+            if (TK == T_ELSE) {
+                lex_next(&g_L);
+                b = p_simple_or_block();
+                if (b < 0) return -1;
+            } else { g_L.p = sp; g_L.tok = st; g_L.prev_value = pv; }
+        }
+        x = nnew(N_IF); if (x < 0) return -1;
+        g_n[x].a = c; g_n[x].b = a; g_n[x].c = b;
+        return x;
+    }
+    case T_WHILE: {
+        int c, a;
+        lex_next(&g_L);
+        if (expect(T_LPAREN) < 0) return -1;
+        c = p_expr(0);
+        if (c < 0 || expect(T_RPAREN) < 0) return -1;
+        a = p_simple_or_block();
+        if (a < 0) return -1;
+        x = nnew(N_WHILE); if (x < 0) return -1;
+        g_n[x].a = c; g_n[x].b = a;
+        return x;
+    }
+    case T_FOR: {
+        int i = -1, c = -1, s = -1, a;
+        lex_next(&g_L);
+        if (expect(T_LPAREN) < 0) return -1;
+        if (TK != T_SEMI) { i = p_expr(0); if (i < 0) return -1; }
+        if (expect(T_SEMI) < 0) return -1;
+        if (TK != T_SEMI) { c = p_expr(0); if (c < 0) return -1; }
+        if (expect(T_SEMI) < 0) return -1;
+        if (TK != T_RPAREN) { s = p_expr(0); if (s < 0) return -1; }
+        if (expect(T_RPAREN) < 0) return -1;
+        a = p_simple_or_block();
+        if (a < 0) return -1;
+        x = nnew(N_FOR); if (x < 0) return -1;
+        g_n[x].a = i; g_n[x].b = c; g_n[x].c = s; g_n[x].d = a;
+        return x;
+    }
+    case T_NEXT:
+        lex_next(&g_L);
+        x = nnew(N_NEXT);
+        if (x < 0 || end_stmt() < 0) return -1;
+        return x;
+    case T_EXIT:
+        lex_next(&g_L);
+        x = nnew(N_EXIT); if (x < 0) return -1;
+        if (TK != T_SEMI && TK != T_NL && TK != T_RBRACE && TK != T_EOF) { g_n[x].a = p_expr(0); if (g_n[x].a < 0) return -1; }
+        if (end_stmt() < 0) return -1;
+        return x;
+    case T_SEMI:
+        lex_next(&g_L);
+        return nnew(N_BLOCK);
+    default:
+        x = nnew(N_EXPR); if (x < 0) return -1;
+        g_n[x].a = p_expr(0);
+        if (g_n[x].a < 0 || end_stmt() < 0) return -1;
+        return x;
+    }
+}
+
+static int parse_program(const char *src) {
+    g_nn = 0; g_pl = 0; g_nvar = 0; g_nrules = 0;
+    g_L.p = src; g_L.err = 0; g_L.prev_value = 0;
+    var_index("NR");
+    var_index("NF");
+    lex_next(&g_L);
+    skip_nl();
+    while (TK != T_EOF) {
+        rule_t *r;
+        if (g_nrules >= 32) { g_L.err = "plus de 32 regles"; return -1; }
+        r = &g_rules[g_nrules];
+        r->kind = 0; r->pattern = -1; r->action = -1;
+        if (TK == T_BEGIN || TK == T_END) {
+            r->kind = TK == T_BEGIN ? 1 : 2;
+            lex_next(&g_L);
+            if (TK != T_LBRACE) { g_L.err = "BEGIN et END demandent une action"; return -1; }
+        } else if (TK != T_LBRACE) {
+            r->pattern = p_expr(0);
+            if (r->pattern < 0) return -1;
+        }
+        if (TK == T_LBRACE) { r->action = p_block(); if (r->action < 0) return -1; }
+        g_nrules++;
+        skip_nl();
+        if (g_L.err) return -1;
+    }
+    return g_L.err ? -1 : 0;
+}
+
+/* ---- run time ---- */
+#define FIELDS_MAX 64
+static char g_rec[1024];
+static int g_fs_at[FIELDS_MAX + 1], g_fs_len[FIELDS_MAX + 1];
+static int g_nf;
+static char g_fsep;
+static long g_steps;
+static const char *g_rerr;
+static int g_exit, g_exit_code, g_next;
+
+typedef struct { char *p; int cap, len, over; } ob_t;
+static ob_t g_ob;
+static void oput(const char *s) {
+    while (*s) {
+        if (g_ob.len >= g_ob.cap - 1) { g_ob.over = 1; return; }
+        g_ob.p[g_ob.len++] = *s++;
+    }
+    g_ob.p[g_ob.len] = 0;
+}
+
+static void split_record(void) {
+    int i = 0, n = 0, len = ak_strlen(g_rec);
+    if (!g_fsep) {
+        while (i < len) {
+            while (i < len && (g_rec[i] == ' ' || g_rec[i] == '\t')) i++;
+            if (i >= len) break;
+            if (n >= FIELDS_MAX) break;
+            g_fs_at[n + 1] = i;
+            while (i < len && g_rec[i] != ' ' && g_rec[i] != '\t') i++;
+            g_fs_len[n + 1] = i - g_fs_at[n + 1];
+            n++;
+        }
+    } else if (len) {
+        int st = 0;
+        for (i = 0; i <= len && n < FIELDS_MAX; i++) {
+            if (i == len || g_rec[i] == g_fsep) { g_fs_at[n + 1] = st; g_fs_len[n + 1] = i - st; n++; st = i + 1; }
+        }
+    }
+    g_nf = n;
+    set_num(&g_var[1], n);
+}
+
+static void get_field(long i, val_t *v) {
+    char t[VSTR];
+    long dummy;
+    if (i == 0) { ak_copy(t, g_rec, VSTR); }
+    else if (i < 0 || i > g_nf) t[0] = 0;
+    else {
+        int n = g_fs_len[i] < VSTR - 1 ? g_fs_len[i] : VSTR - 1, k;
+        for (k = 0; k < n; k++) t[k] = g_rec[g_fs_at[i] + k];
+        t[n] = 0;
+    }
+    set_str(v, t);
+    /* fields that look numeric compare as numbers (strnum) */
+    v->strnum = looks_num(t, &dummy);
+}
+
+/* rebuild $0 after a field assignment, joined by the separator */
+static void set_field(long i, const char *s) {
+    char rebuilt[1024];
+    int k = 0, f;
+    if (i == 0) { ak_copy(g_rec, s, sizeof(g_rec)); split_record(); return; }
+    if (i < 0 || i > FIELDS_MAX) { g_rerr = "numero de champ invalide"; return; }
+    {
+        static char saved[FIELDS_MAX + 1][VSTR]; /* static: small Ring 3 stack */
+        int nf = g_nf > i ? g_nf : (int)i;
+        for (f = 1; f <= nf; f++) {
+            val_t v;
+            if (f == i) ak_copy(saved[f], s, VSTR);
+            else { get_field(f, &v); ak_copy(saved[f], v.str, VSTR); }
+        }
+        for (f = 1; f <= nf; f++) {
+            int j = 0;
+            if (f > 1 && k < 1023) rebuilt[k++] = g_fsep ? g_fsep : ' ';
+            while (saved[f][j] && k < 1023) rebuilt[k++] = saved[f][j++];
+        }
+    }
+    rebuilt[k] = 0;
+    ak_copy(g_rec, rebuilt, sizeof(g_rec));
+    {
+        char keep = g_fsep;
+        split_record();
+        g_fsep = keep;
+    }
+}
+
+static void eval(int x, val_t *out);
+
+static int cmp_vals(const val_t *a, const val_t *b) {
+    long na, nb;
+    int an = a->isnum || a->strnum, bn = b->isnum || b->strnum;
+    if (an && bn) { na = vnum(a); nb = vnum(b); return na < nb ? -1 : na > nb; }
+    {
+        char sa[VSTR], sb[VSTR];
+        int c;
+        vstr(a, sa); vstr(b, sb);
+        c = ak_strcmp(sa, sb);
+        return c < 0 ? -1 : c > 0;
+    }
+}
+
+static int re_match(const char *re, const char *s) {
+    shsed_match_t m;
+    int rc = shsed_regex(re, s, ak_strlen(s), 0, 1, 1, &m);
+    if (rc == -1) { g_rerr = "expression reguliere invalide"; return 0; }
+    if (rc == -2) { g_rerr = "expression reguliere trop couteuse"; return 0; }
+    return rc == 1;
+}
+
+static void assign_to(int target, const val_t *v) {
+    if (g_n[target].k == N_VAR) g_var[g_n[target].num] = *v;
+    else {
+        val_t idx;
+        char s[VSTR];
+        eval(g_n[target].a, &idx);
+        vstr(v, s);
+        set_field(vnum(&idx), s);
+    }
+}
+
+static long arith(int op, long a, long b) {
+    long r;
+    switch (op) {
+    case T_PLUS: case T_ADDA:
+        if ((b > 0 && a > 2147483647L - b) || (b < 0 && a < -2147483647L - 1 - b)) { g_rerr = "depassement 32 bits"; return 0; }
+        return a + b;
+    case T_MINUS: case T_SUBA:
+        if ((b < 0 && a > 2147483647L + b) || (b > 0 && a < -2147483647L - 1 + b)) { g_rerr = "depassement 32 bits"; return 0; }
+        return a - b;
+    case T_MUL: case T_MULA:
+        if (a && b) {
+            r = a * b;
+            if (r / b != a || (a == -1 && b == -2147483647L - 1) || (b == -1 && a == -2147483647L - 1)) { g_rerr = "depassement 32 bits"; return 0; }
+            return r;
+        }
+        return 0;
+    case T_DIV: case T_DIVA:
+        if (!b) { g_rerr = "division par zero"; return 0; }
+        if (a == -2147483647L - 1 && b == -1) { g_rerr = "depassement 32 bits"; return 0; }
+        return a / b;
+    default:
+        if (!b) { g_rerr = "division par zero"; return 0; }
+        if (b == -1) return 0;
+        return a % b;
+    }
+}
+
+static void eval(int x, val_t *out) {
+    node_t *n = &g_n[x];
+    val_t a, b;
+    set_num(out, 0);
+    if (g_rerr) return;
+    if (++g_steps > SHAWK_STEPS_MAX) { g_rerr = "programme trop long a executer (borne de pas)"; return; }
+    switch (n->k) {
+    case N_NUM: set_num(out, n->num); break;
+    case N_STR: set_str(out, g_pool + n->str); break;
+    case N_RE: set_num(out, re_match(g_pool + n->str, g_rec)); break;
+    case N_VAR: *out = g_var[n->num]; break;
+    case N_FIELD: eval(n->a, &a); get_field(vnum(&a), out); break;
+    case N_ASSIGN:
+        eval(n->b, &b);
+        if (n->op != T_ASSIGN) {
+            eval(n->a, &a);
+            set_num(&b, arith(n->op, vnum(&a), vnum(&b)));
+        }
+        assign_to(n->a, &b);
+        *out = b;
+        break;
+    case N_PREINC: case N_POSTINC:
+        eval(n->a, &a);
+        set_num(&b, arith(T_PLUS, vnum(&a), n->num));
+        assign_to(n->a, &b);
+        if (n->k == N_PREINC) *out = b; else set_num(out, vnum(&a));
+        break;
+    case N_BIN:
+        eval(n->a, &a);
+        eval(n->b, &b);
+        switch (n->op) {
+        case T_LT: set_num(out, cmp_vals(&a, &b) < 0); break;
+        case T_LE: set_num(out, cmp_vals(&a, &b) <= 0); break;
+        case T_GT: set_num(out, cmp_vals(&a, &b) > 0); break;
+        case T_GE: set_num(out, cmp_vals(&a, &b) >= 0); break;
+        case T_EQ: set_num(out, cmp_vals(&a, &b) == 0); break;
+        case T_NE: set_num(out, cmp_vals(&a, &b) != 0); break;
+        default: set_num(out, arith(n->op, vnum(&a), vnum(&b))); break;
+        }
+        break;
+    case N_CONCAT: {
+        char sa[VSTR], sb[VSTR], t[VSTR];
+        int k = 0, j = 0;
+        eval(n->a, &a); eval(n->b, &b);
+        vstr(&a, sa); vstr(&b, sb);
+        while (sa[j] && k < VSTR - 1) t[k++] = sa[j++];
+        j = 0;
+        while (sb[j] && k < VSTR - 1) t[k++] = sb[j++];
+        t[k] = 0;
+        set_str(out, t);
+        break;
+    }
+    case N_MATCH: {
+        char s[VSTR], re[VSTR];
+        eval(n->a, &a);
+        vstr(&a, s);
+        if (g_n[n->b].k == N_RE) ak_copy(re, g_pool + g_n[n->b].str, VSTR);
+        else { eval(n->b, &b); vstr(&b, re); }
+        set_num(out, re_match(re, s) ^ (int)n->num);
+        break;
+    }
+    case N_AND: eval(n->a, &a); if (!vtrue(&a)) break; eval(n->b, &b); set_num(out, vtrue(&b)); break;
+    case N_OR: eval(n->a, &a); if (vtrue(&a)) { set_num(out, 1); break; } eval(n->b, &b); set_num(out, vtrue(&b)); break;
+    case N_NOT: eval(n->a, &a); set_num(out, !vtrue(&a)); break;
+    case N_NEG: eval(n->a, &a); set_num(out, n->num ? vnum(&a) : arith(T_MINUS, 0, vnum(&a))); break;
+    case N_COND: eval(n->a, &a); eval(vtrue(&a) ? n->b : n->c, out); break;
+    case N_CALL: {
+        char s[VSTR], t[VSTR];
+        int f = (int)n->num, len, i;
+        if (n->a >= 0) { eval(n->a, &a); vstr(&a, s); }
+        else ak_copy(s, g_rec, VSTR);
+        len = ak_strlen(s);
+        switch (f) {
+        case 0: set_num(out, len); break;
+        case 1: {
+            long st, cnt = 2147483647L;
+            int k = 0;
+            eval(g_n[n->a].next, &b);
+            st = vnum(&b);
+            if (g_n[g_n[n->a].next].next >= 0) { val_t c; eval(g_n[g_n[n->a].next].next, &c); cnt = vnum(&c); }
+            /* POSIX: characters from st to st+cnt-1, clipped to 1..len */
+            {
+                long from = st < 1 ? 1 : st, to = cnt == 2147483647L ? len : st + cnt - 1;
+                if (to > len) to = len;
+                for (i = (int)from; i <= to && k < VSTR - 1; i++) t[k++] = s[i - 1];
+            }
+            t[k] = 0;
+            set_str(out, t);
+            break;
+        }
+        case 2: {
+            char needle[VSTR];
+            int j, pos = 0;
+            eval(g_n[n->a].next, &b);
+            vstr(&b, needle);
+            for (i = 0; !pos && s[i]; i++) {
+                for (j = 0; needle[j] && s[i + j] == needle[j]; j++) {}
+                if (!needle[j] && needle[0]) pos = i + 1;
+            }
+            set_num(out, pos);
+            break;
+        }
+        default:
+            for (i = 0; s[i]; i++) {
+                char c = s[i];
+                if (f == 3 && c >= 'a' && c <= 'z') c = (char)(c - 32);
+                if (f == 4 && c >= 'A' && c <= 'Z') c = (char)(c + 32);
+                t[i] = c;
+            }
+            t[i] = 0;
+            set_str(out, t);
+            break;
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+static void exec(int x) {
+    for (; x >= 0 && !g_rerr && !g_exit && !g_next; x = g_n[x].next) {
+        node_t *n = &g_n[x];
+        val_t v;
+        if (++g_steps > SHAWK_STEPS_MAX) { g_rerr = "programme trop long a executer (borne de pas)"; return; }
+        switch (n->k) {
+        case N_PRINT:
+            if (n->a < 0) oput(g_rec);
+            else {
+                int e;
+                for (e = n->a; e >= 0; e = g_n[e].next) {
+                    char s[VSTR];
+                    eval(e, &v);
+                    vstr(&v, s);
+                    oput(s);
+                    if (g_n[e].next >= 0) oput(" ");
+                }
+            }
+            oput("\n");
+            break;
+        case N_PRINTF: {
+            char fmt[VSTR], args[16][128], res[1024];
+            int e, na = 0;
+            const char *msg;
+            eval(n->a, &v);
+            vstr(&v, fmt);
+            for (e = g_n[n->a].next; e >= 0 && na < 16; e = g_n[e].next) {
+                eval(e, &v);
+                vstr(&v, args[na]);
+                na++;
+            }
+            if (shmr_printf(fmt, args, na, res, sizeof(res), &msg) < 0) { g_rerr = msg; return; }
+            oput(res);
+            break;
+        }
+        case N_IF:
+            eval(n->a, &v);
+            if (vtrue(&v)) exec(n->b);
+            else if (n->c >= 0) exec(n->c);
+            break;
+        case N_WHILE:
+            for (;;) {
+                eval(n->a, &v);
+                if (g_rerr || !vtrue(&v)) break;
+                exec(n->b);
+                if (g_rerr || g_exit || g_next) break;
+            }
+            break;
+        case N_FOR:
+            if (n->a >= 0) eval(n->a, &v);
+            for (;;) {
+                if (n->b >= 0) { eval(n->b, &v); if (g_rerr || !vtrue(&v)) break; }
+                exec(n->d);
+                if (g_rerr || g_exit || g_next) break;
+                if (n->c >= 0) eval(n->c, &v);
+            }
+            break;
+        case N_BLOCK: exec(n->a); break;
+        case N_NEXT: g_next = 1; break;
+        case N_EXIT:
+            if (n->a >= 0) { eval(n->a, &v); g_exit_code = (int)vnum(&v); }
+            g_exit = 1;
+            break;
+        case N_EXPR: eval(n->a, &v); break;
+        default: break;
+        }
+    }
+}
+
+static void run_rules(int kind) {
+    int i;
+    for (i = 0; i < g_nrules && !g_rerr && !g_exit && !g_next; i++) {
+        rule_t *r = &g_rules[i];
+        if (r->kind != kind) continue;
+        if (r->pattern >= 0) {
+            val_t v;
+            eval(r->pattern, &v);
+            if (!vtrue(&v)) continue;
+        }
+        if (r->action >= 0) exec(r->action);
+        else { oput(g_rec); oput("\n"); }
+    }
+}
+
+int shawk_exec(const char *prog, char fs, const char *in, int n, char *out, int cap, const char **msg) {
+    int pos = 0, nr = 0, has_main = 0, has_end = 0, i;
+    *msg = 0;
+    g_ob.p = out; g_ob.cap = cap; g_ob.len = 0; g_ob.over = 0;
+    if (cap > 0) out[0] = 0;
+    if (parse_program(prog) < 0) { *msg = g_L.err ? g_L.err : E_SYN; return -1; }
+    g_fsep = fs;
+    g_steps = 0; g_rerr = 0; g_exit = 0; g_exit_code = 0; g_next = 0;
+    g_rec[0] = 0;
+    g_nf = 0;
+    set_num(&g_var[0], 0);
+    set_num(&g_var[1], 0);
+    for (i = 0; i < g_nrules; i++) { if (g_rules[i].kind == 0) has_main = 1; if (g_rules[i].kind == 2) has_end = 1; }
+    run_rules(1);
+    if (has_main || has_end) {
+        while (pos < n && !g_rerr && !g_exit) {
+            int k = 0;
+            while (pos < n && in[pos] != '\n') { if (k < (int)sizeof(g_rec) - 1) g_rec[k++] = in[pos]; pos++; }
+            if (pos < n) pos++;
+            g_rec[k] = 0;
+            set_num(&g_var[0], ++nr);
+            split_record();
+            g_next = 0;
+            run_rules(0);
+            g_next = 0;
+        }
+        if (!g_rerr) { g_exit = 0; run_rules(2); }
+    }
+    if (g_rerr) { *msg = g_rerr; return -1; }
+    if (g_ob.over) { *msg = "sortie trop longue"; return -1; }
+    return g_exit_code;
+}
+
+static char g_in[FSOPS_FILE_MAX + 1];
+static char g_out[SHAWK_OUT_MAX];
+
+int shawk_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc,
+              shawk_out_fn out, shawk_out_fn err) {
+    char fs = 0, path[FSOPS_PATH_MAX], m[192];
+    int i, prog = -1, file = -1, n, rc;
+    const char *msg;
+    for (i = 0; i < argc; i++) {
+        if (args[i][0] == '-' && args[i][1] == 'F') {
+            if (args[i][2]) fs = args[i][2];
+            else if (i + 1 < argc) fs = args[++i][0];
+            else { err("awk: -F: separateur manquant"); return 2; }
+            if (fs == 't') fs = '\t';
+        } else if (prog < 0) prog = i;
+        else if (file < 0) file = i;
+        else { err("awk: un seul fichier"); return 2; }
+    }
+    if (prog < 0) { err("awk: programme manquant"); return 2; }
+    if (file >= 0) {
+        fsops_resolve(cwd, args[file], path, FSOPS_PATH_MAX);
+        n = fsops_read(io, path, g_in, FSOPS_FILE_MAX);
+        if (n < 0) {
+            ak_copy(m, "awk: ", sizeof(m));
+            ak_copy(m + 5, args[file], 150);
+            ak_copy(m + ak_strlen(m), ": introuvable", 20);
+            err(m);
+            return 2;
+        }
+    } else n = 0;
+    rc = shawk_exec(args[prog], fs, g_in, n, g_out, sizeof(g_out), &msg);
+    if (rc < 0) {
+        ak_copy(m, "awk: ", sizeof(m));
+        ak_copy(m + 5, msg, 180);
+        out(g_out);
+        err(m);
+        return 2;
+    }
+    out(g_out);
+    return rc;
+}

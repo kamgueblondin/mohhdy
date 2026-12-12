@@ -217,17 +217,32 @@ static int g_connect(void* net, const uint8_t ip[4], int port) {
     return sid < 0 ? -1 : sid;
 }
 
+/* Lot 155: up to OS_NET_RELAY_SEND_MAX bytes per call (one copy into the
+ * kernel relay ring). A kernel or worker without the ring answers
+ * OS_SOCKET_BUFFER_SMALL: from then on this guest sends
+ * OS_NET_RELAY_MAX_IN-byte pieces, as before Lot 155. */
+static int g_send_max = (int)OS_NET_RELAY_SEND_MAX;
+
+int wf_guest_send_max(void) { return g_send_max; }
+
 static int g_send(void* net, int h, const uint8_t* d, int n) {
     static uint8_t seg[640];
     os_socket_send_request_t s;
     uint16_t seg_len = 0U;
-    int k = n > (int)OS_NET_RELAY_MAX_IN ? (int)OS_NET_RELAY_MAX_IN : n, rc, tries;
+    int k, rc, tries;
     (void)net;
     for (tries = 0; tries < 4; tries++) {
+        k = n > g_send_max ? g_send_max : n;
         s.socket_id = h; s.payload = d; s.length = (uint16_t)k;
         s.segment = seg; s.capacity = sizeof(seg); s.out_length = &seg_len;
         rc = sys1(SYS_SOCKET_SEND, (uint32_t)&s);
         if (rc == 0) return k;
+        if (rc > 0 && rc < k) return rc;             /* partial: rc bytes acknowledged */
+        if (rc == OS_SOCKET_BUFFER_SMALL && g_send_max > (int)OS_NET_RELAY_MAX_IN) {
+            g_send_max = (int)OS_NET_RELAY_MAX_IN;
+            tries--;
+            continue;
+        }
         if (rc != OS_NET_WIRE_TIMEOUT) return -1;
     }
     return -1;
@@ -239,7 +254,7 @@ static int g_recv(void* net, int h, uint8_t* d, int cap) {
     uint16_t got = 0U;
     unsigned t0 = ticks();
     int rc;
-    if (cap > 256) cap = 256;
+    if (cap > (int)OS_NET_RELAY_RECV_MAX) cap = (int)OS_NET_RELAY_RECV_MAX; /* Lot 155: ring receive */
     for (;;) {
         got = 0U;
         r.socket_id = h; r.buffer = d; r.capacity = (uint16_t)cap; r.out_length = &got;

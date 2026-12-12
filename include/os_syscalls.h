@@ -1787,6 +1787,21 @@ static inline int os_task_parse_supervision_event(const os_ipc_message_t* messag
 #define OS_IPC_NET_PEER_RELAY_REQUEST 0x4E524C02U
 #define OS_NET_RELAY_MAX_IN 72U
 #define OS_NET_RELAY_MAX_OUT 256U
+/* Lot 155: relay ring. A SYS_SOCKET_SEND longer than OS_NET_RELAY_MAX_IN
+ * (up to OS_NET_RELAY_SEND_MAX bytes) is copied once from the caller into
+ * the kernel relay ring; the IPC request then carries in_length 0 and
+ * arg1 = ring bytes. The worker fetches them with SYS_NET_RELAY_BULK and
+ * sends them as TCP segments of at most OS_NET_WIRE_SEG_MAX bytes.
+ * Result of such a send: 0 = every byte acknowledged, > 0 = bytes
+ * acknowledged before an error stopped the rest, < 0 = nothing sent.
+ * A SYS_SOCKET_RECEIVE whose capacity is above OS_NET_RELAY_MAX_OUT asks
+ * for up to OS_NET_RELAY_RECV_MAX bytes (arg1 = that capacity); they come
+ * back through the ring instead of the 256-byte IPC reply. The rights
+ * model is unchanged: same callers, same worker-only bulk syscall. */
+#define OS_NET_RELAY_SEND_MAX 8192U
+#define OS_NET_RELAY_RECV_MAX 4096U
+#define OS_NET_RELAY_RING_MAX 8192U
+#define OS_NET_WIRE_SEG_MAX 1460U
 typedef struct {
     uint32_t job_id;
     uint32_t op;           /* SYS_SOCKET_* number */
@@ -1819,6 +1834,10 @@ typedef struct {
     uint32_t stale;       /* replies that matched no request */
     uint32_t pending;     /* 1 while a request is in flight */
     int32_t worker_pid;   /* live net-driver PID, 0 if none */
+    uint32_t ring_sends;  /* Lot 155: sends staged in the relay ring */
+    uint32_t ring_recvs;  /* Lot 155: receives answered through the ring */
+    uint32_t ring_bytes_in;  /* bytes copied caller -> ring (low 32 bits) */
+    uint32_t ring_bytes_out; /* bytes copied ring -> caller (low 32 bits) */
 } os_net_relay_status_t;
 
 /* Tranche 5 slice 3: worker-only NE2000 wire path for the socket registry.
@@ -1875,6 +1894,8 @@ typedef struct {
     uint32_t frames_built;     /* frames the Ring 3 stack handed to the driver */
     uint32_t frames_parsed;    /* frames the Ring 3 stack decoded */
     uint32_t reports;          /* kernel side: accepted publications */
+    uint32_t ring_segments;    /* Lot 155: TCP segments sent from relay-ring sends */
+    uint32_t ring_recvs;       /* Lot 155: receives answered through the relay ring */
 } os_net_stack_report_t;
 /* Relayed public connect: same fields as the wire connect. */
 typedef struct {

@@ -1,0 +1,50 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Lot 155 js</title></head>
+<body>
+<p id="o">js155 wait</p>
+<script>
+var out = document.getElementById('o');
+// 1. 3 MiB streamed to the server in 48 chunks of 64 KiB. Since Lot 155 the
+// guest hands the network service up to 8 KiB per system call (relay ring)
+// instead of 72 bytes, so this takes seconds, not minutes.
+function up3m() {
+  var k = 0, want = 0, t0 = Date.now();
+  var body = new ReadableStream({
+    pull: function (c) {
+      if (k === 48) { c.close(); return; }
+      var u = new Uint8Array(65536);
+      u.fill((k * 7 + 3) % 256);
+      want = (want + 65536 * ((k * 7 + 3) % 256)) % 65521;
+      k++;
+      c.enqueue(u);
+    }
+  });
+  return fetch('count155', { method: 'POST', duplex: 'half', body: body, headers: { 'content-type': 'application/octet-stream' } })
+    .then(function (r) { return r.text(); })
+    .then(function (t) {
+      var f = t.split(' '), ms = Date.now() - t0;
+      return 'up3m ' + f[0] + ' ' + f[1] + ' ' + f[2] + ' ' + (+f[3] === want) + ' fast ' + (ms < 60000);
+    });
+}
+// 2. 240 KiB downloaded (under the 256 KiB answer bound) (the ring answers receives of up to 4 KiB)
+function down() {
+  var t0 = Date.now();
+  return fetch('bulk155').then(function (r) { return r.arrayBuffer(); }).then(function (b) {
+    var u = new Uint8Array(b), s = 0, i;
+    // every 16th byte (the step budget of one callback is 3 000 000)
+    for (i = 0; i < u.length; i += 16) s = (s + u[i]) % 65521;
+    return 'down ' + u.length + ' ' + s + ' fast ' + (Date.now() - t0 < 60000);
+  });
+}
+(async function () {
+  var r = [], f = [up3m, down], i;
+  for (i = 0; i < f.length; i++) r.push(await f[i]());
+  return r.join(' | ');
+})().then(function (r) {
+  var line = 'js155 ' + r;
+  out.textContent = line;
+  console.log(line);
+}, function (e) { out.textContent = 'js155 fail ' + e; console.log('js155 fail ' + e); });
+</script>
+<p>end155</p>
+</body></html>

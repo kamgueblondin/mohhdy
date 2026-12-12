@@ -152,7 +152,7 @@ AES128-GCM-SHA256 ECDHE suites the Mohhdy client offers. Routes:
                       relative colour whose origin has a missing red
                       mixed with another colour
 Every request is logged on stdout ("REQ <scheme> <path>")."""
-import html, http.server, os, re, socketserver, ssl, sys, threading, urllib.parse
+import html, http.server, os, re, socketserver, ssl, sys, threading, time, urllib.parse
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -1245,14 +1245,25 @@ class H(http.server.BaseHTTPRequestHandler):
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
             # Lot 154: a streamed fetch body; the same routes answer it as a
             # whole body (Lot 153's echo153 and unzip153 included)
+            t_body = time.monotonic()
             body, sizes = self._read_chunked()
             print(f"POST {self.path} ctype={self.headers.get('Content-Type')} chunked chunks={len(sizes)} "
                   f"bytes={sum(sizes)} max={max(sizes) if sizes else 0} complete={body is not None}", flush=True)
+            if self.path.startswith("/lot155/"):
+                # Lot 155: how long the guest took to send the whole body
+                print(f"TIMING {self.path} bytes={sum(sizes)} secs={time.monotonic() - t_body:.1f}", flush=True)
             if body is None:
                 self.close_connection = True
                 return
             if self.path.startswith("/lot154/"):
                 self._lot154(self.path, body, sizes)
+                return
+            if self.path == "/lot155/count155":
+                # Lot 155: the 3 MiB upload of tests/fixtures/lot155/app.html
+                total = 0
+                for b in body:
+                    total = (total + b) % 65521
+                self._send(200, ("count155 %d %d %d" % (len(sizes), len(body), total)).encode(), "text/plain")
                 return
         else:
             n = int(self.headers.get("Content-Length", "0") or "0")
@@ -1449,6 +1460,16 @@ class H(http.server.BaseHTTPRequestHandler):
             # (tests/fixtures/lot153/app.html, tests/scripts/test_qemu_lot153.py)
             with open(os.path.join(_ROOT, "tests", "fixtures", "lot153", "app.html"), "rb") as fh:
                 self._send(200, fh.read(), "text/html; charset=utf-8")
+            return True
+        if p == "/lot155/app.html":
+            # Lot 155: relay ring (3 MiB upload, 240 KiB download), see
+            # tests/fixtures/lot155/app.html and tests/scripts/test_qemu_lot155.py
+            with open(os.path.join(_ROOT, "tests", "fixtures", "lot155", "app.html"), "rb") as fh:
+                self._send(200, fh.read(), "text/html; charset=utf-8")
+            return True
+        if p == "/lot155/bulk155":
+            data = bytes((i * 7 + i // 256) % 251 for i in range(245760))
+            self._send(200, data, "application/octet-stream")
             return True
         if p == "/lot154/app.html":
             # Lot 154: s += piece over 100 000 pieces, a DecompressionStream
