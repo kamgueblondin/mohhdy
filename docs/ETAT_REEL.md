@@ -23,7 +23,10 @@
   pax and GNU long-name headers and base-256 numbers, prints tar -tvf
   lines, copies hard links and skips symbolic links; zip reads ZIP64;
   unzip -l -v prints a detailed listing; gzip -l prints the date.
-  Names too long for the VFS are refused, not cut.
+  Names too long for the VFS are refused, not cut. tar selects
+  members by name or glob in -t and -x, honours --exclude and prints
+  members with -O / --to-stdout; unzip selects members, prints them
+  with -p and excludes with -x, as does zip -x on creation.
 - GUI: the explorer's [Info] on an archive appends the summary of the
   shell's own listing (same code as the console); chat and explorer
   pass the shared chrome check at 2x.

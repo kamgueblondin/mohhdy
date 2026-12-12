@@ -74,6 +74,39 @@ PR 313. US-031 stays partial, phase3_complete stays false.
   Python tarfile, a ZIP64 archive made by Python zipfile, vectors in
   the generated lot154_arc.inc).
 
+### Shell: GNU tar member selection (shell_tar.c)
+
+- Names after the archive select members in -t and -x: the name
+  itself, everything under a directory name (by whole components:
+  "docs/dee" does not select "docs/deep"), or a shell glob (* ? [set],
+  backslash escapes; * crosses '/', as GNU tar's default). A name
+  that matches nothing is an error ("introuvable dans l'archive") and
+  extraction then writes nothing (checked in the first pass).
+- --exclude=PATTERN (or --exclude PATTERN, up to 16) drops members in
+  -c, -t and -x when the pattern matches the whole name, its last
+  component or a leading directory; the roots named on a -c command
+  line are kept.
+- -O / --to-stdout prints the selected files to the console instead
+  of writing them (nothing is created, existing files do not matter).
+- The usage line is unchanged; the glob is iterative with one
+  backtrack point (cost bounded by pattern length times name length).
+- Proof: test_lot154_arc (test_tar_glob, _select_members, _exclude,
+  _to_stdout), make qemu-lot154 (step_tar_select).
+
+### Shell: Info-ZIP member selection (shell_zip.c)
+
+- unzip takes member names or wildcards after the archive (whole-name
+  match with the same glob as tar; a directory entry is compared
+  without its trailing '/'), in -l, -t, extraction and the new -p.
+  A name that matches nothing is an error and extraction then writes
+  nothing.
+- -x PATTERN... excludes members in unzip and leaves matching paths
+  out of a new zip (the roots named on the command line stay).
+- unzip -p prints the selected files to the console (CRC checked,
+  nothing written).
+- Proof: test_lot154_arc (test_unzip_select_members,
+  test_zip_exclude_and_print), make qemu-lot154.
+
 ### GUI: archive listing in the file explorer (osui_files.c)
 
 - [Info] (i) on a .tar.gz, .tgz, .tar, .zip or .gz appends the
@@ -96,7 +129,9 @@ PR 313. US-031 stays partial, phase3_complete stays false.
   gunzips, the 307 refusal, an aborted upload, live typed iterator);
   the server log is checked for the chunk sizes and the cut body.
   Then date, tar -czf / -tvf, gzip -l, zip / unzip -l -v with the RTC
-  date; then the explorer [Info] on m.tgz and m.zip and the shared
+  date; tar -tf with a member name, --to-stdout, a missing name and
+  --exclude=*.gz on creation; unzip -l / -p with a member name and
+  zip -x; then the explorer [Info] on m.tgz and m.zip and the shared
   chrome of the chat and explorer windows at q=8.
 
 ## Not in this lot (honest)

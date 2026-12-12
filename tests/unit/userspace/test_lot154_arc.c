@@ -505,6 +505,166 @@ static void test_zip64_extra_short(void) {
     TEST_ASSERT_NOT_NULL(strstr(g_errbuf, "zip64: champ etendu invalide ou trop grand"));
 }
 
+
+/* Lot 154: GNU tar member selection, --exclude and -O */
+static void test_tar_glob(void) {
+    TEST_ASSERT_TRUE(sht_glob("*.txt", "a.txt"));
+    TEST_ASSERT_TRUE(sht_glob("*.txt", "docs/deep/a.txt"));      /* * crosses '/' */
+    TEST_ASSERT_FALSE(sht_glob("*.txt", "a.txt.gz"));
+    TEST_ASSERT_TRUE(sht_glob("a?c", "abc"));
+    TEST_ASSERT_FALSE(sht_glob("a?c", "ac"));
+    TEST_ASSERT_TRUE(sht_glob("[a-c]x", "bx"));
+    TEST_ASSERT_FALSE(sht_glob("[!a-c]x", "bx"));
+    TEST_ASSERT_TRUE(sht_glob("[!a-c]x", "dx"));
+    TEST_ASSERT_TRUE(sht_glob("[]]", "]"));
+    TEST_ASSERT_TRUE(sht_glob("[ab", "[ab"));                     /* unclosed set: literal */
+    TEST_ASSERT_TRUE(sht_glob("\\*", "*"));
+    TEST_ASSERT_FALSE(sht_glob("\\*", "x"));
+    TEST_ASSERT_TRUE(sht_glob("*a*b*c*", "xxaxxbxxcxx"));
+    TEST_ASSERT_FALSE(sht_glob("*a*b*c*", "xxaxxcxxbxx"));
+    TEST_ASSERT_TRUE(sht_glob("", ""));
+    TEST_ASSERT_FALSE(sht_glob("", "a"));
+    TEST_ASSERT_TRUE(sht_glob("**", ""));
+}
+
+static void sel_tree(void) {
+    mfs_reset();
+    mfs_add("/home/docs", 1, 0, 0);
+    mfs_add("/home/docs/a.txt", 0, "alpha\n", 6);
+    mfs_add("/home/docs/b.log", 0, "log\n", 4);
+    mfs_add("/home/docs/deep", 1, 0, 0);
+    mfs_add("/home/docs/deep/c.txt", 0, "gamma\n", 6);
+    mfs_add("/home/docs/cache", 1, 0, 0);
+    mfs_add("/home/docs/cache/x.bin", 0, "xx", 2);
+    mfs_add("/home/out", 1, 0, 0);
+}
+
+static void test_tar_select_members(void) {
+    sel_tree();
+    TEST_ASSERT_EQUAL(0, tar("-czf d.tgz docs"));
+    /* one file, a directory and everything under it, a glob */
+    TEST_ASSERT_EQUAL(0, tar("-tf d.tgz docs/a.txt"));
+    TEST_ASSERT_EQUAL_STRING("docs/a.txt 6\ntar ok 1 entree (gzip)\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, tar("-tf d.tgz docs/deep"));
+    TEST_ASSERT_EQUAL_STRING("docs/deep/\ndocs/deep/c.txt 6\ntar ok 2 entrees (gzip)\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, tar("-tf d.tgz *.txt"));
+    TEST_ASSERT_EQUAL_STRING("docs/deep/c.txt 6\ndocs/a.txt 6\ntar ok 2 entrees (gzip)\n", g_outbuf);   /* archive order */
+    /* "docs/dee" is not a prefix by components */
+    TEST_ASSERT_EQUAL(1, tar("-tf d.tgz docs/dee"));
+    TEST_ASSERT_EQUAL_STRING("tar: docs/dee: introuvable dans l'archive\n", g_errbuf);
+    /* extraction of the selection only */
+    TEST_ASSERT_EQUAL(0, tar("-xvf d.tgz -C out docs/deep docs/a.txt"));
+    TEST_ASSERT_EQUAL_STRING("x docs/deep/\nx docs/deep/c.txt\nx docs/a.txt\n"
+                             "tar ok 3 entrees extraites dans /home/out\n", g_outbuf);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/a.txt") >= 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/deep/c.txt") >= 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/b.log") < 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/cache") < 0);
+    /* a missing name writes nothing (checked in the first pass) */
+    TEST_ASSERT_EQUAL(1, tar("-xf d.tgz -C out docs/b.log nothere"));
+    TEST_ASSERT_EQUAL_STRING("tar: nothere: introuvable dans l'archive\n", g_errbuf);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/b.log") < 0);
+}
+
+static void test_tar_exclude(void) {
+    sel_tree();
+    /* creation: a pattern on the last component and a directory */
+    TEST_ASSERT_EQUAL(0, tar("-cf e.tar docs --exclude=*.log --exclude cache"));
+    TEST_ASSERT_EQUAL(0, tar("-tf e.tar"));
+    TEST_ASSERT_EQUAL_STRING("docs/\ndocs/deep/\ndocs/deep/c.txt 6\ndocs/a.txt 6\ntar ok 4 entrees\n", g_outbuf);
+    /* listing and extraction: a leading directory matches */
+    TEST_ASSERT_EQUAL(0, tar("-czf all.tgz docs"));
+    TEST_ASSERT_EQUAL(0, tar("-tf all.tgz --exclude=docs/deep --exclude=*.bin --exclude=docs/cache"));
+    TEST_ASSERT_EQUAL(0, strncmp(g_outbuf, "docs/\n", 6));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "\ndocs/a.txt 6\n"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "\ndocs/b.log 4\n"));
+    TEST_ASSERT_NULL(strstr(g_outbuf, "deep"));
+    TEST_ASSERT_NULL(strstr(g_outbuf, "cache"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "tar ok 3 entrees (gzip)\n"));
+    TEST_ASSERT_EQUAL(0, tar("-xf all.tgz -C out --exclude=*.txt"));
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/b.log") >= 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/cache/x.bin") >= 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/a.txt") < 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/deep/c.txt") < 0);
+    /* the named root itself is never excluded on creation */
+    TEST_ASSERT_EQUAL(0, tar("-cf r.tar docs/a.txt --exclude=*.txt"));
+    TEST_ASSERT_EQUAL(0, tar("-tf r.tar"));
+    TEST_ASSERT_EQUAL_STRING("docs/a.txt 6\ntar ok 1 entree\n", g_outbuf);
+    /* a missing pattern is a usage error */
+    TEST_ASSERT_EQUAL(1, tar("-tf all.tgz --exclude"));
+    TEST_ASSERT_EQUAL(1, tar("-tf all.tgz --excludes=x"));
+}
+
+static void test_tar_to_stdout(void) {
+    sel_tree();
+    TEST_ASSERT_EQUAL(0, tar("-czf d.tgz docs"));
+    TEST_ASSERT_EQUAL(0, tar("-xOf d.tgz docs/a.txt"));
+    TEST_ASSERT_EQUAL_STRING("alpha\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, tar("-xf d.tgz --to-stdout *.txt"));
+    TEST_ASSERT_EQUAL_STRING("gamma\nalpha\n", g_outbuf);
+    /* -O writes nothing and ignores existing files */
+    TEST_ASSERT_EQUAL(0, tar("-xOf d.tgz docs/b.log"));
+    TEST_ASSERT_EQUAL_STRING("log\n", g_outbuf);
+    TEST_ASSERT_TRUE(mfs_find("/home/docs/b.log") >= 0);
+    TEST_ASSERT_EQUAL(1, tar("-xOf d.tgz -C out docs/b.log"));   /* -O and -C together */
+    TEST_ASSERT_EQUAL(1, tar("-tOf d.tgz"));
+    TEST_ASSERT_EQUAL(1, tar("-cOf z.tar docs"));
+}
+
+
+/* Lot 154: Info-ZIP member selection, -x and -p */
+static void test_unzip_select_members(void) {
+    sel_tree();
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_ZIP, "d.zip docs"));
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-l d.zip docs/a.txt"));
+    TEST_ASSERT_EQUAL_STRING("docs/a.txt 6\nunzip ok 1 entree\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-l d.zip *.txt"));
+    TEST_ASSERT_EQUAL_STRING("docs/deep/c.txt 6\ndocs/a.txt 6\nunzip ok 2 entrees\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-l d.zip docs/deep/*"));
+    TEST_ASSERT_EQUAL_STRING("docs/deep/c.txt 6\nunzip ok 1 entree\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-t d.zip docs/a.txt docs/b.log"));
+    TEST_ASSERT_EQUAL_STRING("unzip ok d.zip intact (2 entrees)\n", g_outbuf);
+    TEST_ASSERT_EQUAL(1, zipc(SHZIP_UNZIP, "-l d.zip nothere"));
+    TEST_ASSERT_EQUAL_STRING("unzip: nothere: introuvable dans l'archive\n", g_errbuf);
+    /* extraction of the selection; a missing name writes nothing */
+    TEST_ASSERT_EQUAL(1, zipc(SHZIP_UNZIP, "d.zip docs/a.txt nothere -d out"));
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/a.txt") < 0);
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-v d.zip docs/a.txt docs/deep/c.txt -d out"));
+    TEST_ASSERT_EQUAL_STRING("x docs/deep/c.txt\nx docs/a.txt\nunzip ok 2 entrees extraites dans /home/out\n",
+                             g_outbuf);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/a.txt") >= 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/b.log") < 0);
+}
+
+static void test_zip_exclude_and_print(void) {
+    sel_tree();
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_ZIP, "e.zip docs -x *.log docs/cache docs/cache/*"));
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-l e.zip"));
+    TEST_ASSERT_EQUAL_STRING("docs/\ndocs/deep/\ndocs/deep/c.txt 6\ndocs/a.txt 6\nunzip ok 4 entrees\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_ZIP, "f.zip docs"));
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-l f.zip -x docs/cache* *.txt"));
+    TEST_ASSERT_EQUAL(0, strncmp(g_outbuf, "docs/\n", 6));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "docs/b.log 4\n"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "docs/deep/\n"));
+    TEST_ASSERT_NULL(strstr(g_outbuf, ".txt"));
+    TEST_ASSERT_NULL(strstr(g_outbuf, "cache"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "unzip ok 3 entrees\n"));
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "f.zip -x *.txt -d out"));
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/b.log") >= 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/docs/a.txt") < 0);
+    /* -p prints the bytes, writes nothing and needs no free name */
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-p f.zip docs/a.txt"));
+    TEST_ASSERT_EQUAL_STRING("alpha\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-p f.zip docs/b.log"));
+    TEST_ASSERT_EQUAL_STRING("log\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-p f.zip *.txt"));
+    TEST_ASSERT_EQUAL_STRING("gamma\nalpha\n", g_outbuf);
+    TEST_ASSERT_EQUAL(1, zipc(SHZIP_UNZIP, "-p f.zip -d out"));
+    TEST_ASSERT_EQUAL(1, zipc(SHZIP_UNZIP, "-lp f.zip"));
+    TEST_ASSERT_EQUAL(1, zipc(SHZIP_UNZIP, "-l f.zip -x"));
+    TEST_ASSERT_EQUAL(1, zipc(SHZIP_ZIP, "g.zip docs -x"));
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_days_and_epoch);
@@ -521,6 +681,12 @@ int main(void) {
     RUN_TEST(test_python_zip64_extract);
     RUN_TEST(test_zip64_damaged);
     RUN_TEST(test_zip64_extra_short);
+    RUN_TEST(test_tar_glob);
+    RUN_TEST(test_tar_select_members);
+    RUN_TEST(test_tar_exclude);
+    RUN_TEST(test_tar_to_stdout);
+    RUN_TEST(test_unzip_select_members);
+    RUN_TEST(test_zip_exclude_and_print);
     unity_print_results();
     unity_cleanup();
     return unity_stats.tests_failed == 0 ? 0 : 1;

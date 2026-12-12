@@ -119,12 +119,74 @@ static int add_entry(zw_t *w, const char *name, int dir, const uint8_t *data, in
     return 0;
 }
 
+/* Lot 154: Info-ZIP style member selection. unzip takes member
+ * names or wildcards after the archive (a whole-name match with the
+ * shell glob of shell_tar.c, a directory entry compared without its
+ * trailing '/'), -x PATTERN... excludes members, and zip -x PATTERN...
+ * leaves matching paths out of a new archive. A member name that
+ * matches nothing is an error ("introuvable dans l'archive"). */
+#define SHZIP_MAX_PATTERNS 16
+static const char *g_zsel[SHZIP_MAX_PATTERNS];
+static int g_nzsel;
+static unsigned char g_zhit[SHZIP_MAX_PATTERNS];
+static const char *g_zexcl[SHZIP_MAX_PATTERNS];
+static int g_nzexcl;
+
+static void z_strip(const char *name, char *out, int max) {
+    int k = 0;
+    while (name[k] && k < max - 1) { out[k] = name[k]; k++; }
+    out[k] = 0;
+    while (k > 1 && out[k - 1] == '/') out[--k] = 0;
+}
+
+static int z_excluded(const char *name) {
+    char n[FSOPS_PATH_MAX + 8];
+    int i;
+    z_strip(name, n, (int)sizeof(n));
+    for (i = 0; i < g_nzexcl; i++) if (sht_glob(g_zexcl[i], n) || sht_glob(g_zexcl[i], name)) return 1;
+    return 0;
+}
+
+static int z_selected(const char *name) {
+    char n[FSOPS_PATH_MAX + 8], w[FSOPS_PATH_MAX + 8];
+    int i, hit = 0;
+    if (z_excluded(name)) return 0;
+    if (!g_nzsel) return 1;
+    z_strip(name, n, (int)sizeof(n));
+    for (i = 0; i < g_nzsel; i++) {
+        z_strip(g_zsel[i], w, (int)sizeof(w));
+        if (sht_glob(w, n)) { g_zhit[i] = 1; hit = 1; }
+    }
+    return hit;
+}
+
+static int z_unused(shz_out_fn err) {
+    int i, bad = 0;
+    for (i = 0; i < g_nzsel; i++)
+        if (!g_zhit[i]) { z_fail(err, "unzip", g_zsel[i], "introuvable dans l'archive"); bad = 1; }
+    return bad;
+}
+
+/* -p: the bytes of a member to out, in C-string pieces (a NUL byte
+ * prints as a space, as on a text console) */
+static void z_print(shz_out_fn out, const uint8_t *d, long n) {
+    char piece[256];
+    long i;
+    int k = 0;
+    for (i = 0; i < n; i++) {
+        piece[k++] = d[i] ? (char)d[i] : ' ';
+        if (k == 255) { piece[k] = 0; out(piece); k = 0; }
+    }
+    if (k) { piece[k] = 0; out(piece); }
+}
+
 static int add_path(zw_t *w, const char *path, const char *name, int depth) {
     static os_dirent_t levels[SHZIP_DEPTH + 1][SHZIP_MAX_ENTRIES + 1];
     char cpath[FSOPS_PATH_MAX], cname[FSOPS_PATH_MAX + 2];
     os_dirent_t st, *ents;
     int n, i, k;
     if (!w->io->stat || w->io->stat(path, &st) != 0) return z_fail(w->err, "zip", name, "fichier introuvable");
+    if (depth > 1 && z_excluded(name)) return 0;   /* zip -x (the named roots stay) */
     if (st.flags != OS_DIRENT_DIR) {
         n = fsops_read(w->io, path, (char *)g_data, FSOPS_FILE_MAX);
         if (n == FSOPS_ERR_TOOBIG) return z_fail(w->err, "zip", name, "fichier trop grand (64 Kio max)");
@@ -430,15 +492,18 @@ static int do_unzip(const fsops_io_t *io, const char *cwd, const char *arch, con
     zcat_t z;
     ze_t e;
     os_dirent_t st;
-    int i, pos, rc, k, skipped = 0;
+    int i, pos, rc, k, skipped = 0, chosen = 0;
     zl_t l;
     if (load_zip(io, cwd, arch, &z, err)) return 1;
     if (mode == 'l') {
         static char target[FSOPS_PATH_MAX];
         pos = z.cd;
         if (verbose) out("  Length   Method    Size Cmpr  Date       Time  CRC-32   Mode       Name\n");
+        int shown = 0;
         for (i = 0; i < z.count; i++) {
             if (read_entry(&z, &pos, &e, arch, err)) return 1;
+            if (!z_selected(e.name)) continue;
+            shown++;
             target[0] = 0;
             if (e.link) {
                 /* Lot 154: the target of a symbolic link is its data */
@@ -456,9 +521,10 @@ static int do_unzip(const fsops_io_t *io, const char *cwd, const char *arch, con
             }
             out(l.s);
         }
+        if (z_unused(err)) return 1;
         z_init(&l, "unzip ok ");
-        z_int(&l, z.count);
-        z_str(&l, z.count > 1 ? " entrees\n" : " entree\n");
+        z_int(&l, shown);
+        z_str(&l, shown > 1 ? " entrees\n" : " entree\n");
         out(l.s);
         return 0;
     }
@@ -471,6 +537,8 @@ static int do_unzip(const fsops_io_t *io, const char *cwd, const char *arch, con
     pos = z.cd;
     for (i = 0; i < z.count; i++) {
         if (read_entry(&z, &pos, &e, arch, err)) return 1;
+        if (!z_selected(e.name)) continue;
+        chosen++;
         if (mode == 'x' && (!sht_safe_name(e.name) || has_backslash(e.name)))
             return z_fail(err, "unzip", e.name, "chemin refuse (absolu ou ..)");
         if (mode == 'x' && !e.link && !sht_name_fits(e.name))
@@ -485,18 +553,27 @@ static int do_unzip(const fsops_io_t *io, const char *cwd, const char *arch, con
             }
         }
     }
+    if (z_unused(err)) return 1;
     if (mode == 't') {
         z_init(&l, "unzip ok ");
         z_str(&l, fsops_basename(arch));
         z_str(&l, " intact (");
-        z_int(&l, z.count);
-        z_str(&l, z.count > 1 ? " entrees)\n" : " entree)\n");
+        z_int(&l, chosen);
+        z_str(&l, chosen > 1 ? " entrees)\n" : " entree)\n");
         out(l.s);
         return 0;
     }
     pos = z.cd;
     for (i = 0; i < z.count; i++) {
         if (read_entry(&z, &pos, &e, arch, err)) return 1;
+        if (!z_selected(e.name)) continue;
+        if (mode == 'p') {
+            /* -p: file bytes only (directories and links print nothing) */
+            if (e.dir || e.link) continue;
+            if (inflate_entry(&e, err, "unzip")) return 1;
+            z_print(out, g_data, (long)e.usize);
+            continue;
+        }
         if (e.link) {
             /* Lot 154: the VFS has no symbolic links: listed, not written */
             skipped++;
@@ -536,9 +613,10 @@ static int do_unzip(const fsops_io_t *io, const char *cwd, const char *arch, con
             out(l.s);
         }
     }
+    if (mode == 'p') return 0;
     z_init(&l, "unzip ok ");
-    z_int(&l, z.count - skipped);
-    z_str(&l, z.count - skipped > 1 ? " entrees extraites dans " : " entree extraite dans ");
+    z_int(&l, chosen - skipped);
+    z_str(&l, chosen - skipped > 1 ? " entrees extraites dans " : " entree extraite dans ");
     z_str(&l, base);
     if (skipped) { z_str(&l, " ("); z_int(&l, skipped); z_str(&l, skipped > 1 ? " ignorees)" : " ignoree)"); }
     z_str(&l, "\n");
@@ -550,31 +628,45 @@ int shzip_run(const fsops_io_t *io, const char *cwd, int prog, char args[][128],
               shz_out_fn out, shz_out_fn err) {
     static const char *const usage_zip = "usage zip [-r] [-v] <archive.zip> <chemins...>";
     static const char *const usage_unzip = "usage unzip [-l|-t] [-v] <archive.zip> [-d dossier]";
-    const char *paths[SHZIP_MAX_ENTRIES];
+    static const char *paths[SHZIP_MAX_ENTRIES];
     const char *dir = 0;
-    int i, j, np = 0, verbose = 0, mode = 'x', want_d = 0;
+    const char *cmd = prog ? "unzip" : "zip";
+    int i, j, np = 0, verbose = 0, mode = 'x', want_d = 0, in_x = 0;
     if (!io || (prog != SHZIP_ZIP && prog != SHZIP_UNZIP)) return 1;
+    g_nzsel = 0;
+    g_nzexcl = 0;
     for (i = 0; i < argc; i++) {
         const char *a = args[i];
         if (want_d) { dir = a; want_d = 0; continue; }
+        if (a[0] == '-' && a[1] == 'x' && !a[2]) { in_x = 1; continue; }   /* -x PATTERN... */
         if (a[0] == '-' && a[1]) {
+            in_x = 0;
             for (j = 1; a[j]; j++) {
                 char c = a[j];
                 if (c == 'v') verbose = 1;
                 else if (prog == SHZIP_ZIP && c == 'r') {}
-                else if (prog == SHZIP_UNZIP && (c == 'l' || c == 't') && mode == 'x') mode = c;
+                else if (prog == SHZIP_UNZIP && (c == 'l' || c == 't' || c == 'p') && mode == 'x') mode = c;
                 else if (prog == SHZIP_UNZIP && c == 'd' && !a[j + 1]) want_d = 1;
-                else return z_fail(err, prog ? "unzip" : "zip", 0, prog ? usage_unzip : usage_zip);
+                else return z_fail(err, cmd, 0, prog ? usage_unzip : usage_zip);
             }
             continue;
         }
-        if (np >= SHZIP_MAX_ENTRIES) return z_fail(err, prog ? "unzip" : "zip", 0, "trop de chemins");
+        if (in_x) {
+            if (g_nzexcl >= SHZIP_MAX_PATTERNS) return z_fail(err, cmd, 0, "trop de motifs -x (16 max)");
+            g_zexcl[g_nzexcl++] = a;
+            continue;
+        }
+        if (np >= SHZIP_MAX_ENTRIES) return z_fail(err, cmd, 0, "trop de chemins");
         paths[np++] = a;
     }
+    if (in_x && !g_nzexcl) return z_fail(err, cmd, 0, prog ? usage_unzip : usage_zip);
     if (prog == SHZIP_ZIP) {
         if (np < 2) return z_fail(err, "zip", 0, usage_zip);
         return do_zip(io, cwd, paths[0], paths + 1, np - 1, verbose, out, err);
     }
-    if (np != 1 || want_d || (dir && mode != 'x')) return z_fail(err, "unzip", 0, usage_unzip);
+    if (np < 1 || want_d || (dir && mode != 'x')) return z_fail(err, "unzip", 0, usage_unzip);
+    if (np - 1 > SHZIP_MAX_PATTERNS) return z_fail(err, "unzip", 0, "trop de noms (16 max)");
+    for (i = 1; i < np; i++) { g_zsel[i - 1] = paths[i]; g_zhit[i - 1] = 0; }
+    g_nzsel = np - 1;
     return do_unzip(io, cwd, paths[0], dir, mode, verbose, out, err);
 }

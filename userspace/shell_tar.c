@@ -169,6 +169,121 @@ static void say_entry(tw_t *w, const char *verb, const char *name, int dir) {
     w->out(l.s);
 }
 
+/* Lot 154: member selection, GNU tar style. Names after the archive in
+ * -t and -x select members (the name itself, or everything under it
+ * when it names a directory, or a shell glob with * ? and [set]);
+ * --exclude=PATTERN drops members in -c, -t and -x when the pattern
+ * matches the whole name, its last component or a leading directory.
+ * -O (--to-stdout) prints the selected files instead of writing them. */
+#define SHT_MAX_PATTERNS 16
+#define TE_NAME_MAX 260
+static const char *g_excl[SHT_MAX_PATTERNS];
+static int g_nexcl;
+static const char *g_sel[SHT_MAX_ENTRIES];
+static int g_nsel;
+static unsigned char g_hit[SHT_MAX_ENTRIES];
+
+/* one [set] at p (p[0] == '['): 1 when c is in it, *next past the ']';
+ * -1 when the set is not closed (then '[' is an ordinary character) */
+static int glob_set(const char *p, char c, const char **next) {
+    int i = 1, neg = 0, in = 0;
+    if (p[i] == '!' || p[i] == '^') { neg = 1; i++; }
+    if (p[i] == ']') { if (c == ']') in = 1; i++; }
+    while (p[i] && p[i] != ']') {
+        if (p[i + 1] == '-' && p[i + 2] && p[i + 2] != ']') {
+            if (c >= p[i] && c <= p[i + 2]) in = 1;
+            i += 3;
+        } else {
+            if (c == p[i]) in = 1;
+            i++;
+        }
+    }
+    if (p[i] != ']') return -1;
+    *next = p + i + 1;
+    return neg ? !in : in;
+}
+
+/* shell glob over a whole member name: * and ? cross '/' as in GNU
+ * tar's default (--wildcards-match-slash); iterative with one
+ * backtrack point, so the cost is bounded by len(p) * len(s) */
+int sht_glob(const char *p, const char *s) {
+    const char *star = 0, *resume = 0, *next;
+    int r;
+    while (*s) {
+        if (*p == '*') { while (*p == '*') p++; if (!*p) return 1; star = p; resume = s; continue; }
+        if (*p == '?') { p++; s++; continue; }
+        if (*p == '[' && (r = glob_set(p, *s, &next)) >= 0) {
+            if (r) { p = next; s++; continue; }
+        } else if (*p == '\\' && p[1]) {
+            if (p[1] == *s) { p += 2; s++; continue; }
+        } else if (*p && *p == *s) { p++; s++; continue; }
+        if (!star) return 0;
+        p = star;
+        s = ++resume;
+    }
+    while (*p == '*') p++;
+    return *p == 0;
+}
+
+static int has_glob(const char *p) {
+    for (; *p; p++) if (*p == '*' || *p == '?' || *p == '[') return 1;
+    return 0;
+}
+
+/* the name without a trailing '/' (directory entries end with one) */
+static void strip_slash(const char *name, char *out, int max) {
+    int k = 0;
+    while (name[k] && k < max - 1) { out[k] = name[k]; k++; }
+    out[k] = 0;
+    while (k > 1 && out[k - 1] == '/') out[--k] = 0;
+}
+
+/* --exclude: the whole name, its last component or any leading
+ * directory of it matches the pattern */
+int sht_excluded(const char *name) {
+    char n[TE_NAME_MAX], pre[TE_NAME_MAX];
+    const char *base;
+    int i, k;
+    if (!g_nexcl) return 0;
+    strip_slash(name, n, (int)sizeof(n));
+    base = n;
+    for (k = 0; n[k]; k++) if (n[k] == '/' && n[k + 1]) base = n + k + 1;
+    for (i = 0; i < g_nexcl; i++) {
+        if (sht_glob(g_excl[i], n) || sht_glob(g_excl[i], base)) return 1;
+        for (k = 0; n[k]; k++) {
+            if (n[k] != '/') continue;
+            for (int j = 0; j < k; j++) pre[j] = n[j];
+            pre[k] = 0;
+            if (sht_glob(g_excl[i], pre)) return 1;
+        }
+    }
+    return 0;
+}
+
+/* -t / -x with names: is the member selected (and which name chose it) */
+static int selected(const char *name) {
+    char n[TE_NAME_MAX], w[TE_NAME_MAX];
+    int i, k, hit = 0;
+    if (sht_excluded(name)) return 0;
+    if (!g_nsel) return 1;
+    strip_slash(name, n, (int)sizeof(n));
+    for (i = 0; i < g_nsel; i++) {
+        strip_slash(g_sel[i], w, (int)sizeof(w));
+        for (k = 0; w[k] && w[k] == n[k]; k++) {}
+        if ((!w[k] && (!n[k] || n[k] == '/')) || (has_glob(w) && sht_glob(w, n))) { g_hit[i] = 1; hit = 1; }
+    }
+    return hit;
+}
+
+/* a name given on the command line that matched no member is an error
+ * (GNU: "Not found in archive"); 0 when every name was used */
+static int report_unused(shz_out_fn err) {
+    int i, bad = 0;
+    for (i = 0; i < g_nsel; i++)
+        if (!g_hit[i]) { t_fail(err, g_sel[i], "introuvable dans l'archive"); bad = 1; }
+    return bad;
+}
+
 static int add_path(tw_t *w, const char *path, const char *name, int depth);
 
 static int add_dir(tw_t *w, const char *path, const char *name, int depth) {
@@ -200,6 +315,7 @@ static int add_path(tw_t *w, const char *path, const char *name, int depth) {
     os_dirent_t st;
     int n;
     if (!w->io->stat || w->io->stat(path, &st) != 0) return t_fail(w->err, name, "fichier introuvable");
+    if (depth > 1 && sht_excluded(name)) return 0;   /* --exclude (the named roots stay) */
     if (st.flags == OS_DIRENT_DIR) return add_dir(w, path, name, depth);
     n = fsops_read(w->io, path, (char *)g_file, FSOPS_FILE_MAX);
     if (n == FSOPS_ERR_TOOBIG) return t_fail(w->err, name, "fichier trop grand (64 Kio max)");
@@ -300,7 +416,6 @@ static int load(const fsops_io_t *io, const char *cwd, const char *arch, int *wa
 /* Lot 154: names as long as ustar (155 + 1 + 100) and pax records allow,
  * so a listing shows them whole; extraction refuses what the VFS cannot
  * hold (FSOPS_PATH_MAX) instead of cutting it */
-#define TE_NAME_MAX 260
 typedef struct {
     char name[TE_NAME_MAX];
     char link[TE_NAME_MAX];      /* Lot 154: the target of a link (types '1' and '2') */
@@ -551,6 +666,7 @@ static int do_list(const fsops_io_t *io, const char *cwd, const char *arch, int 
     if (len < 0) return 1;
     meta_reset();
     while ((r = next_entry(len, &pos, &e, arch, err)) == 1) {
+        if (!selected(e.name)) continue;
         if (verbose) long_line(&l, &e);
         else {
             t_init(&l, e.name);
@@ -562,7 +678,7 @@ static int do_list(const fsops_io_t *io, const char *cwd, const char *arch, int 
         out(l.s);
         n++;
     }
-    if (r < 0) return 1;
+    if (r < 0 || report_unused(err)) return 1;
     t_init(&l, "tar ok ");
     t_int(&l, n);
     t_str(&l, n > 1 ? " entrees" : " entree");
@@ -616,8 +732,23 @@ static int find_member(int len, int before, const char *name, te_t *out) {
     return found;
 }
 
+/* -O: the bytes of a member to out, in pieces of at most 255 bytes
+ * (out takes C strings; a NUL byte ends a piece early, as on a text
+ * console) */
+static void print_bytes(shz_out_fn out, const uint8_t *d, long n) {
+    char piece[256];
+    long i = 0;
+    int k = 0;
+    while (i < n) {
+        piece[k++] = d[i] ? (char)d[i] : ' ';
+        i++;
+        if (k == 255) { piece[k] = 0; out(piece); k = 0; }
+    }
+    if (k) { piece[k] = 0; out(piece); }
+}
+
 static int do_extract(const fsops_io_t *io, const char *cwd, const char *arch, const char *dir, int verbose,
-                      shz_out_fn out, shz_out_fn err) {
+                      int to_out, shz_out_fn out, shz_out_fn err) {
     static te_t target;
     char base[FSOPS_PATH_MAX], path[FSOPS_PATH_MAX];
     int gz, len = load(io, cwd, arch, &gz, err), pos, r, n = 0, skipped = 0, rc, at;
@@ -638,6 +769,7 @@ static int do_extract(const fsops_io_t *io, const char *cwd, const char *arch, c
         r = next_entry(len, &pos, &e, arch, err);
         if (r != 1) break;
         if (e.type != '0' && e.type != '7' && e.type != '5' && e.type != '1') continue;
+        if (!selected(e.name)) continue;
         if (!sht_safe_name(e.name)) return t_fail(err, e.name, "chemin refuse (absolu ou ..)");
         if (t_len(base) + 1 + t_len(e.name) >= FSOPS_PATH_MAX || !sht_fits_vfs(e.name))
             return t_fail(err, e.name, "nom trop long pour le VFS");
@@ -646,10 +778,11 @@ static int do_extract(const fsops_io_t *io, const char *cwd, const char *arch, c
             if (!sht_safe_name(e.link)) return t_fail(err, e.name, "lien refuse (cible absolue ou ..)");
             if (!find_member(len, at, e.link, &target)) return t_fail(err, e.name, "lien sans cible dans l'archive");
         }
+        if (to_out) continue;   /* -O writes nothing to the VFS */
         fsops_join(path, FSOPS_PATH_MAX, base, e.name);
         if (e.type != '5' && io->stat && io->stat(path, &st) == 0) return t_fail(err, e.name, "existe deja");
     }
-    if (r < 0) return 1;
+    if (r < 0 || report_unused(err)) return 1;
     pos = 0;
     meta_reset();
     for (;;) {
@@ -658,6 +791,7 @@ static int do_extract(const fsops_io_t *io, const char *cwd, const char *arch, c
         at = pos;
         r = next_entry(len, &pos, &e, arch, err);
         if (r != 1) break;
+        if (!selected(e.name)) continue;
         if (e.type != '0' && e.type != '7' && e.type != '5' && e.type != '1') {
             skipped++;
             if (verbose && e.type == '2') {
@@ -671,7 +805,6 @@ static int do_extract(const fsops_io_t *io, const char *cwd, const char *arch, c
             }
             continue;
         }
-        if (make_dirs(io, base, e.name, e.type == '5', err)) return 1;
         data = g_tar + e.data;
         size = e.size;
         if (e.type == '1') {
@@ -680,6 +813,12 @@ static int do_extract(const fsops_io_t *io, const char *cwd, const char *arch, c
             data = g_tar + target.data;
             size = target.size;
         }
+        if (to_out) {
+            if (e.type != '5') print_bytes(out, data, size);
+            n++;
+            continue;
+        }
+        if (make_dirs(io, base, e.name, e.type == '5', err)) return 1;
         if (e.type != '5') {
             fsops_join(path, FSOPS_PATH_MAX, base, e.name);
             rc = fsops_write(io, path, (const char *)data, (int)size);
@@ -696,6 +835,7 @@ static int do_extract(const fsops_io_t *io, const char *cwd, const char *arch, c
         n++;
     }
     if (r < 0) return 1;
+    if (to_out) return 0;   /* only the bytes, as GNU tar -O */
     t_init(&l, "tar ok ");
     t_int(&l, n);
     t_str(&l, n > 1 ? " entrees extraites dans " : " entree extraite dans ");
@@ -708,17 +848,37 @@ static int do_extract(const fsops_io_t *io, const char *cwd, const char *arch, c
 
 int sht_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc, shz_out_fn out, shz_out_fn err) {
     static const char *const usage = "usage tar -c[z]f|-tf|-xf <archive> [chemins...] [-C dossier] [-v]";
-    const char *paths[SHT_MAX_ENTRIES];
+    static const char *paths[SHT_MAX_ENTRIES];
     const char *arch = 0, *dir = 0;
-    int i, j, mode = 0, gz = 0, verbose = 0, np = 0, want_f = 0, want_c = 0;
+    int i, j, mode = 0, gz = 0, verbose = 0, np = 0, want_f = 0, want_c = 0, want_x = 0, to_out = 0;
     if (!io) return 1;
+    g_nexcl = 0;
+    g_nsel = 0;
     for (i = 0; i < argc; i++) {
         const char *a = args[i];
         if (want_f) { arch = a; want_f = 0; continue; }
         if (want_c) { dir = a; want_c = 0; continue; }
+        if (want_x) {
+            if (g_nexcl >= SHT_MAX_PATTERNS) return t_fail(err, 0, "trop de motifs --exclude (16 max)");
+            g_excl[g_nexcl++] = a;
+            want_x = 0;
+            continue;
+        }
         if (a[0] == '-' && a[1] == '-') {
-            /* GNU long form of -C: --directory=DIR or --directory DIR */
-            static const char kw[] = "--directory";
+            /* GNU long forms: --directory[=]DIR, --exclude[=]PATTERN, --to-stdout */
+            static const char kw[] = "--directory", kx[] = "--exclude", ko[] = "--to-stdout";
+            int jx;
+            for (jx = 0; kx[jx] && a[jx] == kx[jx]; jx++) {}
+            if (!kx[jx]) {
+                if (a[jx] == '=' && a[jx + 1]) {
+                    if (g_nexcl >= SHT_MAX_PATTERNS) return t_fail(err, 0, "trop de motifs --exclude (16 max)");
+                    g_excl[g_nexcl++] = a + jx + 1;
+                } else if (a[jx] == 0) want_x = 1;
+                else return t_fail(err, 0, usage);
+                continue;
+            }
+            for (jx = 0; ko[jx] && a[jx] == ko[jx]; jx++) {}
+            if (!ko[jx] && !a[jx]) { to_out = 1; continue; }
             for (j = 0; kw[j] && a[j] == kw[j]; j++) {}
             if (kw[j]) return t_fail(err, 0, usage);
             if (a[j] == '=' && a[j + 1]) dir = a + j + 1;
@@ -736,6 +896,7 @@ int sht_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc, s
                 else if (c == 'v') verbose = 1;
                 else if (c == 'f') want_f = 1;
                 else if (c == 'C') want_c = 1;
+                else if (c == 'O') to_out = 1;
                 else return t_fail(err, 0, usage);
             }
             continue;
@@ -743,12 +904,15 @@ int sht_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc, s
         if (np >= SHT_MAX_ENTRIES) return t_fail(err, 0, "trop de chemins");
         paths[np++] = a;
     }
-    if (!mode || !arch || want_f || want_c) return t_fail(err, 0, usage);
+    if (!mode || !arch || want_f || want_c || want_x) return t_fail(err, 0, usage);
     if (mode == 'c') {
-        if (np == 0 || dir) return t_fail(err, 0, usage);
+        if (np == 0 || dir || to_out) return t_fail(err, 0, usage);
         return do_create(io, cwd, arch, paths, np, gz, verbose, out, err);
     }
-    if (np) return t_fail(err, 0, usage);
-    if (mode == 't') return dir ? t_fail(err, 0, usage) : do_list(io, cwd, arch, verbose, out, err);
-    return do_extract(io, cwd, arch, dir, verbose, out, err);
+    /* -t / -x: the names after the archive select members */
+    for (i = 0; i < np; i++) { g_sel[i] = paths[i]; g_hit[i] = 0; }
+    g_nsel = np;
+    if (mode == 't') return (dir || to_out) ? t_fail(err, 0, usage) : do_list(io, cwd, arch, verbose, out, err);
+    if (to_out && dir) return t_fail(err, 0, usage);
+    return do_extract(io, cwd, arch, dir, verbose, to_out, out, err);
 }

@@ -49,4 +49,9 @@ unsigned sht_checksum(const uint8_t *h);
 int sht_safe_name(const char *name);
 int sht_name_fits(const char *name);         /* Lot 154: parts under OS_NAME_MAX */
 int sht_fits_vfs(const char *name);         /* Lot 154: every part under OS_NAME_MAX */
+/* Lot 154: shell glob (* ? [set], \\ escapes) over a whole member
+ * name, and the --exclude test of the current tar run */
+int sht_glob(const char *pattern, const char *name);
+int sht_excluded(const char *name);
+
 #endif

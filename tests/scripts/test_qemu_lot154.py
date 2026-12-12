@@ -15,7 +15,9 @@
    cut before its last chunk.
 2. The shell (one code path with the explorer): date reads the RTC;
    tar -czf / -tvf, gzip -l and zip / unzip -l -v show that date, the
-   modes and the owners of new archives (shell_arcmeta.c).
+   modes and the owners of new archives (shell_arcmeta.c); tar selects
+   members by name or glob, prints one with -O and honours --exclude;
+   unzip selects members and prints them with -p, zip -x excludes.
 3. The desktop at 2x (q=8): the chat window's shared chrome, then the
    explorer in /t154: i on m.tgz and on m.zip appends the summary of
    the shell's own listing (tar -tf, unzip -l) to the info line; then
@@ -149,6 +151,27 @@ def step_gui(qmp, mon, proc):
         "at q=%d, btn %d" % (files["q"], files["btn"]))
 
 
+def step_tar_select(mon, proc):
+    """Lot 154 GNU tar member selection: names after the archive, -O to
+    the console and --exclude on creation (shell_tar.c)."""
+    out = lw.run(mon, proc, "tar -tf /t154/m.tgz m154/a.txt", "tar ok 1 entree (gzip)", 30, fail=["[ERROR]"])
+    need(out, ["m154/a.txt 16"], "tar -tf with a member name")
+    lw.run(mon, proc, "tar -xf /t154/m.tgz --to-stdout m154/a.txt", "metadata lot154", 30, fail=["[ERROR]"])
+    lw.run(mon, proc, "tar -tf /t154/m.tgz m154/zz", "introuvable dans l'archive", 30)
+    lw.run(mon, proc, "mkdir /x154", "mkdir ok", 20)
+    lw.run(mon, proc, "tar -czf /x154/x.tgz /m154 --exclude=*.gz", "tar ok x.tgz 2 entrees ", 30, fail=["[ERROR]"])
+    out = lw.run(mon, proc, "tar -tf /x154/x.tgz", "tar ok 2 entrees (gzip)", 30, fail=["[ERROR]"])
+    refuse(out, ["a.txt.gz"], "tar --exclude")
+    say("tar selected one member, printed it with --to-stdout, refused a missing name and excluded *.gz on creation")
+    out = lw.run(mon, proc, "unzip -l /t154/m.zip m154/a.txt", "unzip ok 1 entree", 30, fail=["[ERROR]"])
+    need(out, ["m154/a.txt 16"], "unzip -l with a member name")
+    lw.run(mon, proc, "unzip -p /t154/m.zip m154/a.txt", "metadata lot154", 30, fail=["[ERROR]"])
+    lw.run(mon, proc, "zip /x154/y.zip /m154 -x *.gz", "zip ok y.zip 2 entrees", 30, fail=["[ERROR]"])
+    out = lw.run(mon, proc, "unzip -l /x154/y.zip", "unzip ok 2 entrees", 30, fail=["[ERROR]"])
+    refuse(out, ["a.txt.gz"], "zip -x")
+    say("unzip selected and printed one member (-p); zip -x left *.gz out")
+
+
 def boot(hp):
     proc, mon, qmp = l88.boot(8, hp)
     try:
@@ -157,6 +180,7 @@ def boot(hp):
         u = "http://10.0.2.2:%d" % hp
         step_page_js(mon, proc, u)
         step_archives(mon, proc)
+        step_tar_select(mon, proc)
         step_gui(qmp, mon, proc)
     finally:
         l88.stop(proc, mon, qmp)
