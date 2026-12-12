@@ -243,6 +243,18 @@ run_test_body() {
         extra_src="$extra_src $BASE_DIR/userspace/shell_bc.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
+    if [ "$(basename "$test_file")" = "test_lot157_script.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_script.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot157_posix.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_posix.c $BASE_DIR/userspace/fsops.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot157_lines.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_lines.c $BASE_DIR/userspace/shell_sed.c $BASE_DIR/userspace/fsops.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
     if [ "$(basename "$test_file")" = "test_lot157_xargs.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_xargs.c"
         cflags="$cflags -I$BASE_DIR/userspace"

@@ -48,6 +48,9 @@ int shell_collab_line(const char* line);
 #include "shell_sum.h"
 #include "shell_pipe.h"
 #include "shell_xargs.h"
+#include "shell_script.h"
+#include "shell_posix.h"
+#include "shell_lines.h"
 #include "shell_bc.h"
 #include "shell_tar.h"
 #include "shell_arcmeta.h"
@@ -1171,6 +1174,18 @@ void set_env_var(shell_context_t* ctx, const char* name, const char* value) {
         strcpy(ctx->env_vars[ctx->env_count].name, name);
         strcpy(ctx->env_vars[ctx->env_count].value, value);
         ctx->env_count++;
+    }
+}
+
+/* Lot 157: unset NAME (the table keeps its order) */
+void unset_env_var(shell_context_t* ctx, const char* name) {
+    int i, j;
+    for (i = 0; i < ctx->env_count; i++) {
+        if (strcmp(ctx->env_vars[i].name, name) == 0) {
+            for (j = i; j < ctx->env_count - 1; j++) ctx->env_vars[j] = ctx->env_vars[j + 1];
+            ctx->env_count--;
+            return;
+        }
     }
 }
 
@@ -3755,7 +3770,7 @@ static int is_builtin(const char* cmd) {
         "uniq", "cut", "tr", "nl", "tac", "rev", "seq", "diff", "cmp", "sha256sum", "crc32", "base64", "xxd", "fold", "paste", "comm",
         "find", "du", "tree", "basename", "dirname", "realpath",
         "expr", "calc", "factor", "sed",
-        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort", "md5sum", "sha1sum", "cksum", "expand", "unexpand", "base32", "sha512sum", "sha384sum", "b2sum", "tee", "bc", "xargs",
+        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort", "md5sum", "sha1sum", "cksum", "expand", "unexpand", "base32", "sha512sum", "sha384sum", "b2sum", "tee", "bc", "xargs", "unset", "true", "false", "fmt", "shuf", "sum", "hexdump", "basenc", "look", "truncate", "dd", "yes",
         "logout", "reboot", "shutdown",
         "aistats", "aimode", "aihelp", "aitest",
         "session-new", "session-use", "session-status", "session-list", "session-end",
@@ -5888,6 +5903,46 @@ static void cmd_img_info(shell_context_t* ctx, char args[][128], int arg_count) 
     ctx->last_rc = rc == IMGDEC_OK ? 0 : 1;
 }
 
+/* Lot 157: grep, head, tail, sort and wc are POSIX (shell_lines.c: 64 KiB,
+ * 4096 lines, the usual options, several files, /dev/stdin in pipelines).
+ * The historical form typed at the prompt (grep PAT FILE, sort FILE,
+ * head/tail [-n N] FILE) keeps its status line after the output ("grep
+ * hits N", "sort ok N FILE"...), and wc FILE keeps its historical
+ * command, so the scripts that read those lines still work. */
+static int g_ln_lines;
+static void shell_ln_out(const char *s) {
+    int k;
+    for (k = 0; s[k]; k++) if (s[k] == '\n') g_ln_lines++;
+    print_string(s);
+}
+static void cmd_wc(shell_context_t* ctx, char args[][128], int arg_count);
+static void cmd_grep_r(shell_context_t* ctx, char args[][128], int arg_count);
+static void shz_print_err(const char* s);
+static void shell_lines_cmd(shell_context_t* ctx, int prog, char args[][128], int arg_count) {
+    int hist = !g_pipe_in && !g_pipe_depth && shln_historical(prog, args, arg_count);
+    if (prog == SHLN_WC && hist) { cmd_wc(ctx, args, arg_count); ctx->last_rc = 0; return; }
+    if (prog == SHLN_GREP && arg_count >= 1 && strcmp(args[0], "-r") == 0) {
+        cmd_grep_r(ctx, args, arg_count);
+        ctx->last_rc = 0;
+        return;
+    }
+    g_ln_lines = 0;
+    ctx->last_rc = shln_run(&shell_fs_io, ctx->current_dir, prog, args, arg_count, shell_ln_out, shz_print_err);
+    if (!hist || ctx->last_rc > 1) return;
+    if (prog == SHLN_GREP) {
+        if (g_ln_lines == 0) { print_string("(aucune correspondance)\n"); return; }
+        print_string("grep hits ");
+        print_int(g_ln_lines);
+        print_string("\n");
+        return;
+    }
+    print_string(prog == SHLN_SORT ? "sort ok " : prog == SHLN_HEAD ? "head ok " : "tail ok ");
+    print_int(g_ln_lines);
+    print_string(" ");
+    print_string(args[arg_count - 1]);
+    print_string("\n");
+}
+
 static void cmd_wc(shell_context_t* ctx, char args[][128], int arg_count) {
     char path[RAMFS_PATH_MAX];
     char kbuf[1024];
@@ -7242,6 +7297,25 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
     } else if (strcmp(command, "env") == 0) {
         cmd_env(ctx, args, arg_count);
         return 1;
+    } else if (strcmp(command, "unset") == 0) {
+        /* Lot 157: unset NAME... (a name that is not set is not an error) */
+        int a;
+        ctx->last_rc = 0;
+        for (a = 0; a < arg_count; a++) {
+            if (!shs_valid_name(args[a])) {
+                print_error("unset: nom invalide");
+                ctx->last_rc = 1;
+                continue;
+            }
+            unset_env_var(ctx, args[a]);
+        }
+        return 1;
+    } else if (strcmp(command, "true") == 0) {
+        ctx->last_rc = 0;
+        return 1;
+    } else if (strcmp(command, "false") == 0) {
+        ctx->last_rc = 1;
+        return 1;
     } else if (strcmp(command, "echo") == 0) {
         cmd_echo(ctx, args, arg_count);
         return 1;
@@ -7689,10 +7763,10 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         cmd_export(ctx, args, arg_count);
         return 1;
     } else if (strcmp(command, "grep") == 0) {
-        cmd_grep(ctx, args, arg_count);
+        shell_lines_cmd(ctx, shln_lookup("grep"), args, arg_count);   /* Lot 157 */
         return 1;
     } else if (strcmp(command, "wc") == 0) {
-        cmd_wc(ctx, args, arg_count);
+        shell_lines_cmd(ctx, shln_lookup("wc"), args, arg_count);   /* Lot 157 */
         return 1;
     } else if (strcmp(command, "gzip") == 0) {
         cmd_gz(ctx, SHZ_GZIP, args, arg_count);
@@ -7700,6 +7774,12 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
     } else if (strcmp(command, "bc") == 0) {
         /* Lot 156: bc FICHIER, or cmd | bc (shell_bc.c) */
         ctx->last_rc = shbc_run(&shell_fs_io, ctx->current_dir, args, arg_count, print_string, shz_print_err);
+        return 1;
+    } else if (shpx_lookup(command) >= 0) {
+        /* Lot 157: fmt shuf sum hexdump basenc look truncate dd yes
+         * (shell_posix.c); without a file they read /dev/stdin */
+        ctx->last_rc = shpx_run(&shell_fs_io, ctx->current_dir, shpx_lookup(command), args, arg_count,
+                                sys_ticks() * 2654435761U + 1U, print_string, shz_print_err);
         return 1;
     } else if (strcmp(command, "xargs") == 0) {
         /* Lot 157: xargs [-n N] [-L N] [-I S] [-d C] [-0] [-t] [-r] [-s N] [-x]
@@ -7782,13 +7862,13 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         cmd_zip(ctx, SHZIP_UNZIP, args, arg_count);
         return 1;
     } else if (strcmp(command, "sort") == 0) {
-        cmd_sort(ctx, args, arg_count);
+        shell_lines_cmd(ctx, shln_lookup("sort"), args, arg_count);   /* Lot 157 */
         return 1;
     } else if (strcmp(command, "head") == 0) {
-        cmd_head(ctx, args, arg_count);
+        shell_lines_cmd(ctx, shln_lookup("head"), args, arg_count);   /* Lot 157 */
         return 1;
     } else if (strcmp(command, "tail") == 0) {
-        cmd_tail(ctx, args, arg_count);
+        shell_lines_cmd(ctx, shln_lookup("tail"), args, arg_count);   /* Lot 157 */
         return 1;
     } else if (strcmp(command, "ai-stats") == 0 || strcmp(command, "aistats") == 0) {
         cmd_ai_stats(ctx, args, arg_count);
@@ -8071,13 +8151,23 @@ static int shell_awk_cmd(const char *cmd, char *out, int cap) {
 
 /* Lot 156: print | cmd of awk: cmd runs with the text awk printed to it
  * as its standard input (a filter gets /dev/stdin appended) */
+/* Lot 157: grep, head, tail, sort and wc (shell_lines.c) read the stage
+ * before them when they name no file, as POSIX tools do, so the pipeline
+ * does not append /dev/stdin to them (wc -l then prints no file name) */
+static int shell_stage_wants_stdin(const char *line) {
+    char w[64];
+    shpipe_first_word(line, w, (int)sizeof(w));
+    if (shln_lookup(w) >= 0 && !strstr(line, " -r")) return 0;
+    return shpipe_wants_input(line);
+}
+
 static int shell_awk_pipe(const char *cmd, const char *in, int n, char *out, int cap) {
     static char line[SHPIPE_LINE_MAX + 16];
     const char *sv_in = g_pipe_in;
     int sv_len = g_pipe_in_len, rc, k;
     for (k = 0; cmd[k] && k < SHPIPE_LINE_MAX - 1; k++) line[k] = cmd[k];
     line[k] = 0;
-    if (shpipe_wants_input(line)) strcpy(line + k, " " SHPIPE_STDIN);
+    if (shell_stage_wants_stdin(line)) strcpy(line + k, " " SHPIPE_STDIN);
     g_pipe_in = in; g_pipe_in_len = n;
     rc = shell_awk_cmd(line, out, cap);
     g_pipe_in = sv_in; g_pipe_in_len = sv_len;
@@ -8134,7 +8224,7 @@ static void shell_run_pipeline(shell_context_t* ctx, int n) {
     for (i = 0; i < n; i++) {
         for (k = 0; g_pl_stages[i][k]; k++) line[k] = g_pl_stages[i][k];
         line[k] = 0;
-        if (i > 0 && shpipe_wants_input(line)) strcpy(line + k, " " SHPIPE_STDIN);
+        if (i > 0 && shell_stage_wants_stdin(line)) strcpy(line + k, " " SHPIPE_STDIN);
         g_pipe_in = in;
         g_pipe_in_len = in_len;
         if (i < n - 1) {
@@ -8160,6 +8250,122 @@ static void shell_run_pipeline(shell_context_t* ctx, int n) {
     g_pipe_depth--;
 }
 
+/* Lot 157: the variable store of shs_expand is the shell environment */
+static const char *shell_var_get(void *c, const char *name) {
+    return get_env_var((shell_context_t*)c, name);
+}
+static int shell_var_set(void *c, const char *name, const char *value) {
+    shell_context_t *ctx = (shell_context_t*)c;
+    if (strlen(value) >= sizeof(ctx->env_vars[0].value)) return -1;
+    if (!get_env_var(ctx, name) && ctx->env_count >= MAX_ENV_VARS) return -1;
+    set_env_var(ctx, name, value);
+    return 0;
+}
+
+/* the raw commands that keep their text ($ and ; are code there) */
+static int shell_raw_line(const char *line) {
+    while (*line == ' ' || *line == '\t') line++;
+    return strncmp(line, "js ", 3) == 0 || strcmp(line, "js") == 0 ||
+           strncmp(line, "ai ", 3) == 0 || strncmp(line, "ai-request ", 11) == 0 ||
+           strncmp(line, "agent-run ", 10) == 0;
+}
+
+/* 1 when every item of the list starts with a known command, a program
+ * of the initrd or an assignment; other lines keep their historical
+ * meaning (a ; inside an old command's text) */
+static char g_sl_items[SHS_ITEMS_MAX][SHS_LINE_MAX];
+static int g_sl_ops[SHS_ITEMS_MAX];
+static int shell_list_ok(int n) {
+    static char an[4][SHS_NAME_MAX];
+    static char av[4][SHS_VALUE_MAX];
+    char w[64];
+    int i, na;
+    for (i = 0; i < n; i++) {
+        shpipe_first_word(g_sl_items[i], w, (int)sizeof(w));
+        if (shell_cmd_known(w) || shell_prog_exists(w)) continue;
+        if (shs_assignments(g_sl_items[i], an, av, 4, &na)) continue;
+        return 0;
+    }
+    return 1;
+}
+
+/* Lot 157: a ; b, a && b, a || b; NAME=value ...; $NAME and the brace
+ * forms. Returns 1 when the line was run here. */
+static int g_script_depth;
+static int shell_script_line(shell_context_t* ctx, char* line) {
+    static char names[8][SHS_NAME_MAX];
+    static char values[8][SHS_VALUE_MAX];
+    static char exp[MAX_COMMAND_LENGTH];
+    char err[128];
+    int n = 0, i, rc;
+    if (shell_raw_line(line) || g_script_depth > 4) return 0;
+    if (shs_has_list(line)) {
+        rc = shs_split_list(line, g_sl_items, g_sl_ops, SHS_ITEMS_MAX, &n);
+        if (rc == 0 && n > 1 && shell_list_ok(n)) {
+            static char items[SHS_ITEMS_MAX][SHS_LINE_MAX];
+            static int ops[SHS_ITEMS_MAX];
+            int prev_op = SHS_OP_SEQ;
+            /* an item never holds a list of its own (it was cut at every
+             * operator), so one static copy is enough */
+            for (i = 0; i < n; i++) { strcpy(items[i], g_sl_items[i]); ops[i] = g_sl_ops[i]; }
+            g_script_depth++;
+            for (i = 0; i < n; i++) {
+                if (shs_should_run(prev_op, ctx->last_rc)) {
+                    static char one[SHS_LINE_MAX];
+                    strcpy(one, items[i]);
+                    g_hist_off++;
+                    handle_line(ctx, one);
+                    g_hist_off--;
+                }
+                prev_op = ops[i];
+            }
+            g_script_depth--;
+            return 1;
+        }
+        if (rc < 0 && rc != SHS_E_QUOTE) {
+            char w[64];
+            shpipe_first_word(line, w, (int)sizeof(w));
+            if (shell_cmd_known(w)) {
+                print_string("[ERROR] ");
+                print_string(shs_strerror(rc));
+                print_string("\n");
+                ctx->last_rc = 2;
+                return 1;
+            }
+        }
+    }
+    if (shs_has_expansion(line)) {
+        shs_env_t env;
+        env.get = shell_var_get; env.set = shell_var_set; env.ctx = ctx;
+        env.last_rc = ctx->last_rc; env.pid = sys_getpid(); env.argc = 0;
+        rc = shs_expand(line, exp, (int)sizeof(exp), &env, err, (int)sizeof(err));
+        if (rc != 0) {
+            print_string("[ERROR] ");
+            print_string(err);
+            print_string("\n");
+            ctx->last_rc = rc == SHS_E_UNSET ? 1 : 2;
+            return 1;
+        }
+        g_script_depth++;
+        g_hist_off++;
+        handle_line(ctx, exp[0] ? exp : (char*)" ");
+        g_hist_off--;
+        g_script_depth--;
+        return 1;
+    }
+    if (shs_assignments(line, names, values, 8, &n)) {
+        ctx->last_rc = 0;
+        for (i = 0; i < n; i++) {
+            if (shell_var_set(ctx, names[i], values[i]) != 0) {
+                print_error("affectation: table pleine ou valeur trop longue");
+                ctx->last_rc = 1;
+            }
+        }
+        return 1;
+    }
+    return 0;
+}
+
 void handle_line(shell_context_t* ctx, char* input_buffer) {
     char command[128];
     char args[MAX_ARGS][128];
@@ -8177,6 +8383,10 @@ void handle_line(shell_context_t* ctx, char* input_buffer) {
         add_to_history(ctx, "ai-credential [masque]");
     else
         add_to_history(ctx, input_buffer);
+
+    /* Lot 157: command lists, assignments and parameter expansion
+     * (shell_script.c), before pipelines, on the one shell path */
+    if (shell_script_line(ctx, input_buffer)) return;
 
     {   /* Lot 156: cmd1 | cmd2 | ... */
         int pn = 0, perr = 0, kind = shell_pipe_kind(input_buffer, &pn, &perr);
@@ -8350,6 +8560,10 @@ void handle_line(shell_context_t* ctx, char* input_buffer) {
     if (execute_builtin_command(ctx, command, args, arg_count)) {
         if (strcmp(command, "rc") != 0
             && strcmp(command, "test") != 0
+            && strcmp(command, "false") != 0
+            && strcmp(command, "unset") != 0
+            && shpx_lookup(command) < 0
+            && shln_lookup(command) < 0
             && strcmp(command, "[") != 0
             && strcmp(command, "ai-test") != 0
             && strcmp(command, "aitest") != 0)
