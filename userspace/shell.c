@@ -8556,6 +8556,22 @@ void handle_line(shell_context_t* ctx, char* input_buffer) {
     /* Lot 156: the text tools take POSIX quoting ('{ print $1 }' stays
      * one word with its blanks); the historical parser drops blanks inside
      * quotes and knows no single quotes, so awk programs lost their shape */
+    /* Lot 157: a spawned ELF program gets its full argv (kernel/exec_args.c),
+     * so a command that is neither a builtin nor a guest command (an
+     * initrd program) takes POSIX quoting too: 'two words' is one
+     * argument. A line with an open quote there (French text such as
+     * l'aide) keeps the historical words, without the error. */
+    int ext_quoting = !shell_posix_quoting(command) && !is_builtin(command) && !osui_guest_command_known(command);
+    if (ext_quoting) {
+        static char eargs[MAX_ARGS][128];
+        char ecmd[128];
+        int cut = 0, en = 0, k;
+        (void)shell_parse_line_posix(input_buffer, ecmd, 128, eargs, MAX_ARGS, &en, &cut);
+        if (strcmp(ecmd, command) == 0 && !(cut & SHELL_PARSE_OPEN_QUOTE)) {
+            for (k = 0; k < en; k++) { int c; for (c = 0; c < 128; c++) args[k][c] = eargs[k][c]; }
+            arg_count = en;
+        }
+    }
     if (shell_posix_quoting(command)) {
         static char pargs[MAX_ARGS][128];
         char pcmd[128];

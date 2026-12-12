@@ -52,10 +52,11 @@ def step_shell(mon, proc):
     out = lw.run(mon, proc, "argecho one 'two words' three", "argecho end", 60)
     need(out, ["argecho argc 4", "argv[0]=<argecho>", "argv[1]=<one>", "argv[2]=<two words>",
                "argv[3]=<three>", "argecho end null"], "argv of a spawned program")
-    out = lw.run(mon, proc, "argecho alpha beta | tac", "argecho argc", 60)
-    need(out, ["argv[2]=<beta>", "argv[1]=<alpha>", "argecho argc 3"], "argv of a spawned pipeline stage")
-    if out.find("argv[2]=<beta>") > out.find("argecho argc 3"):
-        raise RuntimeError("argecho | tac did not reverse the lines:\n" + out[-800:])
+    # the serial log also shows the child's own lines before the capture,
+    # so the reversed stage output is read through nl (its tab numbering)
+    out = lw.run(mon, proc, "argecho alpha beta | tac | nl", "5\targecho argc 3", 90)
+    need(out, ["1\targecho end null", "2\targv[2]=<beta>", "3\targv[1]=<alpha>", "4\targv[0]=<argecho>",
+               "5\targecho argc 3"], "argv of a spawned pipeline stage, reversed by tac")
     out = lw.run(mon, proc, "argecho", "argecho end", 60)
     need(out, ["argecho argc 1", "argv[0]=<argecho>", "argecho end null"], "argv with no arguments")
     out = lw.run(mon, proc, "printf 'ab\\ncd\\n' | pipeupper | tac", "AB", 90)
