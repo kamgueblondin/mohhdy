@@ -128,7 +128,9 @@ PR 313. US-031 stays partial, phase3_complete stays false.
   offsets would need rewriting).
 - Proof: test_lot154_arc (test_unzip_select_members,
   test_zip_exclude_and_print, test_zip_delete,
-  test_zip_delete_zip64_refused), make qemu-lot154.
+  test_zip_delete_zip64_refused, test_zip_delete_descriptors: a
+  hand-built archive with signed and unsigned data descriptors), make
+  qemu-lot154.
 
 ### Shell: gzip -r, -d, -c and several files (shell_gzip.c)
 

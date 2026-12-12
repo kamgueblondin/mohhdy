@@ -867,6 +867,76 @@ static void test_tar_delete(void) {
     TEST_ASSERT_EQUAL(1, tar("--delete -tf d.tar x"));
 }
 
+
+/* Lot 154: zip -d copies data descriptors (general purpose bit 3) as
+ * they are. The archive is built here by hand: two stored members, the
+ * first with a signed descriptor, the second with an unsigned one. */
+static int put_member(unsigned char *z, int at, const char *name, const char *data, int signed_dd,
+                      unsigned char *cd, int *cdlen) {
+    int nl = (int)strlen(name), n = (int)strlen(data), k, p = at;
+    unsigned long crc = wf_crc32(0, (const unsigned char *)data, n);
+    unsigned char *h = z + p, *c = cd + *cdlen;
+    memset(h, 0, 30);
+    h[0] = 'P'; h[1] = 'K'; h[2] = 3; h[3] = 4;
+    h[4] = 20; h[6] = 8;                         /* version 2.0, flags: bit 3 */
+    h[26] = (unsigned char)nl;
+    memcpy(h + 30, name, nl);
+    memcpy(h + 30 + nl, data, n);
+    p += 30 + nl + n;
+    if (signed_dd) { z[p] = 'P'; z[p + 1] = 'K'; z[p + 2] = 7; z[p + 3] = 8; p += 4; }
+    for (k = 0; k < 4; k++) z[p + k] = (unsigned char)(crc >> (8 * k));
+    for (k = 0; k < 4; k++) { z[p + 4 + k] = (unsigned char)(n >> (8 * k)); z[p + 8 + k] = (unsigned char)(n >> (8 * k)); }
+    p += 12;
+    memset(c, 0, 46);
+    c[0] = 'P'; c[1] = 'K'; c[2] = 1; c[3] = 2;
+    c[4] = 20; c[6] = 20; c[8] = 8;
+    for (k = 0; k < 4; k++) {
+        c[16 + k] = (unsigned char)(crc >> (8 * k));
+        c[20 + k] = (unsigned char)(n >> (8 * k));
+        c[24 + k] = (unsigned char)(n >> (8 * k));
+        c[42 + k] = (unsigned char)(at >> (8 * k));
+    }
+    c[28] = (unsigned char)nl;
+    memcpy(c + 46, name, nl);
+    *cdlen += 46 + nl;
+    return p;
+}
+
+static void test_zip_delete_descriptors(void) {
+    static unsigned char z[1024], cd[256];
+    int len = 0, cdlen = 0, k;
+    char back[32];
+    mfs_reset();
+    mfs_add("/home/out", 1, 0, 0);
+    len = put_member(z, len, "one.txt", "first member\n", 1, cd, &cdlen);
+    len = put_member(z, len, "two.txt", "second\n", 0, cd, &cdlen);
+    len = put_member(z, len, "three.txt", "third one\n", 1, cd, &cdlen);
+    memcpy(z + len, cd, cdlen);
+    k = len + cdlen;
+    memset(z + k, 0, 22);
+    z[k] = 'P'; z[k + 1] = 'K'; z[k + 2] = 5; z[k + 3] = 6;
+    z[k + 8] = 3; z[k + 10] = 3;
+    z[k + 12] = (unsigned char)cdlen; z[k + 13] = (unsigned char)(cdlen >> 8);
+    z[k + 16] = (unsigned char)len; z[k + 17] = (unsigned char)(len >> 8);
+    mfs_add("/home/dd.zip", 0, (const char *)z, k + 22);
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-t dd.zip"));
+    TEST_ASSERT_EQUAL_STRING("unzip ok dd.zip intact (3 entrees)\n", g_outbuf);
+    /* the first member (signed descriptor) goes; the others move down */
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_ZIP, "-d dd.zip one.txt"));
+    TEST_ASSERT_EQUAL(0, strncmp(g_outbuf, "zip ok dd.zip -1 entree, 2 restantes ", 37));
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-t dd.zip"));
+    TEST_ASSERT_EQUAL_STRING("unzip ok dd.zip intact (2 entrees)\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "dd.zip -d out"));
+    TEST_ASSERT_EQUAL(7, fsops_read(&mfs_io, "/home/out/two.txt", back, 32));
+    TEST_ASSERT_EQUAL(0, memcmp(back, "second\n", 7));
+    TEST_ASSERT_EQUAL(10, fsops_read(&mfs_io, "/home/out/three.txt", back, 32));
+    TEST_ASSERT_EQUAL(0, memcmp(back, "third one\n", 10));
+    /* then the middle one (unsigned descriptor) */
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_ZIP, "-d dd.zip two.txt"));
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-p dd.zip"));
+    TEST_ASSERT_EQUAL_STRING("third one\n", g_outbuf);
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_days_and_epoch);
@@ -896,6 +966,7 @@ int main(void) {
     RUN_TEST(test_gzip_recursive);
     RUN_TEST(test_gzip_several_and_stdout);
     RUN_TEST(test_tar_delete);
+    RUN_TEST(test_zip_delete_descriptors);
     unity_print_results();
     unity_cleanup();
     return unity_stats.tests_failed == 0 ? 0 : 1;
