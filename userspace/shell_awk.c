@@ -1452,6 +1452,18 @@ static void eval(int x, val_t *out) {
             set_num(out, do_split(s, arr, sep));
             break;
         }
+        if (f == 0 && n->a >= 0 && (g_n[n->a].k == N_VAR || g_n[n->a].k == N_LOCAL)) {
+            /* Lot 156: length(array) is its element count (mawk, gawk, POSIX 2024) */
+            int arr = -1, q, cnt = 0;
+            if (g_n[n->a].k == N_VAR) {
+                for (q = 0; q < g_nel; q++) if (g_el[q].used && g_el[q].arr == (int)g_n[n->a].num) { arr = (int)g_n[n->a].num; break; }
+            } else if (g_depth > 0 && g_aref[g_depth - 1][g_n[n->a].num] >= 0) arr = g_aref[g_depth - 1][g_n[n->a].num];
+            if (arr >= 0) {
+                for (q = 0; q < g_nel; q++) if (g_el[q].used && g_el[q].arr == arr) cnt++;
+                set_num(out, cnt);
+                break;
+            }
+        }
         if (f == 6) {
             /* Lot 156: sprintf(fmt, ...) with the printf conversions */
             char args[16][128], res[1024];
