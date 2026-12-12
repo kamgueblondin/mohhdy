@@ -410,6 +410,14 @@ static const bccase_t k_fixed[] = {
     { "x = 1; define s(x) { x = 99; return x }\ns(2); x", "99\n1\n" },
     { "scale = 3; define h(a) { return a / 3 }\nh(1)", ".333\n" },
     { "for (i = 0; i < 3; i++) { for (j = 0; j < 3; j++) { if (j == 1) break; print i, j, \" \" } }", "00 10 20 " },
+    /* arrays, obase and ibase */
+    { "for (i = 0; i < 5; i++) a[i] = i * i; a[3] + a[4]; a[9]", "25\n0\n" },
+    { "a[2] = 7; a[2] += 5; a[2] * 2; b[2]", "24\n0\n" },
+    { "define s(n) { auto i, t; for (i = 0; i < n; i++) t += v[i]; return t }\nfor (i = 0; i < 10; i++) v[i] = i; s(10)", "45\n" },
+    { "obase = 2; 10; 255; obase = 16; 255; 4096; -26", "1010\n11111111\nFF\n1000\n-1A\n" },
+    { "scale = 4; obase = 2; 0.5; 1.25; obase = 16; 3.1416", ".1000\n1.0100000\n3.243F\n" },
+    { "ibase = 16; FF; A0; ibase = 2; 1010; 7", "255\n160\n10\n1\n" },
+    { "obase = 16; ibase; obase; scale", "A\n10\n0\n" },
 };
 
 static char g_res[8192];
@@ -469,6 +477,16 @@ static void test_errors_and_bounds(void) {
     TEST_ASSERT_EQUAL_STRING("nombre d'arguments invalide", g_msg);
     TEST_ASSERT_EQUAL(-1, shbc_exec("return 1", g_res, sizeof(g_res), &g_msg));
     TEST_ASSERT_EQUAL_STRING("return hors d'une fonction", g_msg);
+    TEST_ASSERT_EQUAL(-1, shbc_exec("a[2048] = 1", g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("indice hors bornes (0 a 2047)", g_msg);
+    TEST_ASSERT_EQUAL(-1, shbc_exec("for (i = 0; i < 200; i++) a[i] = i", g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("trop d'elements de tableau (128)", g_msg);
+    TEST_ASSERT_EQUAL(-1, shbc_exec("obase = 17", g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("base hors bornes (2 a 16)", g_msg);
+    TEST_ASSERT_EQUAL(-1, shbc_exec("ibase = 16; A.8", g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("fraction hors de la base 10 non disponible", g_msg);
+    TEST_ASSERT_EQUAL(-1, shbc_exec("a[1", g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("']' attendu", g_msg);
     TEST_ASSERT_EQUAL(-1, shbc_exec("/* open", g_res, sizeof(g_res), &g_msg));
     TEST_ASSERT_EQUAL_STRING("commentaire non ferme", g_msg);
     {

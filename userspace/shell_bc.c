@@ -22,6 +22,13 @@ static bcn_t g_retval;
 typedef struct { const char *body; int np, na; char p[SHBC_FN_PARAMS]; char a[SHBC_FN_PARAMS]; } bcfn_t;
 static bcfn_t g_fn[SHBC_FUNCS];
 static int g_depth;
+/* arrays: one-letter names, elements kept in a shared pool */
+#define SHBC_ELEMS 128
+#define SHBC_INDEX_MAX 2047
+typedef struct { char nm; int idx; bcn_t v; } bcel_t;
+static bcel_t g_el[SHBC_ELEMS];
+static int g_nel;
+static int g_ibase = 10, g_obase = 10;
 /* the args and saved values of calls in progress (static: the Ring 3
  * stack stays small however deep the calls go) */
 static bcn_t g_argstk[SHBC_ARGSTK];
@@ -200,6 +207,25 @@ static void from_long(long v, bcn_t *a) {
     a->neg = neg;
 }
 
+static bcel_t *elem(char nm, int idx, int make) {
+    int i;
+    for (i = 0; i < g_nel; i++) if (g_el[i].nm == nm && g_el[i].idx == idx) return &g_el[i];
+    if (!make) return 0;
+    if (g_nel >= SHBC_ELEMS) { g_err = "trop d'elements de tableau (128)"; return 0; }
+    g_el[g_nel].nm = nm;
+    g_el[g_nel].idx = idx;
+    bz(&g_el[g_nel].v);
+    return &g_el[g_nel++];
+}
+
+static int index_of(const bcn_t *v, int *idx) {
+    long k;
+    if (to_long(v, &k) < 0) return -1;
+    if (k < 0 || k > SHBC_INDEX_MAX) { g_err = "indice hors bornes (0 a 2047)"; return -1; }
+    *idx = (int)k;
+    return 0;
+}
+
 /* a ^ e (integer e): the result scale is min(a.scale * |e|,
  * max(scale, a.scale)); a negative e is 1 / a^|e| at scale */
 static int bc_pow(const bcn_t *a, const bcn_t *e, bcn_t *r) {
@@ -264,10 +290,76 @@ static void oc(char c) { if (g_ob.len >= g_ob.cap - 1) { g_ob.over = 1; return; 
 
 static void print_num_nl(const bcn_t *a, int nl);
 static void print_num(const bcn_t *a) { print_num_nl(a, 1); }
+/* a in base obase (2 to 16): the integer digits by division, then as many
+ * fraction digits as obase needs to show 10^-scale (bc's rule) */
+static void print_obase(const bcn_t *a, int nl) {
+    static const char hx[] = "0123456789ABCDEF";
+    char t[SHBC_DIGITS * 4 + 8];
+    bcn_t ip = *a, fp, base, q, r;
+    int k = 0, i, col = 0, nd = 0, sv = g_scale;
+    from_long(g_obase, &base);
+    ip.neg = 0;
+    rescale(&ip, 0);
+    fp = *a;
+    fp.neg = 0;
+    add(&fp, &ip, &fp, 1);
+    if (a->neg) t[k++] = '-';
+    {
+        char rev[SHBC_DIGITS * 4];
+        int m = 0;
+        g_scale = 0;
+        while (!is_zero(&ip) && m < (int)sizeof(rev)) {
+            long d;
+            divs(&ip, &base, &q, 0);
+            mul(&q, &base, &r);
+            add(&ip, &r, &r, 1);
+            to_long(&r, &d);
+            rev[m++] = hx[d];
+            ip = q;
+        }
+        if (!m && a->scale == 0) rev[m++] = '0';      /* .5, not 0.5, as bc */
+        while (m > 0) t[k++] = rev[--m];
+    }
+    if (a->scale > 0) {
+        bcn_t pw, lim;
+        from_long(1, &pw);
+        from_long(10, &lim);
+        g_scale = 0;
+        {   /* nd: the smallest count with obase^nd >= 10^scale */
+            bcn_t ten = lim;
+            int j;
+            from_long(1, &lim);
+            for (j = 0; j < a->scale; j++) mul(&lim, &ten, &lim);
+            while (cmp_mag(&pw, &lim) < 0 && nd < SHBC_DIGITS) { mul(&pw, &base, &pw); nd++; }
+        }
+        t[k++] = '.';
+        g_scale = a->scale * 2 + 4;
+        for (i = 0; i < nd && k < (int)sizeof(t) - 2; i++) {
+            bcn_t di;
+            long d;
+            mul(&fp, &base, &fp);
+            di = fp;
+            rescale(&di, 0);
+            to_long(&di, &d);
+            t[k++] = hx[d];
+            add(&fp, &di, &fp, 1);
+        }
+    }
+    g_scale = sv;
+    t[k] = 0;
+    for (i = 0; t[i]; i++) {
+        if (col == 69) { oc('\\'); oc('\n'); col = 0; }
+        oc(t[i]);
+        col++;
+    }
+    if (nl) oc('\n');
+}
+
 static void print_num_nl(const bcn_t *a, int nl) {
     char t[SHBC_DIGITS + 4];
     int k = 0, i, col = 0;
     if (is_zero(a)) { oc('0'); if (nl) oc('\n'); return; }     /* bc prints any zero as 0 */
+    if (g_obase != 10) { print_obase(a, nl); return; }
     if (a->neg) t[k++] = '-';
     if (a->n == a->scale) { if (a->scale == 0) t[k++] = '0'; }
     for (i = a->n - 1; i >= 0; i--) {
@@ -316,6 +408,23 @@ static int number(bcn_t *r) {
     char dg[SHBC_DIGITS + 1];
     int n = 0, sc = 0, dot = 0, i;
     bz(r);
+    if (g_ibase != 10 || (*g_p >= 'A' && *g_p <= 'F')) {
+        /* bc: digits 0-9 and A-F in base ibase (integers here); a digit
+         * at or above the base counts as base - 1, as in GNU bc */
+        bcn_t base, dgt;
+        from_long(g_ibase, &base);
+        if (!((*g_p >= '0' && *g_p <= '9') || (*g_p >= 'A' && *g_p <= 'F'))) { g_err = "nombre attendu"; return -1; }
+        while ((*g_p >= '0' && *g_p <= '9') || (*g_p >= 'A' && *g_p <= 'F')) {
+            int v = *g_p <= '9' ? *g_p - '0' : *g_p - 'A' + 10;
+            if (v >= g_ibase) v = g_ibase - 1;
+            if (mul(r, &base, r) < 0) return -1;
+            from_long(v, &dgt);
+            if (add(r, &dgt, r, 0) < 0) return -1;
+            g_p++;
+        }
+        if (*g_p == '.') { g_err = "fraction hors de la base 10 non disponible"; return -1; }
+        return 0;
+    }
     while ((*g_p >= '0' && *g_p <= '9') || (*g_p == '.' && !dot)) {
         if (*g_p == '.') { dot = 1; g_p++; continue; }
         if (n >= SHBC_DIGITS) { g_err = "nombre trop long (200 chiffres)"; return -1; }
@@ -400,7 +509,7 @@ static int primary(bcn_t *r) {
         g_p++;
         return 0;
     }
-    if ((*g_p >= '0' && *g_p <= '9') || *g_p == '.') return number(r);
+    if ((*g_p >= '0' && *g_p <= '9') || *g_p == '.' || (*g_p >= 'A' && *g_p <= 'F')) return number(r);
     if (*g_p >= 'a' && *g_p <= 'z') {
         const char *s = g_p, *q;
         int len = 0;
@@ -427,6 +536,25 @@ static int primary(bcn_t *r) {
         if (word_is(s, len, "scale")) {
             g_p += 5;
             from_long(g_scale, r);
+            return 0;
+        }
+        if (word_is(s, len, "ibase") || word_is(s, len, "obase")) {
+            from_long(s[0] == 'i' ? g_ibase : g_obase, r);
+            g_p += 5;
+            return 0;
+        }
+        if (len == 1 && q[0] == '[') {
+            bcn_t iv;
+            bcel_t *e;
+            int idx;
+            g_p = q + 1;
+            if (rel(&iv) < 0) return -1;
+            if (expect_c(']', "']' attendu") < 0) return -1;
+            bz(r);
+            if (g_skip) return 0;
+            if (index_of(&iv, &idx) < 0) return -1;
+            e = elem(s[0], idx, 0);
+            if (e) *r = e->v;
             return 0;
         }
         if (len != 1) { g_err = "nom inconnu (variables: une lettre)"; return -1; }
@@ -750,34 +878,63 @@ static int simple_statement(void) {
         return add(&g_var[v - 'a'], &one, &g_var[v - 'a'], dec);
     }
     if (*s >= 'a' && *s <= 'z') {
-        int len = 0, isscale;
+        /* the target: a variable, a[i], scale, ibase or obase */
+        int len = 0, kind = 0, idx = 0;
         const char *q;
+        bcn_t iv;
         while (s[len] >= 'a' && s[len] <= 'z') len++;
-        isscale = len == 5 && s[0] == 's' && s[1] == 'c' && s[2] == 'a' && s[3] == 'l' && s[4] == 'e';
+        if (word_is(s, len, "scale")) kind = 1;
+        else if (word_is(s, len, "ibase")) kind = 2;
+        else if (word_is(s, len, "obase")) kind = 3;
+        else if (len != 1) kind = -1;
         q = s + len;
         while (*q == ' ' || *q == '\t') q++;
-        if ((len == 1 || isscale) && (q[0] == '=' && q[1] != '=' ? 1 :
+        if (kind == 0 && *q == '[') {
+            g_p = q + 1;
+            if (rel(&iv) < 0) return -1;
+            if (expect_c(']', "']' attendu") < 0) return -1;
+            kind = 4;
+            q = g_p;
+            while (*q == ' ' || *q == '\t') q++;
+        }
+        if (kind >= 0 && (q[0] == '=' && q[1] != '=' ? 1 :
             ((q[0] == '+' || q[0] == '-' || q[0] == '*' || q[0] == '/' || q[0] == '%' || q[0] == '^') && q[1] == '='))) {
             char op = q[0] == '=' ? 0 : q[0];
             bcn_t v, cur;
+            bcel_t *e = 0;
             g_p = q + (op ? 2 : 1);
             if (expr(&v) < 0) return -1;
             if (g_skip) return 0;
-            if (isscale) from_long(g_scale, &cur); else cur = g_var[s[0] - 'a'];
+            if (kind == 4) {
+                if (index_of(&iv, &idx) < 0) return -1;
+                e = elem(s[0], idx, 1);
+                if (!e) return -1;
+                cur = e->v;
+            } else if (kind == 1) from_long(g_scale, &cur);
+            else if (kind == 2) from_long(g_ibase, &cur);
+            else if (kind == 3) from_long(g_obase, &cur);
+            else cur = g_var[s[0] - 'a'];
             if (op) {
                 int rc = op == '+' ? add(&cur, &v, &v, 0) : op == '-' ? add(&cur, &v, &v, 1) :
                          op == '*' ? mul(&cur, &v, &v) : op == '/' ? bc_div(&cur, &v, &v) :
                          op == '%' ? bc_mod(&cur, &v, &v) : bc_pow(&cur, &v, &v);
                 if (rc < 0) return -1;
             }
-            if (isscale) {
+            if (kind >= 1 && kind <= 3) {
                 long k;
                 if (to_long(&v, &k) < 0) return -1;
-                if (k < 0 || k > SHBC_SCALE_MAX) { g_err = "scale hors bornes (0 a 100)"; return -1; }
-                g_scale = (int)k;
-            } else g_var[s[0] - 'a'] = v;
+                if (kind == 1) {
+                    if (k < 0 || k > SHBC_SCALE_MAX) { g_err = "scale hors bornes (0 a 100)"; return -1; }
+                    g_scale = (int)k;
+                } else {
+                    if (k < 2 || k > 16) { g_err = "base hors bornes (2 a 16)"; return -1; }
+                    if (kind == 2) g_ibase = (int)k; else g_obase = (int)k;
+                }
+            } else if (kind == 4) e->v = v;
+            else g_var[s[0] - 'a'] = v;
             return 0;
         }
+        g_p = s;
     }
     {
         bcn_t v;
@@ -790,6 +947,7 @@ static int simple_statement(void) {
 int shbc_exec(const char *prog, char *out, int cap, const char **msg) {
     int i;
     g_err = 0; g_scale = 0; g_steps = 0; g_skip = 0; g_noprint = 0; g_jump = 0; g_depth = 0; g_argtop = 0;
+    g_nel = 0; g_ibase = 10; g_obase = 10;
     for (i = 0; i < SHBC_FUNCS; i++) g_fn[i].body = 0;
     for (i = 0; i < 26; i++) bz(&g_var[i]);
     g_ob.p = out; g_ob.cap = cap; g_ob.len = 0; g_ob.over = 0;
