@@ -232,7 +232,8 @@ POSIX bc number rules: 200 digits, scale 0 to 100, truncation, the
 result scales of + - * / % ^ and sqrt, one-letter variables, relations,
 blocks, if / else, while, for, break, continue, print with escapes,
 define with auto, return and recursion (24 calls deep, arguments on a
-static stack), comments. test_lot156_bc.c checks 360 random cases
+static stack), comments, arrays (a[i], pool of 128 elements) and
+ibase / obase from 2 to 16 (bc digit and fraction rules). test_lot156_bc.c checks 360 random cases
 against an exact Python model of those rules (fractions) plus fixed
 cases; test_lot156_pipe.c checks the cutting (bash word lists), the
 input rule and tee. QEMU types awk | tr | tee | tac, awk print | tac
@@ -253,7 +254,7 @@ of every window type. LOT156_ONLY=shell, atoms or gui runs one step.
   not into the stage buffer, and get no standard input.
 - The historical cat, wc, grep, sort, head and tail keep their small
   bounds (1 KiB or 32 lines of 128 bytes) and output forms, also in
-  pipelines. bc has no arrays, no ibase / obase and no -l library. rand is a small LCG, not mawk's
+  pipelines. bc has arrays (128 elements, index 0 to 2047) and ibase / obase 2 to 16 (fractions in base 10 input only), but no -l library. rand is a small LCG, not mawk's
   generator, so rand sequences differ from mawk.
 - The 64 KiB VFS file and archive bounds are unchanged.
 - RequestInit mode, credentials, cache, referrer and keepalive are not
