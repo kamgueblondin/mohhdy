@@ -28,6 +28,8 @@
 - **expr, calc, factor, printf, od, strings, cal, column, join, numfmt
   (reel)** : entiers 32 bits verifies (debordement et division par
   zero refuses) ; cal demande l'annee (pas de lecture d'horloge).
+- **split, tsort (reel)** : morceaux aa..zz (676 au plus), tri
+  topologique avec cycle signale.
 - **awk (partiel)** : awk entier (32 bits), sans flottants, tableaux,
   fonctions utilisateur, getline ni redirection ; borne de 500000 pas.
 - **Non fait** : collection des atomes JS (premier ecart du Lot 156),
@@ -36,7 +38,8 @@
 - Preuves : `make qemu-lot155`, job CI lot155-relay-ring-apps2x,
   tests hote test_net_relay.c, test_net_stack_exec.c,
   test_lot155_text.c, test_lot155_find.c, test_lot155_sed.c,
-  test_lot155_calc.c, test_lot155_more.c, test_lot155_awk.c. Details : docs/lot155_plan.md.
+  test_lot155_calc.c, test_lot155_more.c, test_lot155_awk.c,
+  test_lot155_split.c. Details : docs/lot155_plan.md.
 
 ## Lot 154 (US-031 collection inside runs, streaming compression, chunked uploads; archive metadata; explorer archive listing; base 1769b82, PR 313)
 

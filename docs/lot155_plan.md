@@ -97,12 +97,19 @@ floating point (numbers are 32-bit integers, overflow is an error),
 arrays, user functions, getline and output redirection. Bounded to
 500000 steps. Host test test_lot155_awk.c.
 
-## 7. QEMU proof
+## 7. split and tsort (done)
+
+userspace/shell_split.c: split -l N / -b N[k] FILE [PREFIX] (pieces aa..zz,
+nothing written when more than 676 would be needed) and tsort (Kahn's
+algorithm, ties by first appearance, a cycle is reported with exit 1).
+Host test test_lot155_split.c.
+
+## 8. QEMU proof
 
 make qemu-lot155 (tests/scripts/test_qemu_lot155.py, CI job
 lot155-relay-ring-apps2x, timeout 15 min): the 3 MiB upload and
 240 KiB download, then diff -u, cmp, seq, tr, base64, find, tree, du,
-basename, sed, awk, printf, cal, numfmt, od, factor, calc and
+basename, sed, awk, split, printf, cal, numfmt, od, factor, calc and
 expr typed into the guest shell on /x155.
 
 ## Not done in Lot 155 (honest list)
