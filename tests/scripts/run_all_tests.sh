@@ -139,7 +139,7 @@ run_test_body() {
     if [ "$(basename "$test_file")" = "test_key_seal.c" ]; then
         extra_src="$extra_src $BASE_DIR/kernel/key_seal.c $BASE_DIR/kernel/aes_gcm.c $BASE_DIR/kernel/sha256.c"
     fi
-    if [ "$(basename "$test_file")" = "test_shell_util.c" ]; then
+    if [ "$(basename "$test_file")" = "test_shell_util.c" ] || [ "$(basename "$test_file")" = "test_lot156_quote.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_util.c"
     fi
     if [ "$(basename "$test_file")" = "test_webrt.c" ]; then

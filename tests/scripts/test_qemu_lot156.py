@@ -73,6 +73,26 @@ def step_atoms(mon, proc, u):
         % (now, peak, bound, swept, time.monotonic() - t0))
 
 
+def step_shell(mon, proc):
+    """Lot 156: the key injector types capitals and symbols with shift
+    (test_qemu_lot67_web.key_name) and the text tools take POSIX quoting,
+    so awk, printf and sed -E run as typed."""
+    t0 = time.monotonic()
+    lw.run(mon, proc, "mkdir /x156", "", 20)
+    lw.run(mon, proc, "write /x156/t.txt Alpha 10", "", 20)
+    lw.run(mon, proc, "append /x156/t.txt Beta 20", "", 20)
+    lw.run(mon, proc, "append /x156/t.txt Gamma 30", "", 20)
+    out = lw.run(mon, proc, "awk '{ s += $2; print NR\":\"$1 } END { print \"sum\", s }' /x156/t.txt", "sum", 120)
+    need(out, ["1:Alpha", "2:Beta", "3:Gamma", "sum 60"], "awk with braces and quotes")
+    out = lw.run(mon, proc, "printf '%s=%d|%s' Key 42 'a b'", "Key=", 60)
+    need(out, ["Key=42|a b"], "printf with % and a quoted blank")
+    out = lw.run(mon, proc, "sed -E 's/([A-Z])([a-z]+)/<\\2-\\1>/' /x156/t.txt", "<amma-G>", 120)
+    need(out, ["<lpha-A> 10", "<eta-B> 20", "<amma-G> 30"], "sed -E with capitals and groups")
+    out = lw.run(mon, proc, "awk '{ print $1", "guillemet", 60)
+    need(out, ["guillemet non ferme"], "an open quote")
+    say("awk, printf and sed -E typed with capitals, braces and quotes in %.1fs" % (time.monotonic() - t0))
+
+
 def step_gui(qmp, mon, proc):
     docks = g.desktop_hit_centers(chrome.W, chrome.H)["docks"]
     q = chrome.run(qmp, mon, proc, docks=docks, want_q=lambda q: q == 8)
@@ -85,8 +105,13 @@ def boot(hp):
         g.wait_for(proc, "net-driver stack ring3 ready", g.CMD_TIMEOUT)
         time.sleep(0.5)
         u = "http://10.0.2.2:%d" % hp
-        step_atoms(mon, proc, u)
-        step_gui(qmp, mon, proc)
+        only = os.environ.get("LOT156_ONLY", "")
+        if only in ("", "shell"):
+            step_shell(mon, proc)
+        if only in ("", "atoms"):
+            step_atoms(mon, proc, u)
+        if only in ("", "gui"):
+            step_gui(qmp, mon, proc)
     finally:
         l88.stop(proc, mon, qmp)
         l88.keep_log("qemu-lot156-serial-2x.log")

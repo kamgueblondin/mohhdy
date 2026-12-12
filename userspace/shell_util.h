@@ -20,6 +20,21 @@ int shell_parse_line(const char *input, char *command, int cmd_max,
                      char args[][SHELL_ARG_MAX_LEN], int max_args,
                      int *arg_count, int *truncated);
 
+/* Lot 156: POSIX shell quoting for the text tools (awk, sed, printf...):
+ * a blank inside quotes is kept; 'single quotes' keep every character as
+ * is; "double quotes" keep blanks and take \" \\ \$ \` as escapes;
+ * outside quotes a backslash makes the next character literal; quotes
+ * may join pieces into one word (a'b c'd is one word "ab cd"); "" makes
+ * an empty word. An unterminated quote sets SHELL_PARSE_OPEN_QUOTE and
+ * keeps what was read. The command name is the first word, quotes
+ * applied. Same bounds as shell_parse_line. */
+#define SHELL_PARSE_OPEN_QUOTE    8
+int shell_parse_line_posix(const char *input, char *command, int cmd_max,
+                           char args[][SHELL_ARG_MAX_LEN], int max_args,
+                           int *arg_count, int *truncated);
+/* 1 when the command takes its arguments with POSIX quoting */
+int shell_posix_quoting(const char *command);
+
 /* Latency of a whole local generation from PIT ticks (hz ticks per second)
  * and the number of generated tokens. per_token_ms is 0 when tokens is 0. */
 void shell_ai_latency(uint32_t ticks, uint32_t hz, uint32_t tokens,

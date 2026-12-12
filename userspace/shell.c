@@ -8063,6 +8063,25 @@ void handle_line(shell_context_t* ctx, char* input_buffer) {
         }
     }
 
+    /* Lot 156: the text tools take POSIX quoting ('{ print $1 }' stays
+     * one word with its blanks); the historical parser drops blanks inside
+     * quotes and knows no single quotes, so awk programs lost their shape */
+    if (shell_posix_quoting(command)) {
+        static char pargs[MAX_ARGS][128];
+        char pcmd[128];
+        int cut = 0, pn = 0, k;
+        (void)shell_parse_line_posix(input_buffer, pcmd, 128, pargs, MAX_ARGS, &pn, &cut);
+        if (strcmp(pcmd, command) == 0) {          /* not an alias: the line is the command's own */
+            if (cut & SHELL_PARSE_OPEN_QUOTE) {
+                print_string("[ERROR] guillemet non ferme\n");
+                ctx->last_rc = 2;
+                return;
+            }
+            for (k = 0; k < pn; k++) { int c; for (c = 0; c < 128; c++) args[k][c] = pargs[k][c]; }
+            arg_count = pn;
+        }
+    }
+
     /* Lot 113: js keeps the line as typed (quotes and blanks are code) */
     if (strcmp(command, "js") == 0) {
         static char js_out[4096];
