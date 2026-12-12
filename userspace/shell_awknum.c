@@ -5,6 +5,25 @@
 #define F_EXP(x)  ((int)(((x) >> 52) & 0x7FF))
 #define F_FRAC(x) ((x) & 0x000FFFFFFFFFFFFFULL)
 
+/* 64 by 32 bits with hi < d (the quotient fits 32 bits): one divl, so
+ * no libgcc helper (__udivdi3) is needed in the freestanding guest */
+static uint32_t div_hi_lo(uint32_t hi, uint32_t lo, uint32_t d, uint32_t *rem) {
+    uint32_t q, r;
+    __asm__("divl %4" : "=a"(q), "=d"(r) : "a"(lo), "d"(hi), "rm"(d));
+    *rem = r;
+    return q;
+}
+
+/* *u /= d for a small d, returns the remainder */
+static uint32_t div64_small(uint64_t *u, uint32_t d) {
+    uint32_t hi = (uint32_t)(*u >> 32), lo = (uint32_t)*u, r, qh, ql;
+    qh = hi / d;
+    r = hi % d;
+    ql = div_hi_lo(r, lo, d, &r);
+    *u = ((uint64_t)qh << 32) | ql;
+    return r;
+}
+
 /* ---- exact decimal expansion ---- */
 
 #define BW 96                 /* 3072 bits: 2^53 * 5^1074 needs about 2548 */
@@ -50,15 +69,11 @@ static void bn_shl(int bits) {
 
 /* g_bn /= d, returns the remainder */
 static uint32_t bn_divmod(uint32_t d) {
-    uint64_t rem = 0;
+    uint32_t rem = 0;
     int i;
-    for (i = g_bnn - 1; i >= 0; i--) {
-        uint64_t cur = (rem << 32) | g_bn[i];
-        g_bn[i] = (uint32_t)(cur / d);
-        rem = cur % d;
-    }
+    for (i = g_bnn - 1; i >= 0; i--) g_bn[i] = div_hi_lo(rem, g_bn[i], d, &rem);
     while (g_bnn > 0 && !g_bn[g_bnn - 1]) g_bnn--;
-    return (uint32_t)rem;
+    return rem;
 }
 
 int akn_decimal(jf64 v, char *dig, int *point) {
@@ -256,7 +271,7 @@ static void conv_int(akb_t *b, char conv, int flags, int width, int prec, jf64 v
     {
         unsigned base = conv == 'o' ? 8 : (conv == 'x' || conv == 'X') ? 16 : 10;
         const char *dg = conv == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
-        while (u) { t[n++] = dg[u % base]; u /= base; }
+        while (u) t[n++] = dg[div64_small(&u, base)];
     }
     if (prec < 0 && !n) t[n++] = '0';
     if (prec > AKN_PREC_MAX) prec = AKN_PREC_MAX;
