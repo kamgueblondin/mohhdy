@@ -9,6 +9,7 @@ static const char *g_err;
 static int g_scale;
 static bcn_t g_var[26];
 static int g_steps;
+static int g_skip;       /* parsing a branch or a loop body that does not run */
 
 static void bz(bcn_t *a) { int i; a->neg = 0; a->scale = 0; a->n = 0; for (i = 0; i < SHBC_DIGITS; i++) a->d[i] = 0; }
 static void norm(bcn_t *a) {
@@ -244,10 +245,12 @@ typedef struct { char *p; int cap, len, over; } ob_t;
 static ob_t g_ob;
 static void oc(char c) { if (g_ob.len >= g_ob.cap - 1) { g_ob.over = 1; return; } g_ob.p[g_ob.len++] = c; g_ob.p[g_ob.len] = 0; }
 
-static void print_num(const bcn_t *a) {
+static void print_num_nl(const bcn_t *a, int nl);
+static void print_num(const bcn_t *a) { print_num_nl(a, 1); }
+static void print_num_nl(const bcn_t *a, int nl) {
     char t[SHBC_DIGITS + 4];
     int k = 0, i, col = 0;
-    if (is_zero(a)) { oc('0'); oc('\n'); return; }     /* bc prints any zero as 0 */
+    if (is_zero(a)) { oc('0'); if (nl) oc('\n'); return; }     /* bc prints any zero as 0 */
     if (a->neg) t[k++] = '-';
     if (a->n == a->scale) { if (a->scale == 0) t[k++] = '0'; }
     for (i = a->n - 1; i >= 0; i--) {
@@ -260,7 +263,7 @@ static void print_num(const bcn_t *a) {
         oc(t[i]);
         col++;
     }
-    oc('\n');
+    if (nl) oc('\n');
 }
 
 /* ---- parser and evaluator (recursive descent, evaluated as parsed) ---- */
@@ -335,6 +338,7 @@ static int primary(bcn_t *r) {
             skip_sp();
             if (*g_p != ')') { g_err = "')' attendu"; return -1; }
             g_p++;
+            if (g_skip) { bz(r); return 0; }
             if (which == 0) return bc_sqrt(&a, r);
             if (which == 1) { int d = a.n; if (d == 0) d = 1; from_long(d, r); return 0; }
             from_long(a.scale, r);
@@ -362,6 +366,7 @@ static int power(bcn_t *r) {
     if (*g_p == '^') {
         g_p++;
         if (unary(&e) < 0) return -1;      /* right associative, -x allowed */
+        if (g_skip) return 0;
         return bc_pow(r, &e, r);
     }
     return 0;
@@ -386,6 +391,7 @@ static int term(bcn_t *r) {
         if ((op != '*' && op != '/' && op != '%') || g_p[1] == '=') return 0;
         g_p++;
         if (unary(&b) < 0) return -1;
+        if (g_skip) continue;
         if ((op == '*' ? mul(r, &b, r) : op == '/' ? bc_div(r, &b, r) : bc_mod(r, &b, r)) < 0) return -1;
     }
 }
@@ -400,16 +406,206 @@ static int expr(bcn_t *r) {
         if ((op != '+' && op != '-') || g_p[1] == '=') return 0;
         g_p++;
         if (term(&b) < 0) return -1;
+        if (g_skip) continue;
         if (add(r, &b, r, op == '-') < 0) return -1;
     }
 }
 
-/* one statement: var op= expr, scale = expr, or an expression (printed) */
+/* relational: expr [op expr], 1 or 0 (bc allows them anywhere GNU
+ * bc does: conditions and printed expressions) */
+static int rel(bcn_t *r) {
+    bcn_t b, d;
+    int op = 0, c;
+    if (expr(r) < 0) return -1;
+    skip_sp();
+    if (g_p[0] == '<' && g_p[1] == '=') op = 1;
+    else if (g_p[0] == '>' && g_p[1] == '=') op = 2;
+    else if (g_p[0] == '=' && g_p[1] == '=') op = 3;
+    else if (g_p[0] == '!' && g_p[1] == '=') op = 4;
+    else if (g_p[0] == '<') op = 5;
+    else if (g_p[0] == '>') op = 6;
+    if (!op) return 0;
+    g_p += op <= 4 ? 2 : 1;
+    if (expr(&b) < 0) return -1;
+    if (g_skip) { bz(r); return 0; }
+    if (add(r, &b, &d, 1) < 0) return -1;
+    c = is_zero(&d) ? 0 : d.neg ? -1 : 1;
+    from_long(op == 1 ? c <= 0 : op == 2 ? c >= 0 : op == 3 ? c == 0 : op == 4 ? c != 0 : op == 5 ? c < 0 : c > 0, r);
+    return 0;
+}
+
+static int g_noprint;    /* the init and step of for: not printed */
+static int statement(void);
+
+static int keyword(const char *w) {
+    int i;
+    for (i = 0; w[i]; i++) if (g_p[i] != w[i]) return 0;
+    if (g_p[i] >= 'a' && g_p[i] <= 'z') return 0;
+    g_p += i;
+    return 1;
+}
+
+static int expect_c(char c, const char *m) {
+    skip_sp();
+    if (*g_p != c) { if (!g_err) g_err = m; return -1; }
+    g_p++;
+    return 0;
+}
+
+/* a condition in parentheses: 1 when it holds (0 while skipping) */
+static int cond(int *ok) {
+    bcn_t v;
+    if (expect_c('(', "'(' attendu") < 0) return -1;
+    if (rel(&v) < 0) return -1;
+    if (expect_c(')', "')' attendu") < 0) return -1;
+    *ok = !g_skip && !is_zero(&v);
+    return 0;
+}
+
+static void skip_nl(void) { for (;;) { skip_sp(); if (*g_p == '\n' || *g_p == ';') g_p++; else return; } }
+
+/* the text of a string, with bc's escapes in print */
+static int string_lit(int print_esc) {
+    g_p++;
+    while (*g_p && *g_p != '"') {
+        char c = *g_p++;
+        if (print_esc && c == '\\' && *g_p) {
+            char e = *g_p++;
+            c = e == 'n' ? '\n' : e == 't' ? '\t' : e == 'q' ? '"' : e;
+        }
+        if (!g_skip) oc(c);
+    }
+    if (*g_p != '"') { g_err = "chaine non fermee"; return -1; }
+    g_p++;
+    return 0;
+}
+
+static int simple_statement(void);
+
+/* { ... }, if, while, for, print, a string, or a simple statement */
 static int statement(void) {
+    int old = g_skip, ok = 0;
+    skip_sp();
+    if (g_err) return -1;
+    if (++g_steps > SHBC_STEPS_MAX) { g_err = "calcul trop long"; return -1; }
+    if (*g_p == '{') {
+        g_p++;
+        for (;;) {
+            skip_nl();
+            if (g_err) return -1;
+            if (*g_p == '}') { g_p++; return 0; }
+            if (!*g_p) { g_err = "'}' attendu"; return -1; }
+            if (statement() < 0) return -1;
+        }
+    }
+    if (*g_p == '"') return string_lit(0);
+    if (keyword("if")) {
+        const char *save;
+        if (cond(&ok) < 0) return -1;
+        g_skip = old || !ok;
+        if (statement() < 0) return -1;
+        g_skip = old;
+        save = g_p;
+        skip_nl();
+        if (keyword("else")) {
+            g_skip = old || ok;
+            if (statement() < 0) return -1;
+            g_skip = old;
+        } else g_p = save;
+        return 0;
+    }
+    if (keyword("while")) {
+        const char *p0 = g_p, *end = 0;
+        for (;;) {
+            g_p = p0;
+            if (cond(&ok) < 0) return -1;
+            g_skip = old || !ok;
+            if (statement() < 0) return -1;
+            g_skip = old;
+            end = g_p;
+            if (!ok) break;
+            if (++g_steps > SHBC_STEPS_MAX) { g_err = "calcul trop long"; return -1; }
+        }
+        g_p = end;
+        return 0;
+    }
+    if (keyword("for")) {
+        const char *pc, *pi, *pb, *end;
+        bcn_t v;
+        if (expect_c('(', "'(' attendu") < 0) return -1;
+        skip_sp();
+        g_noprint++;
+        if (*g_p != ';' && simple_statement() < 0) { g_noprint--; return -1; }
+        g_noprint--;
+        if (expect_c(';', "';' attendu") < 0) return -1;
+        pc = g_p;
+        for (;;) {
+            g_p = pc;
+            skip_sp();
+            if (*g_p == ';') ok = !old;
+            else { if (rel(&v) < 0) return -1; ok = !old && !is_zero(&v); }
+            if (expect_c(';', "';' attendu") < 0) return -1;
+            pi = g_p;
+            g_skip = 1;
+            g_noprint++;
+            skip_sp();
+            if (*g_p != ')' && simple_statement() < 0) { g_noprint--; return -1; }
+            g_noprint--;
+            g_skip = old;
+            if (expect_c(')', "')' attendu") < 0) return -1;
+            pb = g_p;
+            g_skip = old || !ok;
+            if (statement() < 0) return -1;
+            g_skip = old;
+            end = g_p;
+            if (!ok) break;
+            g_p = pi;
+            g_noprint++;
+            skip_sp();
+            if (*g_p != ')' && simple_statement() < 0) { g_noprint--; return -1; }
+            g_noprint--;
+            if (++g_steps > SHBC_STEPS_MAX) { g_err = "calcul trop long"; return -1; }
+            (void)pb;
+        }
+        g_p = end;
+        return 0;
+    }
+    if (keyword("print")) {
+        for (;;) {
+            skip_sp();
+            if (*g_p == '"') { if (string_lit(1) < 0) return -1; }
+            else {
+                bcn_t v;
+                if (rel(&v) < 0) return -1;
+                if (!g_skip) print_num_nl(&v, 0);
+            }
+            skip_sp();
+            if (*g_p != ',') break;
+            g_p++;
+        }
+        return 0;
+    }
+    return simple_statement();
+}
+
+/* one statement: var op= expr, var++ / var-- / ++var / --var,
+ * scale = expr, or an expression (printed) */
+static int simple_statement(void) {
     const char *s;
     skip_sp();
     if (g_err) return -1;
     s = g_p;
+    if ((s[0] == '+' && s[1] == '+') || (s[0] == '-' && s[1] == '-') ||
+        (s[0] >= 'a' && s[0] <= 'z' && !(s[1] >= 'a' && s[1] <= 'z') &&
+         ((s[1] == '+' && s[2] == '+') || (s[1] == '-' && s[2] == '-')))) {
+        int pre = s[0] == '+' || s[0] == '-', v = pre ? s[2] : s[0], dec = pre ? s[0] == '-' : s[1] == '-';
+        bcn_t one;
+        if (v < 'a' || v > 'z' || (pre && s[3] >= 'a' && s[3] <= 'z')) { g_err = "variable attendue"; return -1; }
+        g_p = s + 3;
+        if (g_skip) return 0;
+        from_long(1, &one);
+        return add(&g_var[v - 'a'], &one, &g_var[v - 'a'], dec);
+    }
     if (*s >= 'a' && *s <= 'z') {
         int len = 0, isscale;
         const char *q;
@@ -423,6 +619,7 @@ static int statement(void) {
             bcn_t v, cur;
             g_p = q + (op ? 2 : 1);
             if (expr(&v) < 0) return -1;
+            if (g_skip) return 0;
             if (isscale) from_long(g_scale, &cur); else cur = g_var[s[0] - 'a'];
             if (op) {
                 int rc = op == '+' ? add(&cur, &v, &v, 0) : op == '-' ? add(&cur, &v, &v, 1) :
@@ -441,15 +638,15 @@ static int statement(void) {
     }
     {
         bcn_t v;
-        if (expr(&v) < 0) return -1;
-        print_num(&v);
+        if (rel(&v) < 0) return -1;
+        if (!g_skip && !g_noprint) print_num(&v);
     }
     return 0;
 }
 
 int shbc_exec(const char *prog, char *out, int cap, const char **msg) {
     int i;
-    g_err = 0; g_scale = 0; g_steps = 0;
+    g_err = 0; g_scale = 0; g_steps = 0; g_skip = 0; g_noprint = 0;
     for (i = 0; i < 26; i++) bz(&g_var[i]);
     g_ob.p = out; g_ob.cap = cap; g_ob.len = 0; g_ob.over = 0;
     if (cap > 0) out[0] = 0;

@@ -2,7 +2,9 @@
  * POSIX bc number rules: scale, truncation, the result scales of * / %
  * ^ and sqrt). Numbers hold up to SHBC_DIGITS decimal digits. Variables
  * are one lowercase letter; statements are expressions (printed),
- * assignments (var = e, var += e ..., scale = e) and comments. */
+ * assignments (var = e, var += e ..., var++, scale = e), relations
+ * (< <= > >= == !=, 1 or 0), { } blocks, if / else, while, for, print
+ * (strings with \n \t \q escapes, numbers) and comments. */
 #ifndef SHELL_BC_H
 #define SHELL_BC_H
 #include "fsops.h"
@@ -10,7 +12,7 @@
 #define SHBC_DIGITS 200     /* digits of one number, integer and fraction */
 #define SHBC_SCALE_MAX 100  /* largest scale */
 #define SHBC_OUT_MAX 8192
-#define SHBC_STEPS_MAX 20000
+#define SHBC_STEPS_MAX 200000   /* statements and loop turns of one run */
 
 typedef void (*shbc_out_fn)(const char *s);
 

@@ -386,6 +386,20 @@ static const bccase_t k_fixed[] = {
     { "scale=20; 1/7", ".14285714285714285714\n" },
     { "a = 3\nb = a ^ 2 + 1\nb", "10\n" },
     { "1 + 2; quit; 3", "3\n" },
+    /* control flow: blocks, if / else, while, for, print, ++, relations */
+    { "for (i = 1; i <= 5; i++) { s += i; print i, \" \" }; print \"\\n\"; s", "1 2 3 4 5 \n15\n" },
+    { "x = 10; while (x > 7) x -= 1; x", "7\n" },
+    { "x = 7; if (x == 7) print \"seven\\n\" else print \"other\\n\"", "seven\n" },
+    { "if (1 > 2) { 1/0 } else 42", "42\n" },
+    { "f = 1; for (n = 1; n <= 30; n++) f *= n; f", "265252859812191058636308480000000\n" },
+    { "2 < 3; 3 <= 2; 2 != 2; 5 >= 5", "1\n0\n0\n1\n" },
+    { "\"raw\\n\"; 1", "raw\\n1\n" },
+    { "for (k = 0; k < 3; k++) { if (k == 1) print \"one \"; k }", "0\none 1\n2\n" },
+    { "a = 0; b = 1; for (i = 0; i < 50; i++) { c = a + b; a = b; b = c }; a", "12586269025\n" },
+    { "n = 0; while (n < 3) { n++; print n }", "123" },
+    { "x = 3; x--; --x; ++x; x", "2\n" },
+    { "scale = 4; for (i = 0; i < 2; i++) print 1/3, \"\\n\"", ".3333\n.3333\n" },
+    { "if (0) {\n 1\n 2\n}\n3", "3\n" },
 };
 
 static char g_res[8192];
@@ -429,6 +443,14 @@ static void test_errors_and_bounds(void) {
     TEST_ASSERT_EQUAL_STRING("')' attendu", g_msg);
     TEST_ASSERT_EQUAL(-1, shbc_exec("1 2", g_res, sizeof(g_res), &g_msg));
     TEST_ASSERT_EQUAL_STRING("fin d'instruction attendue", g_msg);
+    TEST_ASSERT_EQUAL(-1, shbc_exec("while (1) x++", g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("calcul trop long", g_msg);
+    TEST_ASSERT_EQUAL(-1, shbc_exec("{ 1", g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("'}' attendu", g_msg);
+    TEST_ASSERT_EQUAL(-1, shbc_exec("print \"abc", g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("chaine non fermee", g_msg);
+    TEST_ASSERT_EQUAL(-1, shbc_exec("if 1 > 0 2", g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("'(' attendu", g_msg);
     TEST_ASSERT_EQUAL(-1, shbc_exec("/* open", g_res, sizeof(g_res), &g_msg));
     TEST_ASSERT_EQUAL_STRING("commentaire non ferme", g_msg);
     {
