@@ -126,13 +126,69 @@ findutils xargs -t on the same input where both apply; -s counts the
 bytes of the shell line here, not the exec argument block). QEMU:
 printf | xargs -n 1 echo got, printf | xargs -I X echo X | pipeupper (22 bytes: the historical echo prints its own "echo ok" line, unchanged).
 
-## 4. Not done yet in Lot 157
+## 4. Shell scripting on the shared path - done
+
+userspace/shell_script.c (host test test_lot157_script.c, 115 checks):
+$NAME, ${NAME}, ${NAME:-w} ${NAME-w} ${NAME:=w} ${NAME:+w} ${NAME:?w},
+${#NAME}, $? $$ $#, NAME=value assignments, && || ; lists (16 items,
+512 bytes, nesting depth 4) and the builtins unset, true and false.
+Expanded values are quoted for the parser, so a value holding $ is not
+expanded twice. A line is split into a list only when every item starts
+with a known command, an initrd program or an assignment, so older
+commands with a ; in their text keep working. js, ai, ai-request and
+agent-run lines are not expanded. QEMU: N=5; M='a b'; printf, false &&
+... || printf 'yes %s' $?, unset.
+
+## 5. POSIX tools fmt, shuf, sum, hexdump, basenc, look, truncate, dd, yes - done
+
+userspace/shell_posix.c (test_lot157_posix.c, 107 checks, expectations
+from coreutils/util-linux on the host): fmt -w (greedy fill, not the GNU
+optimal fill), shuf -n -e -i --seed, sum (BSD and -s SysV), hexdump -C
+-n -s -v, basenc --base16/32/32hex/64/64url/base2msbf/base2lsbf -d -w,
+look -f, truncate -s [+-]N, dd if= of= bs= count= skip= seek= conv=
+status=, yes (whole lines up to 16000 bytes, one pipeline stage).
+
+## 6. POSIX grep, head, tail, sort and wc - done
+
+userspace/shell_lines.c (test_lot157_lines.c, 103 checks, expectations
+from GNU with LC_ALL=C): 64 KiB input, 4096 lines for grep and sort,
+8 files. grep -E -F -G -i -v -n -c -o -l -q -w -x -h -H -s -e; head and
+tail -n -c -N +N -q -v (one byte range, no line table, so yes | head
+works); sort -r -n -u -f -b -t -k F[,G] with attached forms and key
+letters (-k2,2n), stable merge sort; wc -l -w -c -m with the coreutils
+widths. In a pipeline they read the stage before them (no /dev/stdin
+added, so wc -l prints no name). The historical form typed at the
+prompt keeps its status line (grep hits N, sort ok N FILE, head ok,
+tail ok; wc FILE keeps its historical command), which
+tests/scripts/ci_qemu_syscalls.py reads. grep -r is unchanged.
+
+## 7. Live https://google.com in QEMU (user-mode net, ne2k_isa) - partial
+
+Measured 2026-12-12 with LOT69_WEB_REAL=1 LOT69_WEB_SHOTS=1
+tests/scripts/lot69_web_campaign.py (manual, needs Internet):
+
+- https://google.com/: DNS, TCP, TLS 1.3 (AES128-GCM-SHA256, leaf
+  www.google.com, root GTS Root R4, dates checked), one redirect to
+  https://www.google.com/, gzip, status 200, title "Google". Done.
+- GUI browser: the home page renders (links, logo image, search box,
+  both buttons). Done.
+- https://www.google.com/search?q=mohhdy (and &gbv=1): status 200,
+  title "Google Search", but the body is Google's JavaScript-only
+  challenge (httpservice/retry/enablejs). Text browser User-Agents
+  (Lynx, w3m, Links, checked with curl from the box) get "Update your
+  browser". This is an external wall: no results to render or follow.
+  fetch now names it: "fetch wall enablejs" and a "fetch advice" line
+  (Lot 87 wf_compat scan, wired in shell_fetch.c).
+- Not done: a local fixture search page (form submit, results, link
+  follow) in make qemu-lot157 at 1x and 2x, and a unit test of the
+  fetch wall line.
+
+## 8. Not done yet in Lot 157
 
 - The target of 8000+ strict hand-written lines.
-- xargs is done (section 4). Raising the bounds of the historical cat, wc, grep, sort, head, tail.
-- US-031 web engine work (CSS, layout, DOM, JS Web APIs), more POSIX
-  tools (fmt, pr, shuf, dd, csplit, hexdump, basenc...), GUI
-  app and chrome work at 1x and 2x.
+- The local fixture browser test of section 7, argv for spawned ELF
+  programs, more POSIX tools (patch, ed, pr, csplit...), GUI app and
+  chrome work at 1x and 2x.
 
 ## First gap for Lot 158
 
