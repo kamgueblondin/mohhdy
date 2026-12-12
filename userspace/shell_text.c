@@ -151,6 +151,8 @@ static int line_eq(const char *a, int al, const char *b, int bl, int icase) {
     return 1;
 }
 
+static int tx_ncmp(const char *a, const char *b, int n) { int i; for (i = 0; i < n; i++) if (a[i] != b[i]) return 0; return 1; }
+
 static int line_cmp(const char *a, int al, const char *b, int bl) {
     int i, n = al < bl ? al : bl;
     for (i = 0; i < n; i++) {
@@ -176,24 +178,68 @@ static int parse_int(const char *s, long *v) {
 
 /* ------------------------------------------------------------ uniq */
 
+/* the part of a line uniq compares: -f fields, then -s characters
+ * skipped, at most -w characters (coreutils: a field is blanks then
+ * non-blanks) */
+static void uniq_key(const char *p, int n, long f, long s, long w, const char **kp, int *kn) {
+    int i = 0;
+    while (f-- > 0) {
+        while (i < n && (p[i] == ' ' || p[i] == '\t')) i++;
+        while (i < n && p[i] != ' ' && p[i] != '\t') i++;
+    }
+    i += s < n - i ? (int)s : n - i;
+    *kp = p + i;
+    *kn = n - i;
+    if (w >= 0 && *kn > w) *kn = (int)w;
+}
+
 static int run_uniq(const fsops_io_t *io, const char *cwd, char args[][128], int argc) {
-    int count = 0, dup = 0, uni = 0, icase = 0, i, j, file = -1;
+    /* Lot 156: coreutils options -c -d -u -i -D, -f N, -s N, -w N (glued
+     * flags like -ci and glued values like -f1 too) */
+    int count = 0, dup = 0, uni = 0, icase = 0, all = 0, i, j, file = -1;
+    long skf = 0, skc = 0, cw = -1;
     for (i = 0; i < argc; i++) {
-        if (tx_eq(args[i], "-c")) count = 1;
-        else if (tx_eq(args[i], "-d")) dup = 1;
-        else if (tx_eq(args[i], "-u")) uni = 1;
-        else if (tx_eq(args[i], "-i")) icase = 1;
-        else if (args[i][0] == '-' && args[i][1]) { err3("uniq", args[i], "option inconnue"); return 1; }
+        const char *a = args[i];
+        if (a[0] == '-' && (a[1] == 'f' || a[1] == 's' || a[1] == 'w')) {
+            const char *v = a[2] ? a + 2 : (i + 1 < argc ? args[++i] : "");
+            long x;
+            if (parse_int(v, &x) != 0 || x < 0) { err3("uniq", v, "nombre invalide"); return 1; }
+            if (a[1] == 'f') skf = x; else if (a[1] == 's') skc = x; else cw = x;
+        } else if (a[0] == '-' && a[1]) {
+            const char *p;
+            for (p = a + 1; *p; p++) {
+                if (*p == 'c') count = 1;
+                else if (*p == 'd') dup = 1;
+                else if (*p == 'u') uni = 1;
+                else if (*p == 'i') icase = 1;
+                else if (*p == 'D') all = 1;
+                else { err3("uniq", a, "option inconnue"); return 1; }
+            }
+        }
         else if (file < 0) file = i;
         else { err3("uniq", "trop d'arguments", 0); return 1; }
     }
     if (file < 0) { err3("uniq", "fichier manquant", 0); return 1; }
+    if (all && count) { err3("uniq", "-c et -D ensemble n'ont pas de sens", 0); return 1; }
     if (load_lines(io, cwd, "uniq", args[file], g_a, &g_la) != 0) return 1;
     for (i = 0; i < g_la.n; i = j) {
-        int run;
+        int run, ka, kb, k;
+        const char *pa, *pb;
+        uniq_key(g_la.p[i], g_la.len[i], skf, skc, cw, &pa, &ka);
         j = i + 1;
-        while (j < g_la.n && line_eq(g_la.p[i], g_la.len[i], g_la.p[j], g_la.len[j], icase)) j++;
+        for (;;) {
+            if (j >= g_la.n) break;
+            uniq_key(g_la.p[j], g_la.len[j], skf, skc, cw, &pb, &kb);
+            if (!line_eq(pa, ka, pb, kb, icase)) break;
+            j++;
+        }
         run = j - i;
+        if (all) {
+            /* -D: every line of a repeated group (-u with it prints none) */
+            if (run < 2 || uni) continue;
+            for (k = i; k < j; k++) { put_n(g_la.p[k], g_la.len[k]); put_c('\n'); }
+            continue;
+        }
         if ((dup && run < 2) || (uni && run > 1)) continue;
         if (count) { put_pad_u((unsigned long)run, 7, ' '); put_c(' '); }
         put_n(g_la.p[i], g_la.len[i]);
@@ -426,26 +472,69 @@ static int one_file(const char *cmd, int argc, int *file) {
 }
 
 static int run_nl(const fsops_io_t *io, const char *cwd, char args[][128], int argc) {
-    int all = 0, i, file = -1, no = 0;
+    /* Lot 156: nl as coreutils (one logical page): -b a|t|n (all, non
+     * empty, none), -n ln|rn|rz, -w 1..20, -s SEP, -v START, -i STEP; the
+     * value may be glued (-ba, -w3). A line without a number gets width +
+     * length of SEP spaces, as coreutils prints it. */
+    int style = 't', fmt = 'r', zero = 0, i, file = -1, sl = 0, k;
+    long width = 6, no = 1, step = 1;
+    const char *sep = "\t";
     for (i = 0; i < argc; i++) {
-        if (tx_eq(args[i], "-b") && i + 1 < argc) {
-            i++;
-            if (tx_eq(args[i], "a")) all = 1;
-            else if (tx_eq(args[i], "t")) all = 0;
-            else { err3("nl", args[i], "style inconnu (a ou t)"); return 1; }
-        } else if (tx_eq(args[i], "-ba")) all = 1;
-        else if (tx_eq(args[i], "-bt")) all = 0;
+        const char *a = args[i], *v;
+        char o;
+        if (a[0] == '-' && a[1] && (a[1] == 'b' || a[1] == 'n' || a[1] == 'w' || a[1] == 's' || a[1] == 'v' || a[1] == 'i')) {
+            o = a[1];
+            if (a[2]) v = a + 2;
+            else if (i + 1 < argc) v = args[++i];
+            else { err3("nl", a, "valeur attendue"); return 1; }
+            if (o == 'b') {
+                if (tx_eq(v, "a") || tx_eq(v, "t") || tx_eq(v, "n")) style = v[0];
+                else { err3("nl", v, "style inconnu (a, t ou n)"); return 1; }
+            } else if (o == 'n') {
+                if (tx_eq(v, "ln")) { fmt = 'l'; zero = 0; }
+                else if (tx_eq(v, "rn")) { fmt = 'r'; zero = 0; }
+                else if (tx_eq(v, "rz")) { fmt = 'r'; zero = 1; }
+                else { err3("nl", v, "format inconnu (ln, rn ou rz)"); return 1; }
+            } else if (o == 's') sep = v;
+            else {
+                long x;
+                if (parse_int(v, &x) != 0) { err3("nl", v, "nombre invalide"); return 1; }
+                if (o == 'w') {
+                    if (x < 1 || x > 20) { err3("nl", v, "largeur invalide (1 a 20)"); return 1; }
+                    width = x;
+                } else if (o == 'v') no = x;
+                else step = x;
+            }
+        } else if (a[0] == '-' && a[1]) { err3("nl", a, "option inconnue"); return 1; }
         else if (file < 0) file = i;
         else { err3("nl", "trop d'arguments", 0); return 1; }
     }
     if (file < 0) { err3("nl", "fichier manquant", 0); return 1; }
     if (load_lines(io, cwd, "nl", args[file], g_a, &g_la) != 0) return 1;
+    while (sep[sl]) sl++;
     for (i = 0; i < g_la.n; i++) {
-        if (all || g_la.len[i] > 0) {
-            put_pad_u((unsigned long)++no, 6, ' ');
-            put_c('\t');
+        int num = style == 'a' || (style == 't' && g_la.len[i] > 0);
+        if (num) {
+            char b[24];
+            long v = no < 0 ? -no : no;
+            int nd = fmt_u(b, (unsigned long)v) + (no < 0);
+            if (fmt == 'l') {
+                if (no < 0) put_c('-');
+                put_s(b);
+                for (k = nd; k < width; k++) put_c(' ');
+            } else if (zero) {
+                if (no < 0) put_c('-');
+                for (k = nd; k < width; k++) put_c('0');
+                put_s(b);
+            } else {
+                for (k = nd; k < width; k++) put_c(' ');
+                if (no < 0) put_c('-');
+                put_s(b);
+            }
+            put_s(sep);
+            no += step;
         } else {
-            put_s("       ");
+            for (k = 0; k < width + sl; k++) put_c(' ');
         }
         put_n(g_la.p[i], g_la.len[i]);
         put_c('\n');
@@ -455,14 +544,58 @@ static int run_nl(const fsops_io_t *io, const char *cwd, char args[][128], int a
 
 static int run_tac_rev(const fsops_io_t *io, const char *cwd, int prog, char args[][128], int argc) {
     const char *cmd = shtx_name(prog);
-    int file, i, k;
+    int file = -1, i, k;
+    if (prog == SHTX_TAC) {
+        /* Lot 156: tac [-b] [-s SEP] FILE as coreutils: records end with
+         * SEP (or start with it with -b); a last record without its
+         * separator comes out first, as it is */
+        const char *sep = "\n";
+        int before = 0, sl, n, nr = 0, s;
+        static int st[SHTX_LINES_MAX + 1];
+        for (i = 0; i < argc; i++) {
+            const char *a = args[i];
+            if (a[0] == '-' && a[1] == 's') {
+                sep = a[2] ? a + 2 : (i + 1 < argc ? args[++i] : "");
+                if (!*sep) { err3("tac", "-s", "separateur vide"); return 1; }
+            } else if (tx_eq(a, "-b")) before = 1;
+            else if (a[0] == '-' && a[1]) { err3("tac", a, "option inconnue"); return 1; }
+            else if (file < 0) file = i;
+            else { err3("tac", "un seul fichier", 0); return 1; }
+        }
+        if (file < 0) { err3("tac", "fichier manquant", 0); return 1; }
+        if (load(io, cwd, "tac", args[file], g_a, &n) != 0) return 1;
+        for (sl = 0; sep[sl]; sl++) {}
+        /* st[]: where each separator starts */
+        for (s = 0; s + sl <= n; ) {
+            if (tx_ncmp(g_a + s, sep, sl)) {
+                if (nr >= SHTX_LINES_MAX) { err3("tac", args[file], "plus de 4096 lignes"); return 1; }
+                st[nr++] = s;
+                s += sl;
+            } else s++;
+        }
+        if (!before) {
+            /* record r is (end of separator r-1, end of separator r] */
+            int end = n, r;
+            int last = nr ? st[nr - 1] + sl : 0;
+            if (last < n) put_n(g_a + last, n - last);
+            end = last;
+            for (r = nr - 1; r >= 0; r--) {
+                int from = r ? st[r - 1] + sl : 0;
+                put_n(g_a + from, end - from);
+                end = from;
+            }
+        } else {
+            /* record r is [separator r, separator r+1) */
+            int end = n, r;
+            for (r = nr - 1; r >= 0; r--) { put_n(g_a + st[r], end - st[r]); end = st[r]; }
+            if (end > 0) put_n(g_a, end);
+        }
+        flush_line();
+        return 0;
+    }
     if (one_file(cmd, argc, &file) != 0) return 1;
     if (argc != 1) { err3(cmd, "un seul fichier", 0); return 1; }
     if (load_lines(io, cwd, cmd, args[file], g_a, &g_la) != 0) return 1;
-    if (prog == SHTX_TAC) {
-        for (i = g_la.n - 1; i >= 0; i--) { put_n(g_la.p[i], g_la.len[i]); put_c('\n'); }
-        return 0;
-    }
     for (i = 0; i < g_la.n; i++) {
         for (k = g_la.len[i] - 1; k >= 0; k--) put_c(g_la.p[i][k]);
         put_c('\n');
@@ -865,16 +998,37 @@ static int run_xxd(const fsops_io_t *io, const char *cwd, char args[][128], int 
 
 /* ------------------------------------------------------------ fold */
 
+/* Lot 156: fold as coreutils: columns count a tab up to the next
+ * multiple of 8, a backspace one back and a carriage return back to 0
+ * (-b counts bytes); -s breaks after the last blank (space or tab) that
+ * fits; -w N or -wN, 1 to 1000. The input may be /dev/stdin. */
+static int fold_adv(int col, char c, int bytes) {
+    if (bytes) return col + 1;
+    if (c == '\b') return col > 0 ? col - 1 : 0;
+    if (c == '\r') return 0;
+    if (c == '\t') return col + 8 - col % 8;
+    return col + 1;
+}
+
 static int run_fold(const fsops_io_t *io, const char *cwd, char args[][128], int argc) {
     long width = 80;
-    int spaces = 0, i, file = -1, l;
+    int spaces = 0, bytes = 0, i, file = -1, l;
     for (i = 0; i < argc; i++) {
-        if (tx_eq(args[i], "-w") && i + 1 < argc) {
-            if (parse_int(args[++i], &width) != 0 || width < 1 || width > 1000) {
-                err3("fold", args[i], "largeur invalide (1 a 1000)");
+        const char *a = args[i];
+        if (a[0] == '-' && a[1] == 'w') {
+            const char *v = a[2] ? a + 2 : (i + 1 < argc ? args[++i] : "");
+            if (parse_int(v, &width) != 0 || width < 1 || width > 1000) {
+                err3("fold", v, "largeur invalide (1 a 1000)");
                 return 1;
             }
-        } else if (tx_eq(args[i], "-s")) spaces = 1;
+        } else if (a[0] == '-' && (a[1] == 's' || a[1] == 'b')) {
+            const char *p;
+            for (p = a + 1; *p; p++) {
+                if (*p == 's') spaces = 1;
+                else if (*p == 'b') bytes = 1;
+                else { err3("fold", a, "option inconnue"); return 1; }
+            }
+        } else if (a[0] == '-' && a[1]) { err3("fold", a, "option inconnue"); return 1; }
         else if (file < 0) file = i;
         else { err3("fold", "trop d'arguments", 0); return 1; }
     }
@@ -882,16 +1036,36 @@ static int run_fold(const fsops_io_t *io, const char *cwd, char args[][128], int
     if (load_lines(io, cwd, "fold", args[file], g_a, &g_la) != 0) return 1;
     for (l = 0; l < g_la.n; l++) {
         const char *p = g_la.p[l];
-        int n = g_la.len[l], s = 0;
-        while (n - s > width) {
-            int cut = s + (int)width, k;
-            if (spaces) {
-                for (k = cut - 1; k > s; k--) if (p[k] == ' ') break;
-                if (k > s) cut = k + 1;
+        int n = g_la.len[l], s = 0, k = 0, col = 0;
+        /* p[s..k) is the pending output line, col its width */
+        while (k < n) {
+            int nc = fold_adv(col, p[k], bytes);
+            if (nc > width) {
+                if (spaces) {
+                    int b, j;
+                    for (b = k - 1; b >= s; b--) if (p[b] == ' ' || p[b] == '\t') break;
+                    if (b >= s) {
+                        put_n(p + s, b + 1 - s);
+                        put_c('\n');
+                        s = b + 1;
+                        col = 0;
+                        for (j = s; j < k; j++) col = fold_adv(col, p[j], bytes);
+                        continue;               /* this character again */
+                    }
+                }
+                if (k == s) {                   /* wider than the width alone */
+                    col = nc;
+                    k++;
+                    continue;
+                }
+                put_n(p + s, k - s);
+                put_c('\n');
+                s = k;
+                col = 0;
+                continue;
             }
-            put_n(p + s, cut - s);
-            put_c('\n');
-            s = cut;
+            col = nc;
+            k++;
         }
         put_n(p + s, n - s);
         put_c('\n');
@@ -901,22 +1075,126 @@ static int run_fold(const fsops_io_t *io, const char *cwd, char args[][128], int
 
 /* ------------------------------------------------------------ paste comm */
 
-static int run_paste(const fsops_io_t *io, const char *cwd, char args[][128], int argc) {
-    char delim = '\t';
-    int i, nf = 0, files[2] = {0, 0}, n;
-    for (i = 0; i < argc; i++) {
-        if (tx_eq(args[i], "-d") && i + 1 < argc) delim = args[++i][0];
-        else if (nf < 2) files[nf++] = i;
-        else { err3("paste", "trop d'arguments", 0); return 1; }
+/* Lot 156: paste as coreutils: paste [-s] [-d LIST] FILE... (up to
+ * SHTX_PASTE_FILES files, - or /dev/stdin is the standard input of a
+ * pipeline; several - share one input, so paste - - takes two lines a
+ * row). LIST cycles over the columns (or over the lines with -s) and
+ * knows \n \t \\ and \0 (no delimiter). All inputs together hold at most
+ * one file buffer (64 KiB). */
+#define SHTX_PASTE_FILES 8
+#define SHTX_PASTE_DELIMS 32
+typedef struct { const char *p; int len, pos, std; } pin_t;
+static pin_t g_pin[SHTX_PASTE_FILES];
+static char g_pdel[SHTX_PASTE_DELIMS];
+static int g_pstd_pos;
+
+/* the delimiter list with its escapes; -1 when an escape is unknown */
+int shtx_paste_delims(const char *s, char *out, int cap) {
+    int n = 0;
+    while (*s) {
+        char c = *s++;
+        if (c == '\\') {
+            char e = *s++;
+            if (e == 'n') c = '\n';
+            else if (e == 't') c = '\t';
+            else if (e == '\\') c = '\\';
+            else if (e == '0') c = 0;
+            else return -1;
+        }
+        if (n >= cap) return -1;
+        out[n++] = c;
     }
-    if (nf != 2) { err3("paste", "usage: paste [-d C] A B", 0); return 1; }
-    if (load_lines(io, cwd, "paste", args[files[0]], g_a, &g_la) != 0) return 1;
-    if (load_lines(io, cwd, "paste", args[files[1]], g_b, &g_lb) != 0) return 1;
-    n = g_la.n > g_lb.n ? g_la.n : g_lb.n;
-    for (i = 0; i < n; i++) {
-        if (i < g_la.n) put_n(g_la.p[i], g_la.len[i]);
-        put_c(delim);
-        if (i < g_lb.n) put_n(g_lb.p[i], g_lb.len[i]);
+    return n;
+}
+
+/* the next line of input i: 1 and the line, or 0 at its end */
+static int pin_next(pin_t *in, const char **line, int *len) {
+    int *pos = in->std ? &g_pstd_pos : &in->pos, s = *pos, e;
+    if (s >= in->len) return 0;
+    for (e = s; e < in->len && in->p[e] != '\n'; e++) {}
+    *line = in->p + s;
+    *len = e - s;
+    *pos = e < in->len ? e + 1 : e;
+    return 1;
+}
+
+static void put_delim(char d) { if (d) put_c(d); }
+static void tx_copy(char *d, const char *s, int n) { int i; for (i = 0; i < n; i++) d[i] = s[i]; }
+
+static int run_paste(const fsops_io_t *io, const char *cwd, char args[][128], int argc) {
+    int i, nf = 0, nd = 1, serial = 0, used = 0, std_at = -1, n;
+    g_pdel[0] = '\t';
+    g_pstd_pos = 0;
+    for (i = 0; i < argc; i++) {
+        const char *a = args[i];
+        const char *list = 0;
+        if (a[0] == '-' && a[1] == 'd') {
+            if (a[2]) list = a + 2;
+            else if (i + 1 < argc) list = args[++i];
+            else { err3("paste", "-d", "liste attendue"); return 1; }
+            nd = shtx_paste_delims(list, g_pdel, SHTX_PASTE_DELIMS);
+            if (nd < 0) { err3("paste", list, "liste de separateurs invalide"); return 1; }
+            if (nd == 0) { err3("paste", "-d", "liste vide"); return 1; }
+            continue;
+        }
+        if (tx_eq(a, "-s")) { serial = 1; continue; }
+        if (a[0] == '-' && a[1]) { err3("paste", a, "option inconnue"); return 1; }
+        if (nf >= SHTX_PASTE_FILES) { err3("paste", "trop de fichiers (8)", 0); return 1; }
+        if (tx_eq(a, "-") || tx_eq(a, "/dev/stdin")) {
+            if (std_at < 0) {
+                if (load(io, cwd, "paste", "/dev/stdin", g_b, &n) != 0) return 1;
+                if (used + n > FSOPS_FILE_MAX) { err3("paste", "entrees trop longues (64 Kio en tout)", 0); return 1; }
+                std_at = used;
+                tx_copy(g_c + used, g_b, n);
+                used += n;
+                g_pin[nf].len = n;
+            } else {
+                g_pin[nf].len = g_pin[0].len;
+                { int k; for (k = 0; k < nf; k++) if (g_pin[k].std) g_pin[nf].len = g_pin[k].len; }
+            }
+            g_pin[nf].p = g_c + std_at;
+            g_pin[nf].std = 1;
+        } else {
+            if (load(io, cwd, "paste", a, g_b, &n) != 0) return 1;
+            if (used + n > FSOPS_FILE_MAX) { err3("paste", "entrees trop longues (64 Kio en tout)", 0); return 1; }
+            tx_copy(g_c + used, g_b, n);
+            g_pin[nf].p = g_c + used;
+            g_pin[nf].len = n;
+            g_pin[nf].std = 0;
+            used += n;
+        }
+        g_pin[nf].pos = 0;
+        nf++;
+    }
+    if (nf == 0) { err3("paste", "usage: paste [-s] [-d LISTE] FICHIER... (ou cmd | paste)", 0); return 1; }
+    if (serial) {
+        /* each input on one line, the delimiters cycling along it */
+        for (i = 0; i < nf; i++) {
+            const char *l;
+            int ll, k = 0, first = 1;
+            if (g_pin[i].std) g_pstd_pos = 0;
+            while (pin_next(&g_pin[i], &l, &ll)) {
+                if (!first) { put_delim(g_pdel[k % nd]); k++; }
+                put_n(l, ll);
+                first = 0;
+            }
+            put_c('\n');
+        }
+        return 0;
+    }
+    for (;;) {
+        int any = 0, k;
+        const char *l[SHTX_PASTE_FILES];
+        int ll[SHTX_PASTE_FILES], got[SHTX_PASTE_FILES];
+        for (k = 0; k < nf; k++) {
+            got[k] = pin_next(&g_pin[k], &l[k], &ll[k]);
+            if (got[k]) any = 1;
+        }
+        if (!any) break;
+        for (k = 0; k < nf; k++) {
+            if (got[k]) put_n(l[k], ll[k]);
+            if (k < nf - 1) put_delim(g_pdel[k % nd]);
+        }
         put_c('\n');
     }
     return 0;

@@ -47,6 +47,10 @@
   equal; at scale 1 to 5 the -l rows use the double value, since GNU
   bc -l drops digits there). Spawned programs are not captured in
   pipelines yet.
+- paste, fold, nl, uniq and tac follow coreutils (paste - -, -s, -d
+  lists; fold tabs and -s; nl -b -n -w -s -v -i; uniq -D -f -s -w; tac
+  -s -b), checked against coreutils 9. The coverage job starts the
+  longest tests first (it timed out at 15m16s).
 - Premier ecart pour le Lot 157 : programmes lances (ELF) dans les
   pipelines (entree et sortie capturees).
 - GUI: chat, status pane, explorer and full-screen browser pass the

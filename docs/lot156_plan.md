@@ -268,6 +268,32 @@ rows at scale 1 to 5 checked against the truncated double value,
 because GNU bc -l itself drops digits at those scales (c(-49) at scale
 1 gives .4 where the value is .30).
 
+## 12. paste, fold, nl, uniq and tac as coreutils; the coverage job
+
+shell_text.c now follows coreutils for five filters, all usable in
+pipelines (the filter table of shell_pipe.c knows their value options):
+paste [-s] [-d LIST] FILE... (up to 8 inputs, - or /dev/stdin, several
+- share one input so paste - - pairs lines, LIST cycles with \n \t \\
+\0, all inputs in one 64 KiB buffer); fold -w N -s -b (a tab runs to
+the next multiple of 8, backspace and carriage return move back, -s
+breaks after the last blank that fits); nl -b a|t|n -n ln|rn|rz -w -s
+-v -i (one logical page); uniq -c -d -u -i -D -f N -s N -w N; tac -b
+-s SEP. test_lot156_text.c runs 60 hand-picked commands whose expected
+outputs are what coreutils 9 prints for the same files, plus the error
+messages, the -d escapes and the 64 KiB bound. The one changed old
+assertion is the nl style message, which now lists n. QEMU types
+printf | paste -d, - - | tac | nl -n rz -w 3 -s : and uniq -c -f 1 |
+fold.
+
+The coverage job (make coverage, 15 min limit) timed out at 15m16s on
+this PR: its slowest tests under gcov (test_webeng about 95 s,
+test_lot154_zjs, test_lot154_gc, test_lot156_atoms) come late in the
+alphabetical discovery order, so the last workers waited on them. The
+runner now starts the longest tests of a category first and still
+collects and prints the results in discovery order; no test is skipped
+and the floor (78) is unchanged. TEST_SLOWEST=N prints the N slowest
+tests of each category and the summed time.
+
 ## 5. QEMU proof
 
 make qemu-lot156 (tests/scripts/test_qemu_lot156.py, CI job

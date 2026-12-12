@@ -279,7 +279,7 @@ run_test_body() {
         extra_src="$extra_src $BASE_DIR/userspace/shell_find.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
-    if [ "$(basename "$test_file")" = "test_lot155_text.c" ]; then
+    if [ "$(basename "$test_file")" = "test_lot155_text.c" ] || [ "$(basename "$test_file")" = "test_lot156_text.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_text.c $BASE_DIR/userspace/fsops.c $BASE_DIR/userspace/wf_deflate.c $BASE_DIR/userspace/wf_zstream.c $BASE_DIR/userspace/wf_inflate.c $BASE_DIR/kernel/sha256.c"
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
@@ -640,8 +640,12 @@ run_test_body() {
 start_test() {
     local test_file=$1 test_name=$2 test_type=$3 rc=0
     local part="$PAR_DIR/$test_name"
+    local t0
+    t0=$(date +%s%N)
     : > "$part.log"
     ( RESULTS_FILE="$part.log"; set +e; run_test_body "$test_file" "$test_name" "$test_type"; echo $? > "$part.rc" ) || true
+    # compile + run time in ms, for TEST_SLOWEST (see run_test_category)
+    echo $(( ($(date +%s%N) - t0) / 1000000 )) > "$part.ms"
 }
 
 # Collector: prints the PASS/FAIL line, appends the log part to the results
@@ -698,10 +702,24 @@ run_test_category() {
     # collected in discovery order. TEST_JOBS=1 is the old sequential run.
     local names=()
     local running=0
+    # The longest tests start first (longest-processing-time order), so
+    # the last workers do not wait on one long test started late; the
+    # results are still collected in discovery order (same output).
+    # Measured with TEST_SLOWEST under make coverage (Lot 156).
+    local slow_first="test_webeng test_lot154_zjs test_lot154_gc test_lot156_atoms test_lot154_sb test_osui_gui test_lot152_pk test_lot115_layout test_lot117_box test_lot104_geom test_lot108_xflow test_lot107_flow test_x25519 test_gfx_desktop test_x509_der"
+    local ordered=() f
+    for f in $slow_first; do
+        [ -f "$TEST_DIR/$category/$f.c" ] && ordered+=("$TEST_DIR/$category/$f.c")
+    done
     for test_file in "$TEST_DIR/$category"/*.c; do
+        case " $slow_first " in *" $(basename "$test_file" .c) "*) ;; *) ordered+=("$test_file") ;; esac
+    done
+    for test_file in "$TEST_DIR/$category"/*.c; do
+        [ -f "$test_file" ] && names+=("$(basename "$test_file" .c)")
+    done
+    for test_file in "${ordered[@]}"; do
         if [ -f "$test_file" ]; then
             local test_name=$(basename "$test_file" .c)
-            names+=("$test_name")
             if [ "$TEST_JOBS" -le 1 ]; then
                 start_test "$test_file" "$test_name" "$category"
             else
@@ -716,6 +734,15 @@ run_test_category() {
     done
     wait || true
     local test_name
+    # TEST_SLOWEST=N prints the N slowest tests of the category (compile
+    # and run, ms): the critical path of a parallel run
+    if [ "${TEST_SLOWEST:-0}" -gt 0 ] 2>/dev/null; then
+        for test_name in "${names[@]}"; do
+            echo "$(cat "$PAR_DIR/$test_name.ms" 2>/dev/null || echo 0) $test_name"
+        done | sort -rn | head -n "$TEST_SLOWEST" | sed 's/^/[slowest] /'
+        for test_name in "${names[@]}"; do cat "$PAR_DIR/$test_name.ms" 2>/dev/null || echo 0; done |
+            awk '{ t += $1 } END { printf "[slowest] sum %d ms over %d tests\n", t, NR }'
+    fi
     for test_name in "${names[@]}"; do
         category_total=$((category_total + 1))
         if collect_test "$test_name"; then
