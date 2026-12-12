@@ -45,8 +45,9 @@
  * the top of the heap lowers vm->top. Free blocks are kept on
  * JS_GC_CLASSES segregated lists by size; js_alloc takes a block from
  * them (first fit, split when the rest can hold a header and a word)
- * before it bumps vm->top. Interned strings (property keys) are kept by
- * the intern table and are never reclaimed.
+ * before it bumps vm->top. Interned strings (property keys): since Lot 156
+ * the intern table does not keep them; js_atom_settle (wf_jsatom.c) drops
+ * the unmarked ones before the sweep, the pinned built-in names excepted.
  *
  * Bounds: the bitmap is vm->limit / 32 bytes of the arena; the header is
  * 4 bytes per block; marking uses the fixed stack in js_vm_t and no
@@ -547,6 +548,7 @@ static void gc_finish(js_vm_t *vm) {
     drain(vm);
     rescan(vm);
     weak_settle(vm);
+    js_atom_settle(vm);     /* Lot 156: dead atoms leave the table before their blocks are freed */
     sweep(vm);
     vm->gc_runs++;
     vm->gc_since = 0;

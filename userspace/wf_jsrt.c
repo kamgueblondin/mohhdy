@@ -105,7 +105,10 @@ static int bytes_eq(const char *a, const char *b, int n) {
 }
 
 static uint32_t intern_lookup(js_vm_t *vm, const char *s, int len, uint32_t h, int insert, uint32_t existing) {
-    uint32_t *tab = (uint32_t *)JPTR(vm, vm->itab), i, mask = JS_ITAB - 1, n;
+    uint32_t *tab, i, mask = JS_ITAB - 1, n;
+    int tries = 0;
+again:
+    tab = (uint32_t *)JPTR(vm, vm->itab);
     for (n = 0, i = h & mask; n < JS_ITAB; n++, i = (i + 1) & mask) {
         uint32_t r = tab[i];
         if (!r) break;
@@ -115,19 +118,26 @@ static uint32_t intern_lookup(js_vm_t *vm, const char *s, int len, uint32_t h, i
         }
     }
     if (!insert) return 0;
-    if (vm->icount >= JS_ITAB - JS_ITAB / 8) {
+    if (vm->icount >= JS_ITAB_LIMIT) {
+        /* Lot 156: drop the atoms nothing references, then look again
+         * (the slots moved); s and existing stay valid (blocks never move,
+         * and the caller's frame holding them is scanned) */
+        if (!tries++ && js_atom_reclaim(vm)) goto again;
         js_abort(vm, "RangeError: too many distinct property names");
         return vm->s_empty ? vm->s_empty : 0;
     }
     if (!existing) {
         existing = js_str_new(vm, s, len);
         if (vm->ctl == CTL_ABORT) return vm->s_empty;
+        /* the allocation may have collected: the table may have changed */
+        tab = (uint32_t *)JPTR(vm, vm->itab);
+        for (n = 0, i = h & mask; n < JS_ITAB && tab[i]; n++, i = (i + 1) & mask) {}
     }
     JSTR(vm, existing)->hash = h;
     JSTR(vm, existing)->interned = 1;     /* the cached UTF-16 bits are dropped (recomputed) */
-    tab = (uint32_t *)JPTR(vm, vm->itab);
     tab[i] = existing;
     vm->icount++;
+    if (vm->icount > vm->atom_peak) vm->atom_peak = vm->icount;
     return existing;
 }
 
@@ -142,7 +152,11 @@ uint32_t js_intern_find(js_vm_t *vm, const char *s, int len) {
 uint32_t js_intern_str(js_vm_t *vm, uint32_t r) {
     js_str_t *p = JSTR(vm, r);
     if ((p->interned & JS_STR_KIND_MASK) == 1u) return r;
-    return intern_lookup(vm, p->s, (int)p->len, str_hash(vm, r), 1, r);
+    /* Lot 156: the atom is a copy, not r turned into an atom in place:
+     * otherwise every live string ever used as a key (a Map key, an array
+     * element) would stay a live atom and fill the bounded table. The copy
+     * dies with the last object that uses the key. */
+    return intern_lookup(vm, p->s, (int)p->len, str_hash(vm, r), 1, 0);
 }
 
 int js_str_eq(js_vm_t *vm, uint32_t a, uint32_t b) {

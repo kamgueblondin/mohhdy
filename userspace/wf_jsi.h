@@ -225,6 +225,7 @@ struct js_vm {
     uint32_t size, top, limit;            /* limit: start of the stack area */
     uint8_t *stack_top, *stack_base;
     uint32_t itab, icount;
+    uint32_t atom_pin;                    /* Lot 156: one bit per intern slot, set for a pinned atom */
     uint32_t global, genv;
     uint32_t p_object, p_function, p_array, p_string, p_number, p_boolean, p_regexp, p_date, p_iter, p_map, p_set;
     uint32_t p_err[JE_COUNT];
@@ -336,6 +337,10 @@ struct js_vm {
     /* Lot 153: a timer of the host (the page runtime): fn(arg) after ms;
      * 0 when there is none (AbortSignal.timeout then never fires) */
     int (*timer_hook)(js_vm_t *vm, jv fn, jv arg, uint32_t ms);
+    /* Lot 156: atom (intern table) collection, wf_jsatom.c */
+    int atom_pinned;                      /* the built-in atoms were pinned (first run) */
+    int atom_keep;                        /* tests: keep every atom (the Lot 155 behaviour) */
+    uint32_t atom_swept_last, atom_swept_total, atom_sweeps, atom_peak, atom_full_runs, atom_npinned;
 };
 
 #define JPTR(vm, r) ((void *)((vm)->mem + (r)))
@@ -381,6 +386,12 @@ uint32_t js_str_c(js_vm_t *vm, const char *s);       /* NUL-terminated */
 uint32_t js_intern(js_vm_t *vm, const char *s, int len);
 uint32_t js_intern_str(js_vm_t *vm, uint32_t r);     /* the interned twin of r */
 uint32_t js_intern_find(js_vm_t *vm, const char *s, int len);
+/* ---- wf_jsatom.c (Lot 156) ---- */
+#define JS_ITAB_LIMIT (JS_ITAB - JS_ITAB / 8)   /* atoms at once: the table stays 1/8 empty */
+void js_atom_settle(js_vm_t *vm);       /* the collector, after marking: drop dead atoms */
+int js_atom_pin_all(js_vm_t *vm);       /* pin every atom present now (the built-in names) */
+int js_atom_pinned_slot(js_vm_t *vm, uint32_t slot);
+int js_atom_reclaim(js_vm_t *vm);       /* the table is full: collect inside the run; 1 when room was made */
 int js_str_eq(js_vm_t *vm, uint32_t a, uint32_t b);
 int js_str_cmp(js_vm_t *vm, uint32_t a, uint32_t b);
 uint32_t js_str_sub(js_vm_t *vm, uint32_t r, int from, int to);

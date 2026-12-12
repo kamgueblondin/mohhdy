@@ -116,6 +116,24 @@ void js_gc_scan(js_vm_t *vm, const void *p, uint32_t bytes);
 void js_gc_set_roots(js_vm_t *vm, js_gc_roots_fn fn, void *ctx);
 void js_gc_config(js_vm_t *vm, int stress, int poison, int off);
 void js_gc_stats(const js_vm_t *vm, js_gc_stats_t *st);
+/* Lot 156: the intern table (atoms: property names and interned strings).
+ * The table has a fixed size; the collector drops the atoms nothing
+ * references (objects, property arrays, scopes, syntax trees, the
+ * stacks, the host roots), except the pinned ones: every atom present at
+ * the realm's first run (the built-in names, which C code keeps in
+ * variables the collector does not see). When the table is full inside a
+ * run, a collection runs before the insertion fails. */
+typedef struct {
+    uint32_t count;             /* atoms now */
+    uint32_t limit;             /* atoms at most at once */
+    uint32_t peak;              /* the highest count seen */
+    uint32_t pinned;            /* pinned atoms (never dropped) */
+    uint32_t swept_last, swept_total, sweeps;   /* dropped atoms; collections that dropped some */
+    uint32_t full_runs;         /* collections run because the table was full */
+} js_atom_stats_t;
+void js_atom_stats(const js_vm_t *vm, js_atom_stats_t *st);
+/* keep = 1: atoms are never dropped (the Lot 155 behaviour, for tests) */
+void js_atom_config(js_vm_t *vm, int keep);
 /* Lot 154: collection inside a running script (js_eval, js_call_value,
  * js_run_jobs, coroutines). The roots are those of js_gc plus the live
  * frames of the private stack, of every running coroutine and of the
