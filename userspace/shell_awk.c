@@ -79,7 +79,10 @@ typedef struct {
     int prev_value; /* last token could end a value: '/' is division */
 } lex_t;
 
-static const char *const g_funcs[6] = { "length", "substr", "index", "toupper", "tolower", "split" };
+/* Lot 156: sprintf, sub, gsub, match and int join the POSIX built-ins */
+#define AK_NFUNCS 11
+static const char *const g_funcs[AK_NFUNCS] = { "length", "substr", "index", "toupper", "tolower", "split",
+                                                "sprintf", "sub", "gsub", "match", "int" };
 
 static void lex_next(lex_t *L) {
     const char *p = L->p;
@@ -117,7 +120,7 @@ static void lex_next(lex_t *L) {
         else if (!ak_strcmp(t->s, "return")) { t->t = T_RETURN; L->prev_value = 0; }
         else if (!ak_strcmp(t->s, "in")) { t->t = T_IN; L->prev_value = 0; }
         else if (!ak_strcmp(t->s, "delete")) { t->t = T_DELETE; L->prev_value = 0; }
-        else for (i = 0; i < 6; i++) if (!ak_strcmp(t->s, g_funcs[i])) { t->t = T_FUNC; t->num = i; }
+        else for (i = 0; i < AK_NFUNCS; i++) if (!ak_strcmp(t->s, g_funcs[i])) { t->t = T_FUNC; t->num = i; }
         return;
     }
     if (*p == '"') {
@@ -424,8 +427,15 @@ static int p_primary(int no_gt) {
             if (expect(T_RPAREN) < 0) return -1;
         }
         {
-            static const int lo[6] = { 0, 2, 2, 1, 1, 2 }, hi[6] = { 1, 3, 2, 1, 1, 3 };
+            static const int lo[AK_NFUNCS] = { 0, 2, 2, 1, 1, 2, 1, 2, 2, 2, 1 };
+            static const int hi[AK_NFUNCS] = { 1, 3, 2, 1, 1, 3, 16, 3, 3, 2, 1 };
             if (nargs < lo[f] || nargs > hi[f]) { g_L.err = "nombre d'arguments invalide"; return -1; }
+            if (f == 7 || f == 8) {
+                /* sub/gsub: the target (third argument) must be assignable */
+                int tn = g_n[g_n[x].a].next;
+                tn = tn >= 0 ? g_n[tn].next : -1;
+                if (tn >= 0 && !is_lvalue(tn)) { g_L.err = "sub/gsub: la cible doit etre une variable"; return -1; }
+            }
         }
         g_n[x].c = nargs;
         return x;
@@ -817,6 +827,8 @@ static int parse_program(const char *src) {
     g_L.p = src; g_L.err = 0; g_L.prev_value = 0;
     var_index("NR");
     var_index("NF");
+    var_index("RSTART");     /* Lot 156: set by match() (index 2) */
+    var_index("RLENGTH");    /* index 3 */
     lex_next(&g_L);
     skip_nl();
     while (TK != T_EOF) {
@@ -959,6 +971,7 @@ static void set_field(long i, const char *s) {
 }
 
 static void eval(int x, val_t *out);
+static void fix_char_args(const char *fmt, char args[][128], const int *isnum, const long *num, int na);
 static void exec(int x);
 
 static int cmp_vals(const val_t *a, const val_t *b) {
@@ -972,6 +985,51 @@ static int cmp_vals(const val_t *a, const val_t *b) {
         c = ak_strcmp(sa, sb);
         return c < 0 ? -1 : c > 0;
     }
+}
+
+/* Lot 156: the pattern of a regex argument: /re/ as written, or a
+ * string's value (a dynamic regex) */
+static void re_arg(int x, char *re) {
+    if (g_n[x].k == N_RE) ak_copy(re, g_pool + g_n[x].str, VSTR);
+    else { val_t v; eval(x, &v); vstr(&v, re); }
+}
+
+static int re_find(const char *re, const char *s, int n, int from, shsed_match_t *m) {
+    int rc = shsed_regex(re, s, n, from, 1, 1, m);
+    if (rc == -1) { g_rerr = "expression reguliere invalide"; return 0; }
+    if (rc == -2) { g_rerr = "expression reguliere trop couteuse"; return 0; }
+    return rc == 1;
+}
+
+/* Lot 156: sub (once) / gsub (every match) of re in s by repl, in place.
+ * In repl, & is the matched text and \& a literal &. Returns the count.
+ * An empty match is replaced once at each position (mawk, gawk). */
+static int do_sub(const char *re, char *s, const char *repl, int global) {
+    char out[VSTR];
+    int k = 0, pos = 0, n = ak_strlen(s), count = 0, i;
+    shsed_match_t m;
+    while (pos <= n && !g_rerr) {
+        int so, eo;
+        if (!re_find(re, s, n, pos, &m)) break;
+        so = m.so[0]; eo = m.eo[0];
+        for (i = pos; i < so && k < VSTR - 1; i++) out[k++] = s[i];
+        for (i = 0; repl[i] && k < VSTR - 1; i++) {
+            if (repl[i] == '\\' && repl[i + 1] == '&') { out[k++] = '&'; i++; }
+            else if (repl[i] == '&') { int j; for (j = so; j < eo && k < VSTR - 1; j++) out[k++] = s[j]; }
+            else out[k++] = repl[i];
+        }
+        count++;
+        if (eo == so) {
+            if (so < n && k < VSTR - 1) out[k++] = s[so];
+            pos = so + 1;
+        } else pos = eo;
+        if (!global) break;
+    }
+    for (i = pos; i < n && k < VSTR - 1; i++) out[k++] = s[i];
+    if (k >= VSTR - 1 && n) { /* cut at the value bound, as every string */ }
+    out[k] = 0;
+    if (count) ak_copy(s, out, VSTR);
+    return count;
 }
 
 static int re_match(const char *re, const char *s) {
@@ -1223,6 +1281,59 @@ static void eval(int x, val_t *out) {
             set_num(out, do_split(s, (int)g_n[an].num, sep));
             break;
         }
+        if (f == 6) {
+            /* Lot 156: sprintf(fmt, ...) with the printf conversions */
+            char args[16][128], res[1024];
+            const char *msg;
+            int e, na = 0;
+            eval(n->a, &a);
+            vstr(&a, s);
+            int isn[16];
+            long nums[16];
+            for (e = g_n[n->a].next; e >= 0 && na < 16; e = g_n[e].next) {
+                eval(e, &b); vstr(&b, args[na]); isn[na] = b.isnum; nums[na] = b.num; na++;
+            }
+            fix_char_args(s, args, isn, nums, na);
+            if (shmr_printf(s, args, na, res, sizeof(res), &msg) < 0) { g_rerr = msg; break; }
+            res[VSTR - 1] = 0;
+            set_str(out, res);
+            break;
+        }
+        if (f == 7 || f == 8) {
+            /* Lot 156: sub(re, repl [, target]) / gsub: target defaults to $0 */
+            int rn = g_n[n->a].next, tn = g_n[rn].next, cnt;
+            char re[VSTR], repl[VSTR];
+            val_t tv;
+            re_arg(n->a, re);
+            eval(rn, &b); vstr(&b, repl);
+            if (tn >= 0) { eval(tn, &tv); vstr(&tv, s); } else ak_copy(s, g_rec, VSTR);
+            if (g_rerr) break;
+            cnt = do_sub(re, s, repl, f == 8);
+            if (cnt && !g_rerr) {
+                val_t nv;
+                set_str(&nv, s);
+                if (tn >= 0) assign_to(tn, &nv); else set_field(0, s);
+            }
+            set_num(out, cnt);
+            break;
+        }
+        if (f == 9) {
+            /* Lot 156: match(s, re): RSTART and RLENGTH (0 and -1 when none) */
+            char re[VSTR];
+            shsed_match_t m;
+            eval(n->a, &a); vstr(&a, s);
+            re_arg(g_n[n->a].next, re);
+            if (!g_rerr && re_find(re, s, ak_strlen(s), 0, &m)) {
+                set_num(&g_var[2], m.so[0] + 1);
+                set_num(&g_var[3], m.eo[0] - m.so[0]);
+            } else {
+                set_num(&g_var[2], 0);
+                set_num(&g_var[3], -1);
+            }
+            set_num(out, vnum(&g_var[2]));
+            break;
+        }
+        if (f == 10) { eval(n->a, &a); set_num(out, vnum(&a)); break; }   /* int(x): numbers are integers */
         if (n->a >= 0) { eval(n->a, &a); vstr(&a, s); }
         else ak_copy(s, g_rec, VSTR);
         len = ak_strlen(s);
@@ -1273,6 +1384,30 @@ static void eval(int x, val_t *out) {
     }
 }
 
+/* Lot 156: awk's %c of a number is the character of that code (printf
+ * of the shell takes every argument as a string, so it would print the
+ * first digit): such arguments are turned into their character first. */
+static void fix_char_args(const char *fmt, char args[][128], const int *isnum, const long *num, int na) {
+    int i = 0, a = 0;
+    while (fmt[i] && a < na) {
+        if (fmt[i] != '%') { i++; continue; }
+        i++;
+        if (fmt[i] == '%') { i++; continue; }
+        while (fmt[i] && !((fmt[i] >= 'a' && fmt[i] <= 'z') || (fmt[i] >= 'A' && fmt[i] <= 'Z'))) {
+            if (fmt[i] == '*') a++;
+            i++;
+        }
+        if (!fmt[i]) break;
+        if (fmt[i] == 'c' && a < na && isnum[a]) {
+            long c = num[a] & 255;
+            args[a][0] = (char)(c ? c : ' ');
+            args[a][1] = 0;
+        }
+        a++;
+        i++;
+    }
+}
+
 static void exec(int x) {
     for (; x >= 0 && !g_rerr && !g_exit && !g_next && !g_ret; x = g_n[x].next) {
         node_t *n = &g_n[x];
@@ -1299,11 +1434,15 @@ static void exec(int x) {
             const char *msg;
             eval(n->a, &v);
             vstr(&v, fmt);
+            int isn[16];
+            long nums[16];
             for (e = g_n[n->a].next; e >= 0 && na < 16; e = g_n[e].next) {
                 eval(e, &v);
                 vstr(&v, args[na]);
+                isn[na] = v.isnum; nums[na] = v.num;
                 na++;
             }
+            fix_char_args(fmt, args, isn, nums, na);
             if (shmr_printf(fmt, args, na, res, sizeof(res), &msg) < 0) { g_rerr = msg; return; }
             oput(res);
             break;

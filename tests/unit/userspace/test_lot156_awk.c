@@ -137,6 +137,96 @@ static void test_array_syntax_errors(void) {
     TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { a[1 }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
 }
 
+/* Lot 156: sub, gsub (& and \&, empty matches, dynamic regexes, a field
+ * or variable target), match with RSTART / RLENGTH, sprintf and int;
+ * every expected output is the one of mawk 1.3.4 */
+static const acase_t k_builtins[] = {
+    { "{ sub(/a/, \"A\"); print }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "Alice 30 paris\nbob 25 lyon\ncArol 35 paris\n" },
+    { "{ n = gsub(/a/, \"A\"); print n, $0 }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "2 Alice 30 pAris\n0 bob 25 lyon\n2 cArol 35 pAris\n" },
+    { "{ gsub(/[0-9]+/, \"<&>\"); print }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "alice <30> paris\nbob <25> lyon\ncarol <35> paris\n" },
+    { "{ gsub(/a/, \"\\\\&\"); print }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "&lice 30 p&ris\nbob 25 lyon\nc&rol 35 p&ris\n" },
+    { "{ sub(/[a-z]+/, \"[&]\", $3); print $3, NF }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "[paris] 3\n[lyon] 3\n[paris] 3\n" },
+    { "{ x = $1; gsub(/[aeiou]/, \"\", x); print x, $1 }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "lc alice\nbb bob\ncrl carol\n" },
+    { "BEGIN { s = \"aaa\"; print gsub(/a/, \"bb\", s), s }",
+      "", "3 bbbbbb\n" },
+    { "BEGIN { s = \"abc\"; gsub(/x*/, \"-\", s); print s }",
+      "", "-a-b-c-\n" },
+    { "BEGIN { s = \"hello world\"; gsub(/o/, \"0\", s); print s }",
+      "", "hell0 w0rld\n" },
+    { "BEGIN { s = \"foo.bar.baz\"; n = gsub(/\\./, \"/\", s); print n, s }",
+      "", "2 foo/bar/baz\n" },
+    { "BEGIN { s = \"a b  c\"; gsub(/ +/, \" \", s); print s }",
+      "", "a b c\n" },
+    { "BEGIN { re = \"[0-9]+\"; s = \"x12y345\"; gsub(re, \"#\", s); print s }",
+      "", "x#y#\n" },
+    { "BEGIN { print match(\"foobar\", /ob/), RSTART, RLENGTH }",
+      "", "3 3 2\n" },
+    { "BEGIN { print match(\"foobar\", /z/), RSTART, RLENGTH }",
+      "", "0 0 -1\n" },
+    { "{ if (match($0, /[0-9]+/)) print substr($0, RSTART, RLENGTH) }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "30\n25\n35\n" },
+    { "BEGIN { print match(\"aaab\", /a+/), RLENGTH }",
+      "", "1 3\n" },
+    { "BEGIN { s = sprintf(\"%s-%d\", \"x\", 42); print s, length(s) }",
+      "", "x-42 4\n" },
+    { "BEGIN { printf \"%s\\n\", sprintf(\"%5s|%-5s|\", \"ab\", \"cd\") }",
+      "", "   ab|cd   |\n" },
+    { "{ line = sprintf(\"%-6s %3d\", $1, $2); print line }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "alice   30\nbob     25\ncarol   35\n" },
+    { "BEGIN { print sprintf(\"%03d\", 7), sprintf(\"%x\", 255), sprintf(\"%c\", 65) }",
+      "", "007 ff A\n" },
+    { "BEGIN { print int(42), int(\"17abc\"), int(-3) }",
+      "", "42 17 -3\n" },
+    { "BEGIN { print sprintf(\"%d%%\", 50) }",
+      "", "50%\n" },
+    { "{ gsub(/paris/, toupper(\"&\")); print }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n" },
+    { "{ c += gsub(/a/, \"a\") } END { print c }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "4\n" },
+    { "{ sub(/^/, NR \": \"); print }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "1: alice 30 paris\n2: bob 25 lyon\n3: carol 35 paris\n" },
+    { "{ sub(/$/, \" !\"); print }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "alice 30 paris !\nbob 25 lyon !\ncarol 35 paris !\n" },
+    { "{ a[NR] = $1 } END { for (i = 1; i <= NR; i++) { s = a[i]; sub(/^./, \"\", s); printf \"%s \", s } print \"\" }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "lice ob arol \n" },
+    { "function strip(s) { gsub(/^ +| +$/, \"\", s); return s } BEGIN { print \"[\" strip(\"  hi there  \") \"]\" }",
+      "", "[hi there]\n" },
+    { "{ $2 = sprintf(\"%04d\", $2); print }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "alice 0030 paris\nbob 0025 lyon\ncarol 0035 paris\n" },
+    { "{ if (sub(/lyon/, \"LYON\")) print \"changed\", $0; else print \"same\" }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "same\nchanged bob 25 LYON\nsame\n" },
+};
+
+static void test_builtins_vs_mawk(void) {
+    unsigned k;
+    for (k = 0; k < sizeof(k_builtins) / sizeof(k_builtins[0]); k++) {
+        int rc = shawk_exec(k_builtins[k].prog, 0, k_builtins[k].in, (int)strlen(k_builtins[k].in), g_res, sizeof(g_res), &g_msg);
+        if (rc != 0 || strcmp(g_res, k_builtins[k].want)) printf("builtin %u: rc %d got [%s] msg %s\n", k, rc, g_res, g_msg ? g_msg : "");
+        TEST_ASSERT_EQUAL(0, rc);
+        TEST_ASSERT_EQUAL_STRING(k_builtins[k].want, g_res);
+    }
+}
+
+static void test_builtin_errors(void) {
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { sub(/a/, \"b\", 3) }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("sub/gsub: la cible doit etre une variable", g_msg);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { gsub(/a/) }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("nombre d'arguments invalide", g_msg);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { match(\"a\") }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { s = \"a\"; gsub(\"[\", \"b\", s) }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("expression reguliere invalide", g_msg);
+    /* gsub growing a value stops at the 127-byte value bound */
+    TEST_ASSERT_EQUAL(0, shawk_exec("BEGIN { s = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"; gsub(/a/, \"bb\", s); print length(s) }",
+                                    0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("127\n", g_res);
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_arrays_vs_mawk);
@@ -144,6 +234,8 @@ int main(void) {
     RUN_TEST(test_function_errors);
     RUN_TEST(test_array_bound);
     RUN_TEST(test_array_syntax_errors);
+    RUN_TEST(test_builtins_vs_mawk);
+    RUN_TEST(test_builtin_errors);
     unity_print_results();
     unity_cleanup();
     return unity_stats.tests_failed == 0 ? 0 : 1;
