@@ -105,6 +105,8 @@ def step_shell(mon, proc):
     need(out, ["dacc7f5e49b08dfd8dc38e1ee3238723  /x156/n.txt"], "md5sum")
     out = lw.run(mon, proc, "sha1sum /x156/n.txt", "n.txt", 60)
     need(out, ["0409aaf964a5ce0aafaff775fefa3432a94b99ae"], "sha1sum")
+    out = lw.run(mon, proc, "base32 /x156/n.txt", "IFWHA2DBBJBG", 60)
+    need(out, ["IFWHA2DBBJBGK5DBBJDWC3LNMEFA===="], "base32")
     out = lw.run(mon, proc, "cksum /x156/n.txt", "n.txt", 60)
     need(out, ["482101174 17 /x156/n.txt"], "cksum")
     out = lw.run(mon, proc, "awk '{ s += $2 } END { printf \"%.3f %g %s\", s / 7, 2 ^ 0.5, s / 8 }' /x156/t.txt",

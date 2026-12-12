@@ -620,6 +620,11 @@ static void test_commands(void) {
     TEST_ASSERT_EQUAL_STRING("expand: -t: largeur invalide (1 a 64)", g_err);
     TEST_ASSERT_EQUAL(1, run(SHSM_EXPAND, 1, "-z", 0, 0));
     TEST_ASSERT_EQUAL_STRING("expand: -z: option inconnue", g_err);
+    TEST_ASSERT_EQUAL(0, run(SHSM_SHA512SUM, 1, "a.txt", 0, 0));
+    TEST_ASSERT_EQUAL_STRING("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f  a.txt\n", g_out);
+    TEST_ASSERT_EQUAL(0, run(SHSM_SHA384SUM, 1, "a.txt", 0, 0));
+    TEST_ASSERT_EQUAL_STRING("cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7  a.txt\n", g_out);
+    TEST_ASSERT_EQUAL(6, shsm_lookup("sha512sum"));
     TEST_ASSERT_EQUAL(0, run(SHSM_BASE32, 1, "a.txt", 0, 0));
     TEST_ASSERT_EQUAL_STRING("MFRGG===\n", g_out);
     mfs_add("/w/b.txt", 0, "MFRGG===\n", 9);

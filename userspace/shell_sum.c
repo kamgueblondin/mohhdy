@@ -3,6 +3,7 @@
  * polynomial 0x04C11DB7, MSB first, with the length appended). Checked
  * against GNU coreutils by tests/unit/userspace/test_lot156_sum.c. */
 #include "shell_sum.h"
+#include "wf_sha512.h"     /* the SHA-512/384 of the TLS code */
 
 static int sm_strcmp(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
@@ -18,6 +19,8 @@ int shsm_lookup(const char *name) {
     if (!sm_strcmp(name, "expand")) return SHSM_EXPAND;
     if (!sm_strcmp(name, "unexpand")) return SHSM_UNEXPAND;
     if (!sm_strcmp(name, "base32")) return SHSM_BASE32;
+    if (!sm_strcmp(name, "sha512sum")) return SHSM_SHA512SUM;
+    if (!sm_strcmp(name, "sha384sum")) return SHSM_SHA384SUM;
     return -1;
 }
 
@@ -328,13 +331,13 @@ static void utoa10(unsigned int v, char *o) {
 
 static int run_sums(const fsops_io_t *io, const char *cwd, int prog, char args[][128], int argc,
                     shsm_out_fn out, shsm_out_fn err) {
-    static const char *const names[3] = { "md5sum", "sha1sum", "cksum" };
+    static const char *const names[8] = { "md5sum", "sha1sum", "cksum", "", "", "", "sha512sum", "sha384sum" };
     int i, rc = 0;
     if (argc < 1) { msg3(err, names[prog], "fichier attendu", 0); return 1; }
     if (argc > SHSM_FILES_MAX) { msg3(err, names[prog], "trop de fichiers (borne 8)", 0); return 1; }
     for (i = 0; i < argc; i++) {
-        char path[FSOPS_PATH_MAX], line[224], num[12];
-        unsigned char dig[20];
+        char path[FSOPS_PATH_MAX], line[288], num[12];
+        unsigned char dig[64];
         int n, k = 0, j;
         fsops_resolve(cwd, args[i], path, FSOPS_PATH_MAX);
         n = fsops_read(io, path, g_sm_in, FSOPS_FILE_MAX);
@@ -347,13 +350,15 @@ static int run_sums(const fsops_io_t *io, const char *cwd, int prog, char args[]
             for (j = 0; num[j]; j++) line[k++] = num[j];
             line[k++] = ' ';
         } else {
-            char hex[41];
-            if (prog == SHSM_MD5SUM) { shsm_md5((const unsigned char *)g_sm_in, n, dig); shsm_hex(dig, 16, hex); }
+            char hex[129];
+            if (prog == SHSM_SHA512SUM) { wf_sha512((const uint8_t *)g_sm_in, (uint32_t)n, dig); shsm_hex(dig, 64, hex); }
+            else if (prog == SHSM_SHA384SUM) { wf_sha384((const uint8_t *)g_sm_in, (uint32_t)n, dig); shsm_hex(dig, 48, hex); }
+            else if (prog == SHSM_MD5SUM) { shsm_md5((const unsigned char *)g_sm_in, n, dig); shsm_hex(dig, 16, hex); }
             else { shsm_sha1((const unsigned char *)g_sm_in, n, dig); shsm_hex(dig, 20, hex); }
             for (j = 0; hex[j]; j++) line[k++] = hex[j];
             line[k++] = ' '; line[k++] = ' ';
         }
-        for (j = 0; args[i][j] && k < 220; j++) line[k++] = args[i][j];
+        for (j = 0; args[i][j] && k < 284; j++) line[k++] = args[i][j];
         line[k++] = '\n';
         line[k] = 0;
         out(line);
@@ -405,7 +410,8 @@ int shsm_run(const fsops_io_t *io, const char *cwd, int prog, char args[][128], 
     char path[FSOPS_PATH_MAX];
     int i, tab = 8, flag = 0, file = -1, n, r;
     if (prog < 0 || prog >= SHSM_COUNT) return 1;
-    if (prog <= SHSM_CKSUM) return run_sums(io, cwd, prog, args, argc, out, err);
+    if (prog <= SHSM_CKSUM || prog == SHSM_SHA512SUM || prog == SHSM_SHA384SUM)
+        return run_sums(io, cwd, prog, args, argc, out, err);
     if (prog == SHSM_BASE32) return run_b32(io, cwd, args, argc, out, err);
     for (i = 0; i < argc; i++) {
         const char *a = args[i];

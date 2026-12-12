@@ -11,7 +11,9 @@
 #define SHSM_EXPAND 3
 #define SHSM_UNEXPAND 4
 #define SHSM_BASE32 5
-#define SHSM_COUNT 6
+#define SHSM_SHA512SUM 6
+#define SHSM_SHA384SUM 7
+#define SHSM_COUNT 8
 #define SHSM_TAB_MAX 64      /* largest tab width of -t */
 #define SHSM_FILES_MAX 8     /* files of one checksum command */
 
