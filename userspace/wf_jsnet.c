@@ -909,6 +909,10 @@ typedef struct {
     int redirected;     /* Lot 156: the final URL is not the one asked for */
 } net_ans_t;
 
+/* Lot 156: the redirect mode of the fetch() being sent (WF_JSREQ_*); 0 for
+ * every other caller of net_do (XMLHttpRequest, sendBeacon...) */
+static int g_net_redirect = WF_JSREQ_FOLLOW;
+
 static void net_do(js_vm_t *vm, const char *what, jv urlv, const char *method, jv bodyv, uint32_t ctype, net_ans_t *a) {
     static char href[1024], abs[1100], ct[96];
     static wf_jsreq_t r;
@@ -979,6 +983,7 @@ static void net_do(js_vm_t *vm, const char *what, jv urlv, const char *method, j
             r.ctype = ct[0] ? ct : 0;
         }
         r.out_max = WF_DOM_NET_BYTES;
+        r.redirect = g_net_redirect;             /* Lot 156: fetch()'s redirect mode */
         if (wf_jsdom_request(&r) != 0) a->msg = "network error";
         else if (r.truncated) a->msg = "answer over the 256 KiB bound";
         else {
@@ -991,6 +996,8 @@ static void net_do(js_vm_t *vm, const char *what, jv urlv, const char *method, j
                 for (i = 0; a->url[i] && a->url[i] == abs[i]; i++) {}
                 a->redirected = a->url[i] != abs[i];
             }
+            /* Lot 156: a stopped hook answers the 3xx itself */
+            if (r.redirect != WF_JSREQ_FOLLOW && WF_JSREQ_IS_REDIRECT(r.status)) a->redirected = 1;
             for (i = 0; r.ctype_out[i] && i < (int)sizeof(a->ctype) - 1; i++) a->ctype[i] = r.ctype_out[i];
             a->ctype[i] = 0;
             return;
@@ -1092,7 +1099,10 @@ static int request_integrity_ok(js_vm_t *vm, jv req, uint32_t body, const char *
 static void fetch_send(js_vm_t *vm, uint32_t p, jv req, jv body) {
     net_ans_t a;
     uint32_t m = rq_get(vm, req, RQ_METHOD).a;
+    g_net_redirect = request_redirect_mode(vm, req);
+    if (vm->ctl) g_net_redirect = WF_JSREQ_FOLLOW;
     net_do(vm, "fetch", rq_get(vm, req, RQ_URL), str_is(vm, m, "POST") ? "POST" : "GET", body, request_ctype(vm, req), &a);
+    g_net_redirect = WF_JSREQ_FOLLOW;
     if (vm->ctl) {
         jv e = vm->exc;
         vm->ctl = CTL_NONE;

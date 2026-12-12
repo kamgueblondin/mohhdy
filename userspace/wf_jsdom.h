@@ -110,7 +110,17 @@ typedef struct {
     int truncated;
     char ctype_out[96];
     char final_url[512];
+    /* Lot 156: the request's redirect mode (set by the caller, kept by
+     * wf_jsdom_request). FOLLOW: the hook follows 3xx as before. MANUAL /
+     * ERROR: the hook stops at the first 3xx and answers it (status 3xx,
+     * final_url the request's URL); the target is never fetched. */
+    int redirect;
 } wf_jsreq_t;
+#define WF_JSREQ_FOLLOW 0
+#define WF_JSREQ_MANUAL 1
+#define WF_JSREQ_ERROR  2
+/* 1 when status is a redirect a stopped hook answers (301 302 303 307 308) */
+#define WF_JSREQ_IS_REDIRECT(s) ((s) == 301 || (s) == 302 || (s) == 303 || (s) == 307 || (s) == 308)
 typedef int (*wf_jsfetch_fn)(void *ctx, wf_jsreq_t *r);
 void wf_jspage_set_fetch(wf_jsfetch_fn fn, void *ctx);
 

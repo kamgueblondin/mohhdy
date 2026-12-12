@@ -290,6 +290,7 @@ int wf_fetch_ex(const wf_fetch_env_t* env, const char* url, const wf_fetch_req_t
     static char key[WF_CACHE_URL], vext[1024];
     const wf_fetch_req_t* req = req0;
     int max = env->max_redirects, i, plain, cache_idx;
+    int stop = max == WF_FETCH_REDIRECT_STOP;    /* Lot 156: redirect 'manual' / 'error' */
     uint8_t* z = (uint8_t*)res;
     for (i = 0; i < (int)sizeof(*res); i++) z[i] = 0;
     if (g_offline) { scopy(res->err, (int)sizeof(res->err), "network off"); return -1; }
@@ -347,6 +348,12 @@ int wf_fetch_ex(const wf_fetch_env_t* env, const char* url, const wf_fetch_req_t
         if (!(res->status == 301 || res->status == 302 || res->status == 303 || res->status == 307 || res->status == 308) ||
             !g_resp.location[0]) {
             if (plain && res->redirects == 0) cache_after(env, key, cache_idx, body, cap, res);
+            return 0;
+        }
+        if (stop) {
+            /* Lot 156: the 3xx itself is the answer; the Location is
+             * logged but no hop is made, so its target is never fetched */
+            logf2(env, "redirect not followed -> ", g_resp.location);
             return 0;
         }
         if (i >= max) {

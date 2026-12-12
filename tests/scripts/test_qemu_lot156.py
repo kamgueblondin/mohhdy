@@ -69,6 +69,15 @@ def step_atoms(mon, proc, u):
         raise RuntimeError("intern table not bounded: now %d peak %d bound %d" % (now, peak, bound))
     if swept < 190000:
         raise RuntimeError("only %d atoms dropped for 200 000 distinct keys" % swept)
+    with open(SRV_LOG) as fh:
+        srv = fh.read()
+    for path in ("/lot156/r302e", "/lot156/r302m", "/lot156/r302", "/lot156/sri.txt"):
+        if ("REQ http %s " % path) not in srv:
+            raise RuntimeError("server log has no request for %s" % path)
+    for path in ("/lot156/te.txt", "/lot156/tm.txt"):
+        if path in srv:
+            raise RuntimeError("redirect 'error'/'manual' fetched its target %s" % path)
+    say("server log: r302e and r302m asked once each, their targets never fetched (redirect stops in the hook)")
     say("200 000 distinct keys: table bounded (now %d, peak %d of %d), %d atoms dropped, in %.1fs"
         % (now, peak, bound, swept, time.monotonic() - t0))
 

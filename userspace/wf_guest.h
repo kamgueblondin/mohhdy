@@ -18,6 +18,9 @@ void wf_guest_upload_abort(void);
 /* Lot 71: POST / extra headers (see wf_fetch_ex). */
 int wf_guest_fetch_ex(const char* url, const wf_fetch_req_t* req, uint8_t* body, int cap, wf_fetch_result_t* res,
                       wf_guest_log_fn log);
+/* Lot 156: 1 = the next fetches stop at the first 3xx (a redirect 'manual'
+ * or 'error' fetch of a page script); 0 = follow (the default). */
+void wf_guest_set_redirect_stop(int on);
 /* "rdrand" or "weak-tsc" (no RDRAND: TSC jitter + ticks + RTC through
  * SHA-256, not a secure source; said in every fetch report). */
 const char* wf_guest_entropy(void);

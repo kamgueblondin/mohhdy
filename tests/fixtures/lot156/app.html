@@ -43,8 +43,8 @@ async function req() {
   var a = await fetch('sri.txt', { integrity: GOOD }).then(function (r) { return r.text(); });
   var b = await name(fetch('sri.txt', { integrity: BAD }));
   var c = await name(fetch('sri.txt', { integrity: 'md5-x' }));
-  var d = await name(fetch('r302', { redirect: 'error' }));
-  var m = await fetch('r302', { redirect: 'manual' });
+  var d = await name(fetch('r302e', { redirect: 'error' }));
+  var m = await fetch('r302m', { redirect: 'manual' });
   var f = await fetch('r302');
   return 'sri ' + (a === 'alert(1);' ? 'ok' : a) + ' bad ' + b + ' none ' + c +
     ' | redir error ' + d + ' manual ' + m.type + ' ' + m.status + ' follow ' + f.redirected + ' ' + f.status;
