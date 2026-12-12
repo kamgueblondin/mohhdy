@@ -14,7 +14,7 @@
 #define MOHHDY_OSUI_PYTHON_FACADE 0
 #define MOHHDY_OSUI_LLM_KIND "stub_echo"
 #define MOHHDY_SHELL_PROMPT "MOHHDY>"
-#define MOHHDY_SHELL_COMMAND_COUNT 527
+#define MOHHDY_SHELL_COMMAND_COUNT 530
 
 static const char * const mohhdy_shell_commands[] = {
     "[",
@@ -93,6 +93,7 @@ static const char * const mohhdy_shell_commands[] = {
     "browser-tabs",
     "browser-telemetry",
     "browser-type",
+    "calc",
     "cap-token",
     "cat",
     "cd",
@@ -178,6 +179,8 @@ static const char * const mohhdy_shell_commands[] = {
     "escalate",
     "exit",
     "export",
+    "expr",
+    "factor",
     "fat16-cat",
     "fat16-list",
     "fetch",
