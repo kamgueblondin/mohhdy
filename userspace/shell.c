@@ -47,6 +47,7 @@ int shell_collab_line(const char* line);
 #include "shell_split.h"
 #include "shell_sum.h"
 #include "shell_pipe.h"
+#include "shell_xargs.h"
 #include "shell_bc.h"
 #include "shell_tar.h"
 #include "shell_arcmeta.h"
@@ -187,6 +188,25 @@ static int g_hist_off;   /* Lot 156: commands run by awk stay out of the history
 static shell_context_t *g_awk_ctx;
 static int shell_awk_cmd(const char *cmd, char *out, int cap);
 static int shell_awk_pipe(const char *cmd, const char *in, int n, char *out, int cap);
+/* Lot 157: one command line built by xargs, run on the shared path with
+ * no piped input of its own (the items already came from it) */
+static shell_context_t *g_xargs_ctx;
+static int shell_xargs_line(const char *cmd, void *unused) {
+    static char line[MAX_COMMAND_LENGTH];
+    const char *sv_in = g_pipe_in;
+    int sv_len = g_pipe_in_len, i;
+    (void)unused;
+    if (!g_xargs_ctx) return 1;
+    for (i = 0; cmd[i] && i < MAX_COMMAND_LENGTH - 1; i++) line[i] = cmd[i];
+    line[i] = 0;
+    g_pipe_in = 0; g_pipe_in_len = 0;
+    g_xargs_ctx->last_rc = 0;
+    g_hist_off++;
+    handle_line(g_xargs_ctx, line);
+    g_hist_off--;
+    g_pipe_in = sv_in; g_pipe_in_len = sv_len;
+    return g_xargs_ctx->last_rc;
+}
 
 void putc(char c) {
     if (g_cap_buf) {
@@ -3735,7 +3755,7 @@ static int is_builtin(const char* cmd) {
         "uniq", "cut", "tr", "nl", "tac", "rev", "seq", "diff", "cmp", "sha256sum", "crc32", "base64", "xxd", "fold", "paste", "comm",
         "find", "du", "tree", "basename", "dirname", "realpath",
         "expr", "calc", "factor", "sed",
-        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort", "md5sum", "sha1sum", "cksum", "expand", "unexpand", "base32", "sha512sum", "sha384sum", "b2sum", "tee", "bc",
+        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort", "md5sum", "sha1sum", "cksum", "expand", "unexpand", "base32", "sha512sum", "sha384sum", "b2sum", "tee", "bc", "xargs",
         "logout", "reboot", "shutdown",
         "aistats", "aimode", "aihelp", "aitest",
         "session-new", "session-use", "session-status", "session-list", "session-end",
@@ -7681,6 +7701,27 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         /* Lot 156: bc FICHIER, or cmd | bc (shell_bc.c) */
         ctx->last_rc = shbc_run(&shell_fs_io, ctx->current_dir, args, arg_count, print_string, shz_print_err);
         return 1;
+    } else if (strcmp(command, "xargs") == 0) {
+        /* Lot 157: xargs [-n N] [-L N] [-I S] [-d C] [-0] [-t] [-r] [-s N] [-x]
+         * [CMD [ARG...]]: items from the standard input, every built line
+         * back through handle_line (shell_xargs.c) */
+        static shx_opts_t xo;
+        char xerr[96];
+        int at = 0;
+        if (shx_parse(args, arg_count, &xo, &at, xerr, (int)sizeof(xerr)) != 0) {
+            shz_print_err(xerr); shz_print_err("\n");
+            ctx->last_rc = 1;
+            return 1;
+        }
+        if (!g_pipe_in) {
+            shz_print_err("xargs: entree standard absente (utiliser cmd | xargs ...)\n");
+            ctx->last_rc = 1;
+            return 1;
+        }
+        g_xargs_ctx = ctx;
+        ctx->last_rc = shx_run(&xo, args, arg_count, at, g_pipe_in, g_pipe_in_len, shell_xargs_line, 0,
+                               print_string, shz_print_err);
+        return 1;
     } else if (strcmp(command, "tee") == 0) {
         /* Lot 156: tee [-a] FICHIER... in a pipeline (shell_pipe.c) */
         ctx->last_rc = shpipe_tee(&shell_fs_io, ctx->current_dir, args, arg_count, g_pipe_in, g_pipe_in_len,
@@ -7975,11 +8016,39 @@ static int shell_screen(int *w, int *h) {
  * GUI terminal) with the shell's own printed text captured into out.
  * The capture of an enclosing window run is saved and restored. Window
  * commands (/...) are refused; awk inside awk is refused by shawk_run.
- * Programs the command spawns print to the console, not into out. */
+ * Lot 157: programs the command runs (initrd ELFs) print into out too
+ * and read the pipe input (shell_stage_begin). */
+/* Lot 157: a spawned program (an ELF of the initrd) of a pipeline stage
+ * reads the stage input (SYS_STDIN_READ, SYS_GETS) and prints into the
+ * kernel capture, which shell_cap_drain copies into the stage buffer.
+ * The shell opens the kernel capture for the stage when no window run
+ * holds it; inside a window run it reuses the open one, after moving what
+ * was printed before into the window's own buffer. */
+static int shell_stage_begin(int pass) {
+    int own = 0;
+    if (g_outcap_on) shell_cap_drain();
+    else if (sys_out_capture(pass ? OS_OUTCAP_BEGIN_PASS : OS_OUTCAP_BEGIN, 0, 0) == 0) { own = 1; g_outcap_on = 1; }
+    if (g_outcap_on)
+        (void)sys_out_capture(OS_OUTCAP_INPUT, g_pipe_in ? (void*)g_pipe_in : (void*)"",
+                              g_pipe_in ? (unsigned int)g_pipe_in_len : 0U);
+    return own;
+}
+
+static void shell_stage_end(int own) {
+    if (!g_outcap_on) return;
+    shell_cap_drain();
+    if (own) {
+        (void)sys_out_capture(OS_OUTCAP_END, 0, 0);
+        g_outcap_on = 0;
+    } else {
+        (void)sys_out_capture(OS_OUTCAP_INPUT, 0, 0);
+    }
+}
+
 static int shell_awk_cmd(const char *cmd, char *out, int cap) {
     char line[MAX_COMMAND_LENGTH];
     char *sv_buf = g_cap_buf;
-    int sv_n = g_cap_n, sv_max = g_cap_max, sv_rc, rc, i;
+    int sv_n = g_cap_n, sv_max = g_cap_max, sv_rc, rc, i, own;
     if (!g_awk_ctx || cap < 2) return -1;
     while (*cmd == ' ') cmd++;
     if (*cmd == '/') { strcpy(out, "awk: commande de fenetre refusee\n"); return 2; }
@@ -7987,10 +8056,12 @@ static int shell_awk_cmd(const char *cmd, char *out, int cap) {
     line[i] = 0;
     sv_rc = g_awk_ctx->last_rc;
     g_awk_ctx->last_rc = 0;
+    own = shell_stage_begin(0);
     g_cap_buf = out; g_cap_n = 0; g_cap_max = cap;
     g_hist_off++;
     handle_line(g_awk_ctx, line);
     g_hist_off--;
+    shell_stage_end(own);
     out[g_cap_n] = 0;
     g_cap_buf = sv_buf; g_cap_n = sv_n; g_cap_max = sv_max;
     rc = g_awk_ctx->last_rc;
@@ -8013,6 +8084,20 @@ static int shell_awk_pipe(const char *cmd, const char *in, int n, char *out, int
     return rc;
 }
 
+/* Lot 157: a stage may name a program of the initrd (as typed, or bin/w),
+ * the same lookup as the external command path of handle_line */
+static int shell_prog_exists(const char *w) {
+    os_dirent_t st;
+    char p[MAX_PATH_LENGTH];
+    int k;
+    if (!w[0] || strlen(w) > 60) return 0;
+    for (k = 0; w[k]; k++) if (w[k] == ' ' || w[k] == '|') return 0;
+    if (sys_stat(w, &st) == 0 && st.flags == OS_DIRENT_FILE) return 1;
+    strcpy(p, "/bin/");
+    strcat(p, w);
+    return sys_stat(p, &st) == 0 && st.flags == OS_DIRENT_FILE;
+}
+
 /* Lot 156: a pipeline when every stage starts with a known command (or
  * tee); 2: a broken pipeline to report; 0: not a pipeline (calc 5|3) */
 static char g_pl_stages[SHPIPE_STAGES_MAX][SHPIPE_LINE_MAX];
@@ -8030,7 +8115,7 @@ static int shell_pipe_kind(const char *line, int *n, int *err) {
     }
     for (i = 0; i < *n; i++) {
         shpipe_first_word(g_pl_stages[i], w, (int)sizeof(w));
-        if (!shell_cmd_known(w)) return 0;
+        if (!shell_cmd_known(w) && !shell_prog_exists(w)) return 0;
     }
     return 1;
 }
@@ -8061,9 +8146,13 @@ static void shell_run_pipeline(shell_context_t* ctx, int n) {
             in_len = len;
             cur ^= 1;
         } else {
+            /* Lot 157: the last stage prints to the console (or the window
+             * run); a program there still reads the stage input */
+            int own = shell_stage_begin(1);
             g_hist_off++;
             handle_line(ctx, line);
             g_hist_off--;
+            shell_stage_end(own);
         }
     }
     g_pipe_in = 0;

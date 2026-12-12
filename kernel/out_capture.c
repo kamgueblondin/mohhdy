@@ -10,9 +10,14 @@ static uint32_t g_dropped;    /* bytes past the bound */
 static uint32_t g_untracked;  /* children not tracked (pid table full) */
 static int32_t g_pids[OS_OUTCAP_PIDS];
 static int g_npids;
+/* Lot 157: piped standard input and the pass-through mode */
+static char g_in[OS_OUTCAP_IN_MAX];
+static uint32_t g_in_n, g_in_pos;
+static int g_in_set, g_pass;
 
 void out_cap_reset(void) {
     g_owner = 0; g_n = 0; g_total = 0; g_dropped = 0; g_untracked = 0; g_npids = 0;
+    g_in_n = 0; g_in_pos = 0; g_in_set = 0; g_pass = 0;
 }
 
 int out_cap_begin(int32_t owner) {
@@ -50,7 +55,7 @@ int out_cap_child(int32_t parent, int32_t child) {
 }
 
 int out_cap_put(int32_t pid, char c) {
-    if (!out_cap_tracked(pid)) return 0;
+    if (g_pass || !out_cap_tracked(pid)) return 0;
     g_total++;
     if (g_n < OS_OUTCAP_MAX) g_buf[g_n++] = c;
     else g_dropped++;
@@ -99,3 +104,54 @@ int out_cap_task_gone(int32_t pid) {
     if (g_owner > 0 && pid == g_owner) { out_cap_reset(); return 1; }
     return out_cap_forget(pid) ? 2 : 0;
 }
+
+int out_cap_begin_mode(int32_t owner, int pass) {
+    int rc = out_cap_begin(owner);
+    if (rc == 0) g_pass = pass ? 1 : 0;
+    return rc;
+}
+
+int out_cap_passthrough(void) { return g_owner > 0 && g_pass; }
+
+int out_cap_set_input(int32_t owner, const char *src, int n) {
+    int k;
+    if (owner <= 0 || owner != g_owner || n < 0 || (n > 0 && !src)) return OS_OUTCAP_BAD;
+    if (!src) {            /* no buffer: the tasks read the keyboard again */
+        g_in_n = g_in_pos = 0;
+        g_in_set = 0;
+        return 0;
+    }
+    if (n > OS_OUTCAP_IN_MAX) n = OS_OUTCAP_IN_MAX;
+    for (k = 0; k < n; k++) g_in[k] = src[k];
+    g_in_n = (uint32_t)n;
+    g_in_pos = 0;
+    g_in_set = 1;
+    return n;
+}
+
+int out_cap_has_input(int32_t pid) { return g_in_set && out_cap_tracked(pid); }
+
+int out_cap_in_read(int32_t pid, char *dst, int max) {
+    uint32_t k = 0;
+    if (!out_cap_has_input(pid)) return OS_STDIN_TTY;
+    if (!dst || max <= 0) return 0;
+    while (k < (uint32_t)max && g_in_pos < g_in_n) dst[k++] = g_in[g_in_pos++];
+    return (int)k;
+}
+
+int out_cap_in_line(int32_t pid, char *dst, int max) {
+    int k = 0;
+    if (!out_cap_has_input(pid)) return OS_STDIN_TTY;
+    if (!dst || max <= 0) return OS_STDIN_EOF;
+    if (g_in_pos >= g_in_n) { dst[0] = 0; return OS_STDIN_EOF; }
+    while (g_in_pos < g_in_n && k < max - 1) {
+        char c = g_in[g_in_pos];
+        if (c == '\n') { g_in_pos++; break; }
+        dst[k++] = c;
+        g_in_pos++;
+    }
+    dst[k] = 0;
+    return k;
+}
+
+uint32_t out_cap_in_left(void) { return g_in_set ? g_in_n - g_in_pos : 0U; }

@@ -2113,6 +2113,17 @@ typedef struct {
 #define OS_OUTCAP_STAT 3    /* ecx = os_outcap_stat_t* */
 #define OS_OUTCAP_MAX 16384 /* bytes kept per capture (16 KiB) */
 #define OS_OUTCAP_PIDS 16   /* tasks tracked per capture */
+/* Lot 157: the standard input of the captured programs (a pipeline stage,
+ * awk print | cmd). Only the owner sets it; only its captured descendants
+ * read it (SYS_STDIN_READ, or SYS_GETS one line at a time), from one shared
+ * offset as a POSIX open file. OS_OUTCAP_BEGIN_PASS opens a capture whose
+ * output still reaches the console (the last stage of a pipeline). */
+#define OS_OUTCAP_BEGIN_PASS 4 /* open, output not captured: 0, OS_OUTCAP_BUSY */
+#define OS_OUTCAP_INPUT 5   /* ecx = bytes, edx = count: bytes kept */
+#define OS_OUTCAP_IN_MAX 16384
+#define SYS_STDIN_READ 165  /* ebx = buf, ecx = max: count, 0 at end, OS_STDIN_TTY */
+#define OS_STDIN_TTY (-2)   /* no piped input: read the keyboard as before */
+#define OS_STDIN_EOF (-1)
 /* Lot 69 (US-080): read-only display facts for the form-factor plan.
  * ecx = os_display_info_t*. Any user task; nothing is changed. The size
  * comes from the EDID block of the Bochs/QEMU std VGA (MMIO BAR 2, read

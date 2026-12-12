@@ -109,7 +109,7 @@ int shell_parse_line_posix(const char *input, char *command, int cmd_max,
 
 int shell_posix_quoting(const char *c) {
     static const char *const k_cmds[] = { "awk", "sed", "printf", "tr", "cut", "column", "join", "numfmt",
-                                          "expr", "calc", "grep", "find", "split", "paste", "seq", "od", 0 };
+                                          "expr", "calc", "grep", "find", "split", "paste", "seq", "od", "xargs", 0 };
     int i, j;
     if (!c) return 0;
     for (i = 0; k_cmds[i]; i++) {

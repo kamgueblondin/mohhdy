@@ -243,6 +243,10 @@ run_test_body() {
         extra_src="$extra_src $BASE_DIR/userspace/shell_bc.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
+    if [ "$(basename "$test_file")" = "test_lot157_xargs.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_xargs.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
     if [ "$(basename "$test_file")" = "test_lot156_pipe.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_pipe.c $BASE_DIR/userspace/shell_util.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"
@@ -458,7 +462,7 @@ run_test_body() {
     if [ "$(basename "$test_file")" = "test_edid.c" ] || [ "$(basename "$test_file")" = "test_edid_cea.c" ]; then
         extra_src="$extra_src $BASE_DIR/kernel/edid.c"
     fi
-    if [ "$(basename "$test_file")" = "test_out_capture.c" ]; then
+    if [ "$(basename "$test_file")" = "test_out_capture.c" ] || [ "$(basename "$test_file")" = "test_lot157_stdin.c" ]; then
         extra_src="$extra_src $BASE_DIR/kernel/out_capture.c"
     fi
     if [ "$(basename "$test_file")" = "test_gfx_desktop.c" ] || [ "$(basename "$test_file")" = "test_lot90_title.c" ] || [ "$(basename "$test_file")" = "test_lot115_chrome.c" ]; then

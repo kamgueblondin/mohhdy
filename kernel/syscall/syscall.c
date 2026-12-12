@@ -2256,10 +2256,23 @@ void syscall_handler(cpu_state_t* cpu) {
             
         // SYS_GETS - Lire une ligne depuis le clavier
         case SYS_GETS:
+            /* Lot 157: a program in a pipeline reads its piped input one
+             * line at a time (eax = length, OS_STDIN_EOF at the end). */
+            if (current_task && cpu->ecx > 0U && out_cap_has_input((int32_t)current_task->id)) {
+                if (!syscall_user_range((const void*)cpu->ebx, cpu->ecx, 1)) { cpu->eax = (uint32_t)OS_STDIN_EOF; break; }
+                cpu->eax = (uint32_t)out_cap_in_line((int32_t)current_task->id, (char*)cpu->ebx, (int)cpu->ecx);
+                break;
+            }
             /* Yield while the line is incomplete so a Ring 3 worker (the GGUF
              * disk copy, atadriver) keeps running. keyboard_getc would busy-wait
              * inside this syscall, and IRQ0 does not preempt a syscall. */
             sys_gets_cooperative((char*)cpu->ebx, cpu->ecx, cpu);
+            break;
+        case SYS_STDIN_READ:
+            /* Lot 157: the piped standard input (kernel/out_capture.h) */
+            if (!current_task) { cpu->eax = (uint32_t)OS_STDIN_TTY; break; }
+            if (cpu->ecx > 0U && !syscall_user_range((const void*)cpu->ebx, cpu->ecx, 1)) { cpu->eax = (uint32_t)OS_STDIN_EOF; break; }
+            cpu->eax = (uint32_t)out_cap_in_read((int32_t)current_task->id, (char*)cpu->ebx, (int)cpu->ecx);
             break;
             
         case SYS_EXEC:
@@ -4534,6 +4547,13 @@ int sys_out_capture(uint32_t op, uint32_t buf, uint32_t len) {
     switch (op) {
     case OS_OUTCAP_BEGIN:
         return out_cap_begin(self);
+    case OS_OUTCAP_BEGIN_PASS:
+        return out_cap_begin_mode(self, 1);
+    case OS_OUTCAP_INPUT:
+        if (len > OS_OUTCAP_IN_MAX) len = OS_OUTCAP_IN_MAX;
+        if (out_cap_owner() != self || (len > 0U && !syscall_user_range((const void*)buf, len, 0)))
+            return OS_OUTCAP_BAD;
+        return out_cap_set_input(self, (const char*)buf, (int)len);
     case OS_OUTCAP_READ:
         if (len == 0U || len > OS_OUTCAP_MAX + 1U || !syscall_user_range((const void*)buf, len, 1))
             return OS_OUTCAP_BAD;

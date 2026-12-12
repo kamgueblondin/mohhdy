@@ -24,7 +24,7 @@ INITRD_TEST_IMAGE = my_initrd_test.tar
 INITRD_TEST_DIR := build/initrd_test_root
 TEST_ONLY_PROGRAMS = user_program spin ipcwait ipcpoke pcirogue devrogue ataclient atarogue netclaim netrelay netwire \
 	vfsflight vfsaliasflight serviceclaim vfsclaim vfscapclaim vfsreleaseclaim vfsreadclaim vfsmutateclaim vfshistclaim \
-	waitchild outflood ifcrogue aiclient aistat airogue ggufclient ggufpause
+	waitchild outflood pipeupper pipecount ifcrogue aiclient aistat airogue ggufclient ggufpause
 DISK_IMAGE ?= build/overlay.img
 GGUF_DISK_IMAGE ?= build/gpt2_gguf_fat16.img
 FAT32_SECONDARY_IMAGE ?= build/fat32_secondary.img
@@ -693,6 +693,8 @@ pack-initrd-now:
 	@cp -f userspace/vfshistclaim $(INITRD_TEST_DIR)/bin/vfshistclaim
 	@cp -f userspace/waitchild $(INITRD_TEST_DIR)/bin/waitchild
 	@cp -f userspace/outflood $(INITRD_TEST_DIR)/bin/outflood
+	@cp -f userspace/pipeupper $(INITRD_TEST_DIR)/bin/pipeupper
+	@cp -f userspace/pipecount $(INITRD_TEST_DIR)/bin/pipecount
 	@cp -f userspace/ifcrogue $(INITRD_TEST_DIR)/bin/ifcrogue
 	@cp -f userspace/aiclient $(INITRD_TEST_DIR)/bin/aiclient
 	@cp -f userspace/aistat $(INITRD_TEST_DIR)/bin/aistat
@@ -1931,6 +1933,13 @@ qemu-lot152: $(OS_IMAGE) pack-initrd disk
 .PHONY: qemu-lot156
 qemu-lot156: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot156.py
+
+# Lot 157: spawned Ring 3 ELF programs in shell pipelines and awk (piped
+# standard input, captured output) and the coreutils paste, fold, nl, uniq
+# and tac (tests/scripts/test_qemu_lot157.py)
+.PHONY: qemu-lot157
+qemu-lot157: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot157.py
 
 .PHONY: qemu-lot155
 qemu-lot155: $(OS_IMAGE) pack-initrd disk
