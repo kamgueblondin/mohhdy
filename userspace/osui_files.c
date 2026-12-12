@@ -140,11 +140,14 @@ static int activate(osui_files_t *f) {
     char path[FSOPS_PATH_MAX];
     if (!osui_files_selected(f, path, (int)sizeof(path))) return OSUI_FILES_NONE;
     if (f->ent[f->sel].flags == OS_DIRENT_DIR) { (void)osui_files_cd(f, path); return OSUI_FILES_NONE; }
+    if (osui_files_arc_kind(f->ent[f->sel].name)) { (void)osui_files_arc_open(f, path); return OSUI_FILES_NONE; }
     s_cpy(f->open_path, (int)sizeof(f->open_path), path);
     s_cpy(f->log, (int)sizeof(f->log), "osui files open ");
     s_cat(f->log, (int)sizeof(f->log), path);
     return OSUI_FILES_OPEN;
 }
+
+static void info_archive(osui_files_t *f, const char *path);
 
 static void info(osui_files_t *f) {
     char path[FSOPS_PATH_MAX];
@@ -156,6 +159,7 @@ static void info(osui_files_t *f) {
     if (st.flags != OS_DIRENT_DIR) { s_cat_u(f->status, (int)sizeof(f->status), st.size); s_cat(f->status, (int)sizeof(f->status), " octets"); }
     s_cpy(f->log, (int)sizeof(f->log), "osui files info ");
     s_cat(f->log, (int)sizeof(f->log), f->status);
+    if (st.flags != OS_DIRENT_DIR) info_archive(f, path);
 }
 
 /* Lot 153: the shell's gzip / gunzip on the selected file. Their one
@@ -172,6 +176,48 @@ static int ends_with(const char *s, const char *suf) {
     if (a < b) return 0;
     for (i = 0; i < b; i++) if (s[a - b + i] != suf[i]) return 0;
     return 1;
+}
+
+/* Lot 154: [Info] / i on an archive also lists it through the shell's
+ * own listing commands (tar -tf, unzip -l, gzip -l: the one code path
+ * of the console). The summary line (the last line the command
+ * prints, "tar ok N entrees (gzip)", "unzip ok N entrees" or the gzip
+ * -l line with its date) is appended to the status and the log; an
+ * error line is appended the same way, so a damaged archive shows why. */
+static char g_ilast[160];
+static void i_out(const char *s) {
+    int n = 0, i = 0;
+    while (s[i] == '\n') i++;
+    if (!s[i]) return;
+    while (s[i] && s[i] != '\n' && n < (int)sizeof(g_ilast) - 1) g_ilast[n++] = s[i++];
+    g_ilast[n] = 0;
+}
+
+static void info_archive(osui_files_t *f, const char *path) {
+    char args[2][128];
+    const char *name = fsops_basename(path);
+    int n = s_len(name);
+    g_ilast[0] = 0;
+    if (ends_with(name, ".tar.gz") || ends_with(name, ".tgz") || (n > 4 && ends_with(name, ".tar"))) {
+        s_cpy(args[0], (int)sizeof(args[0]), "-tf");
+        s_cpy(args[1], (int)sizeof(args[1]), name);
+        (void)sht_run(f->io, f->cwd, args, 2, i_out, i_out);
+    } else if (n > 4 && ends_with(name, ".zip")) {
+        s_cpy(args[0], (int)sizeof(args[0]), "-l");
+        s_cpy(args[1], (int)sizeof(args[1]), name);
+        (void)shzip_run(f->io, f->cwd, SHZIP_UNZIP, args, 2, i_out, i_out);
+    } else if (n > 3 && ends_with(name, ".gz")) {
+        s_cpy(args[0], (int)sizeof(args[0]), "-l");
+        s_cpy(args[1], (int)sizeof(args[1]), name);
+        (void)shz_run(f->io, f->cwd, SHZ_GZIP, args, 2, i_out, i_out);
+    } else {
+        return;
+    }
+    if (!g_ilast[0]) return;
+    s_cat(f->status, (int)sizeof(f->status), " | ");
+    s_cat(f->status, (int)sizeof(f->status), g_ilast);
+    s_cat(f->log, (int)sizeof(f->log), " | ");
+    s_cat(f->log, (int)sizeof(f->log), g_ilast);
 }
 
 /* [Zip] / z: the shell's own commands on the selection (shell_gzip.c,
@@ -223,6 +269,332 @@ static void zip(osui_files_t *f) {
     select_name(f, name);
 }
 
+/* ---- Lot 154: browsing an archive ----
+ * Enter on a .tar, .tar.gz, .tgz or .zip lists its members in the same
+ * window (the shell's tar -tf / unzip -l: one code path with the
+ * console). Up / Down select, Enter (or e) extracts the selected member
+ * into the current directory with the shell's tar -xf / unzip and its
+ * checks (no overwrite, no absolute or ".." names), p previews the
+ * first line of a file member (tar -O / unzip -p), i shows its size,
+ * Backspace, Left or Escape go back to the directory. */
+static char g_alist[OSUI_FILES_MAX * (FSOPS_PATH_MAX + 24) + 512];
+static int g_alen;
+static void a_out(const char *s) {
+    while (*s && g_alen < (int)sizeof(g_alist) - 1) g_alist[g_alen++] = *s++;
+    g_alist[g_alen] = 0;
+}
+static char g_aerr[OSUI_APP_COLS];
+static void a_err(const char *s) {
+    int n = 0;
+    while (s[n] && s[n] != '\n' && n < (int)sizeof(g_aerr) - 1) { g_aerr[n] = s[n]; n++; }
+    g_aerr[n] = 0;
+}
+
+int osui_files_arc_kind(const char *name) {
+    int n = s_len(name);
+    if (ends_with(name, ".tar.gz") || ends_with(name, ".tgz") || (n > 4 && ends_with(name, ".tar"))) return OSUI_ARC_TAR;
+    if (n > 4 && ends_with(name, ".zip")) return OSUI_ARC_ZIP;
+    return OSUI_ARC_NONE;
+}
+
+static int starts_with(const char *s, const char *pre) {
+    while (*pre) if (*s++ != *pre++) return 0;
+    return 1;
+}
+
+/* one listing line: "name/" (directory), "name -> target" (link),
+ * "name (type X ignore)" (skipped), else "name size" */
+static void arc_line(osui_files_t *f, char *line) {
+    int n = s_len(line), k, i;
+    unsigned long size = 0;
+    os_dirent_t *e;
+    if (n == 0 || starts_with(line, "tar ok ") || starts_with(line, "unzip ok ")) return;
+    f->arc_total++;
+    if (f->n >= OSUI_FILES_MAX) return;
+    e = &f->ent[f->n];
+    e->flags = 0;
+    e->size = 0;
+    f->alink[f->n] = 0;
+    for (k = 0; line[k]; k++) if (starts_with(line + k, " (type ")) break;
+    if (line[k]) {
+        /* tar -tf "name (type X ignore)": a symbolic link (2) is listed as
+         * a link; a hard link (1) is extracted by tar as a copy */
+        if (line[k + 7] == '2') f->alink[f->n] = 1;
+        line[k] = 0;
+    } else if (line[n - 1] == '/') {
+        line[n - 1] = 0;
+        e->flags = OS_DIRENT_DIR;
+    } else {
+        for (k = 0; line[k]; k++) if (starts_with(line + k, " -> ")) break;
+        if (line[k]) { line[k] = 0; f->alink[f->n] = 1; }
+        else {
+            for (k = n - 1; k > 0 && line[k] != ' '; k--) {}
+            if (k > 0) {
+                for (i = k + 1; line[i] >= '0' && line[i] <= '9'; i++) size = size * 10 + (unsigned long)(line[i] - '0');
+                line[k] = 0;
+            }
+        }
+    }
+    e->size = (uint32_t)size;
+    s_cpy(f->aname[f->n], FSOPS_PATH_MAX, line);
+    s_cpy(e->name, OS_NAME_MAX, line);
+    f->n++;
+}
+
+int osui_files_arc_open(osui_files_t *f, const char *path) {
+    char full[FSOPS_PATH_MAX], args[2][128];
+    int kind, rc, i, start;
+    if (!f || !f->active) return 1;
+    fsops_resolve(f->cwd, path, full, (int)sizeof(full));
+    kind = osui_files_arc_kind(fsops_basename(full));
+    if (!kind) { set_status(f, "pas une archive: ", fsops_basename(full)); return 1; }
+    g_alen = 0;
+    g_alist[0] = 0;
+    g_aerr[0] = 0;
+    if (kind == OSUI_ARC_TAR) {
+        s_cpy(args[0], 128, "-tf");
+        s_cpy(args[1], 128, full);
+        rc = sht_run(f->io, f->cwd, args, 2, a_out, a_err);
+    } else {
+        s_cpy(args[0], 128, "-l");
+        s_cpy(args[1], 128, full);
+        rc = shzip_run(f->io, f->cwd, SHZIP_UNZIP, args, 2, a_out, a_err);
+    }
+    if (rc != 0) {
+        set_status(f, g_aerr[0] ? g_aerr : "archive illisible", 0);
+        s_cpy(f->log, (int)sizeof(f->log), "osui files arc error ");
+        s_cat(f->log, (int)sizeof(f->log), f->status);
+        return 1;
+    }
+    f->mode = OSUI_FILES_ARCHIVE;
+    f->arc_confirm = 0;
+    f->arc_kind = kind;
+    s_cpy(f->arc, (int)sizeof(f->arc), full);
+    f->n = 0;
+    f->arc_total = 0;
+    f->sel = f->top = 0;
+    for (i = 0, start = 0; i <= g_alen; i++) {
+        if (g_alist[i] == '\n' || g_alist[i] == 0) {
+            char line[FSOPS_PATH_MAX + 24];
+            int k = 0;
+            while (start < i && k < (int)sizeof(line) - 1) line[k++] = g_alist[start++];
+            line[k] = 0;
+            start = i + 1;
+            arc_line(f, line);
+        }
+    }
+    s_cpy(f->status, (int)sizeof(f->status), "archive: ");
+    s_cat_u(f->status, (int)sizeof(f->status), (unsigned)f->arc_total);
+    s_cat(f->status, (int)sizeof(f->status), f->arc_total > 1 ? " membres" : " membre");
+    if (f->arc_total > f->n) s_cat(f->status, (int)sizeof(f->status), " (64 affiches)");
+    s_cat(f->status, (int)sizeof(f->status), ", Entree extrait, p apercu, Retour arriere sort");
+    s_cpy(f->log, (int)sizeof(f->log), "osui files arc open ");
+    s_cat(f->log, (int)sizeof(f->log), full);
+    s_cat(f->log, (int)sizeof(f->log), " ");
+    s_cat_u(f->log, (int)sizeof(f->log), (unsigned)f->arc_total);
+    s_cat(f->log, (int)sizeof(f->log), " membres");
+    return 0;
+}
+
+static void arc_close(osui_files_t *f) {
+    char name[OS_NAME_MAX + 8];
+    s_cpy(name, (int)sizeof(name), fsops_basename(f->arc));
+    f->mode = OSUI_FILES_BROWSE;
+    f->arc_kind = OSUI_ARC_NONE;
+    f->sel = f->top = 0;
+    (void)osui_files_refresh(f);
+    select_name(f, name);
+    set_status(f, "archive fermee: ", name);
+    s_cpy(f->log, (int)sizeof(f->log), "osui files arc close ");
+    s_cat(f->log, (int)sizeof(f->log), f->arc);
+}
+
+/* does any listed member lie under dir/ (a zip directory with content) */
+static int arc_has_children(const osui_files_t *f, const char *dir) {
+    int i, k;
+    for (i = 0; i < f->n; i++) {
+        for (k = 0; dir[k] && f->aname[i][k] == dir[k]; k++) {}
+        if (!dir[k] && f->aname[i][k] == '/' && f->aname[i][k + 1]) return 1;
+    }
+    return 0;
+}
+
+/* Enter / e: the selected member (a directory with what lies under it)
+ * into the current directory */
+static void arc_extract(osui_files_t *f) {
+    char args[6][128];
+    const char *m;
+    int rc, n = 0;
+    if (f->n <= 0) { set_status(f, "archive vide", 0); return; }
+    m = f->aname[f->sel];
+    if (f->alink[f->sel]) { set_status(f, "lien symbolique: le VFS n'en a pas, ignore: ", m); return; }
+    g_zmsg[0] = 0;
+    if (f->arc_kind == OSUI_ARC_TAR) {
+        s_cpy(args[n++], 128, "-xf");
+        s_cpy(args[n++], 128, f->arc);
+        s_cpy(args[n++], 128, "-C");
+        s_cpy(args[n++], 128, f->cwd);
+        s_cpy(args[n++], 128, m);
+        rc = sht_run(f->io, f->cwd, args, n, z_out, z_out);
+    } else {
+        s_cpy(args[n++], 128, f->arc);
+        s_cpy(args[n++], 128, m);
+        if (f->ent[f->sel].flags == OS_DIRENT_DIR && arc_has_children(f, m)) {
+            s_cpy(args[n], 128, m);
+            s_cat(args[n++], 128, "/*");
+        }
+        s_cpy(args[n++], 128, "-d");
+        s_cpy(args[n++], 128, f->cwd);
+        rc = shzip_run(f->io, f->cwd, SHZIP_UNZIP, args, n, z_out, z_out);
+    }
+    s_cpy(f->status, (int)sizeof(f->status), g_zmsg);
+    s_cpy(f->log, (int)sizeof(f->log), rc == 0 ? "osui files arc extract " : "osui files arc refused ");
+    s_cat(f->log, (int)sizeof(f->log), m);
+    s_cat(f->log, (int)sizeof(f->log), " | ");
+    s_cat(f->log, (int)sizeof(f->log), g_zmsg);
+}
+
+/* p: the first line of a file member (tar -O / unzip -p), nothing written */
+static char g_aview[OSUI_APP_COLS];
+static int g_aview_done;
+static void v_out(const char *s) {
+    int n = s_len(g_aview);
+    while (*s && !g_aview_done && n < (int)sizeof(g_aview) - 1) {
+        if (*s == '\n' || *s == '\r') { g_aview_done = 1; break; }
+        g_aview[n++] = (*s >= 32 && *s <= 126) ? *s : '.';
+        s++;
+    }
+    g_aview[n] = 0;
+}
+
+static void arc_preview(osui_files_t *f) {
+    char args[3][128];
+    const char *m;
+    int rc;
+    if (f->n <= 0) return;
+    m = f->aname[f->sel];
+    if (f->ent[f->sel].flags == OS_DIRENT_DIR || f->alink[f->sel]) { set_status(f, "pas un fichier: ", m); return; }
+    g_aview[0] = 0;
+    g_aview_done = 0;
+    g_aerr[0] = 0;
+    if (f->arc_kind == OSUI_ARC_TAR) {
+        s_cpy(args[0], 128, "-xOf");
+        s_cpy(args[1], 128, f->arc);
+        s_cpy(args[2], 128, m);
+        rc = sht_run(f->io, f->cwd, args, 3, v_out, a_err);
+    } else {
+        s_cpy(args[0], 128, "-p");
+        s_cpy(args[1], 128, f->arc);
+        s_cpy(args[2], 128, m);
+        rc = shzip_run(f->io, f->cwd, SHZIP_UNZIP, args, 3, v_out, a_err);
+    }
+    if (rc != 0) { set_status(f, g_aerr, 0); return; }
+    s_cpy(f->status, (int)sizeof(f->status), m);
+    s_cat(f->status, (int)sizeof(f->status), ": ");
+    s_cat(f->status, (int)sizeof(f->status), g_aview[0] ? g_aview : "(vide)");
+    s_cpy(f->log, (int)sizeof(f->log), "osui files arc view ");
+    s_cat(f->log, (int)sizeof(f->log), m);
+    s_cat(f->log, (int)sizeof(f->log), " ");
+    s_cat(f->log, (int)sizeof(f->log), g_aview);
+}
+
+static void arc_info(osui_files_t *f) {
+    if (f->n <= 0) return;
+    s_cpy(f->status, (int)sizeof(f->status), f->aname[f->sel]);
+    if (f->ent[f->sel].flags == OS_DIRENT_DIR) s_cat(f->status, (int)sizeof(f->status), "  dossier (archive)");
+    else if (f->alink[f->sel]) s_cat(f->status, (int)sizeof(f->status), "  lien symbolique (archive)");
+    else {
+        s_cat(f->status, (int)sizeof(f->status), "  fichier ");
+        s_cat_u(f->status, (int)sizeof(f->status), f->ent[f->sel].size);
+        s_cat(f->status, (int)sizeof(f->status), " octets (archive)");
+    }
+    s_cpy(f->log, (int)sizeof(f->log), "osui files arc info ");
+    s_cat(f->log, (int)sizeof(f->log), f->status);
+}
+
+/* Suppr then o: the selected member (a directory with what lies under
+ * it) is removed from the archive by the shell's tar --delete / zip -d,
+ * and the listing is read again */
+static void arc_delete(osui_files_t *f) {
+    char args[5][128], m[FSOPS_PATH_MAX], msg[OSUI_APP_COLS];
+    int rc, n = 0, sel = f->sel;
+    if (f->n <= 0) return;
+    s_cpy(m, (int)sizeof(m), f->aname[f->sel]);
+    g_zmsg[0] = 0;
+    if (f->arc_kind == OSUI_ARC_TAR) {
+        s_cpy(args[n++], 128, "--delete");
+        s_cpy(args[n++], 128, "-f");
+        s_cpy(args[n++], 128, f->arc);
+        s_cpy(args[n++], 128, m);
+        rc = sht_run(f->io, f->cwd, args, n, z_out, z_out);
+    } else {
+        s_cpy(args[n++], 128, "-d");
+        s_cpy(args[n++], 128, f->arc);
+        s_cpy(args[n++], 128, m);
+        if (f->ent[f->sel].flags == OS_DIRENT_DIR && arc_has_children(f, m)) {
+            s_cpy(args[n], 128, m);
+            s_cat(args[n++], 128, "/*");
+        }
+        rc = shzip_run(f->io, f->cwd, SHZIP_ZIP, args, n, z_out, z_out);
+    }
+    s_cpy(msg, (int)sizeof(msg), g_zmsg);
+    if (rc == 0) {
+        char arc[FSOPS_PATH_MAX];
+        s_cpy(arc, (int)sizeof(arc), f->arc);
+        (void)osui_files_arc_open(f, arc);
+        f->sel = sel;
+        follow(f);
+    }
+    s_cpy(f->status, (int)sizeof(f->status), msg);
+    s_cpy(f->log, (int)sizeof(f->log), rc == 0 ? "osui files arc delete " : "osui files arc refused ");
+    s_cat(f->log, (int)sizeof(f->log), m);
+    s_cat(f->log, (int)sizeof(f->log), " | ");
+    s_cat(f->log, (int)sizeof(f->log), msg);
+}
+
+static int arc_key(osui_files_t *f, int key);
+
+static int arc_tool(osui_files_t *f, int b) {
+    switch (b) {
+    case OSUI_FT_PARENT: arc_close(f); break;
+    case OSUI_FT_OPEN: arc_extract(f); break;
+    case OSUI_FT_INFO: arc_info(f); break;
+    case OSUI_FT_DELETE: return arc_key(f, K_DEL);
+    default: set_status(f, "dans une archive: Retour arriere pour revenir au dossier", 0); break;
+    }
+    return OSUI_FILES_NONE;
+}
+
+static int arc_key(osui_files_t *f, int key) {
+    if (f->arc_confirm) {
+        f->arc_confirm = 0;
+        if (key == 'o' || key == 'O' || key == 'y' || key == 'Y') arc_delete(f);
+        else set_status(f, "suppression annulee", 0);
+        return OSUI_FILES_NONE;
+    }
+    switch (key) {
+    case K_DEL:
+        if (f->n > 0) {
+            f->arc_confirm = 1;
+            s_cpy(f->status, (int)sizeof(f->status), "Supprimer de l'archive ");
+            s_cat(f->status, (int)sizeof(f->status), f->aname[f->sel]);
+            s_cat(f->status, (int)sizeof(f->status), " ? o = oui");
+        }
+        return OSUI_FILES_NONE;
+    case K_UP: f->sel--; break;
+    case K_DOWN: f->sel++; break;
+    case K_HOME: f->sel = 0; break;
+    case K_END: f->sel = f->n - 1; break;
+    case '\n': case '\r': case K_RIGHT: case 'e': arc_extract(f); break;
+    case 'p': arc_preview(f); break;
+    case 'i': arc_info(f); break;
+    case '\b': case 127: case K_LEFT: case K_ESC: arc_close(f); break;
+    default: return OSUI_FILES_NONE;
+    }
+    follow(f);
+    return OSUI_FILES_NONE;
+}
+
 static void finish_prompt(osui_files_t *f) {
     char src[FSOPS_PATH_MAX], dst[FSOPS_PATH_MAX], fin[FSOPS_PATH_MAX];
     int rc = 0, has = osui_files_selected(f, src, (int)sizeof(src));
@@ -270,6 +642,7 @@ static void do_delete(osui_files_t *f) {
 int osui_files_tool(osui_files_t *f, int b) {
     char path[FSOPS_PATH_MAX];
     if (!f || !f->active) return OSUI_FILES_NONE;
+    if (f->mode == OSUI_FILES_ARCHIVE) return arc_tool(f, b);
     f->mode = OSUI_FILES_BROWSE;
     switch (b) {
     case OSUI_FT_PARENT: { char par[FSOPS_PATH_MAX]; fsops_parent(f->cwd, par, (int)sizeof(par)); (void)osui_files_cd(f, par); return OSUI_FILES_NONE; }
@@ -306,6 +679,7 @@ int osui_files_key(osui_files_t *f, int key) {
         else { f->mode = OSUI_FILES_BROWSE; set_status(f, "suppression annulee", 0); }
         return OSUI_FILES_NONE;
     }
+    if (f->mode == OSUI_FILES_ARCHIVE) return arc_key(f, key);
     switch (key) {
     case K_UP: f->sel--; break;
     case K_DOWN: f->sel++; break;
@@ -357,12 +731,19 @@ int osui_files_click(osui_files_t *f, int row, int col, int dbl) {
     if (!f || !f->active) return OSUI_FILES_NONE;
     if (row == 0) {
         char p[FSOPS_PATH_MAX];
+        if (f->mode == OSUI_FILES_ARCHIVE) { arc_close(f); return OSUI_FILES_NONE; }
         if (crumb_path(f, col, p, (int)sizeof(p))) (void)osui_files_cd(f, p);
         return OSUI_FILES_NONE;
     }
     if (row >= 2) {
         int idx = f->top + row - 2;
         if (idx >= f->n) return OSUI_FILES_NONE;
+        if (f->mode == OSUI_FILES_ARCHIVE) {
+            f->sel = idx;
+            follow(f);
+            if (dbl) arc_extract(f);
+            return OSUI_FILES_NONE;
+        }
         f->mode = OSUI_FILES_BROWSE;
         f->sel = idx;
         follow(f);
@@ -398,7 +779,7 @@ void osui_files_render(const osui_files_t *f, osui_app_view_t *v) {
     if (!f || !f->active) return;
     g_row_cols = files_cols(f) + 1;
     s_cpy(v->title, (int)sizeof(v->title), "Fichiers - ");
-    s_cat(v->title, (int)sizeof(v->title), f->cwd);
+    s_cat(v->title, (int)sizeof(v->title), f->mode == OSUI_FILES_ARCHIVE ? f->arc : f->cwd);
     s_cpy(v->tool, OSUI_APP_COLS, osui_files_toolbar);
     /* breadcrumb */
     {
@@ -413,6 +794,12 @@ void osui_files_render(const osui_files_t *f, osui_app_view_t *v) {
             s_cat(line, (int)sizeof(line), "> ");
             s_cat(line, (int)sizeof(line), name);
             s_cat(line, (int)sizeof(line), " ");
+        }
+        if (f->mode == OSUI_FILES_ARCHIVE) {
+            /* Lot 154: the archive is the last crumb; a click on the row leaves it */
+            s_cat(line, (int)sizeof(line), "> [");
+            s_cat(line, (int)sizeof(line), fsops_basename(f->arc));
+            s_cat(line, (int)sizeof(line), "]");
         }
         put_row(v, 0, line, OSUI_APP_A_LINK);
     }
@@ -430,22 +817,23 @@ void osui_files_render(const osui_files_t *f, osui_app_view_t *v) {
     put_row(v, 1, line, OSUI_APP_A_DIM);
     for (r = 2, i = f->top; r < files_rows(f) && i < f->n; r++, i++) {
         const os_dirent_t *e = &f->ent[i];
-        int dir = e->flags == OS_DIRENT_DIR, k;
+        int dir = e->flags == OS_DIRENT_DIR, k, arc = f->mode == OSUI_FILES_ARCHIVE;
+        int link = arc && f->alink[i];
         char num[16];
         s_cpy(line, (int)sizeof(line), dir ? "+ " : "  ");
-        s_cat(line, (int)sizeof(line), e->name);
+        s_cat(line, (int)sizeof(line), arc ? f->aname[i] : e->name);
         if (dir) s_cat(line, (int)sizeof(line), "/");
         if (s_len(line) > namecol - 1) { line[namecol - 2] = '~'; line[namecol - 1] = 0; }
         for (k = s_len(line); k < namecol; k++) line[k] = ' ';
         line[namecol] = 0;
         num[0] = 0;
-        if (!dir) s_cat_u(num, (int)sizeof(num), e->size);
+        if (!dir && !link) s_cat_u(num, (int)sizeof(num), e->size);
         for (k = s_len(num); k < 8; k++) s_cat(line, (int)sizeof(line), " ");
         s_cat(line, (int)sizeof(line), num);
-        s_cat(line, (int)sizeof(line), dir ? "   dossier" : "   fichier");
+        s_cat(line, (int)sizeof(line), link ? "   lien" : dir ? "   dossier" : "   fichier");
         put_row(v, r, line, i == f->sel ? OSUI_APP_A_SEL : (dir ? OSUI_APP_A_DIR : OSUI_APP_A_TEXT));
     }
-    if (f->n == 0) put_row(v, 2, "  (dossier vide)", OSUI_APP_A_DIM);
+    if (f->n == 0) put_row(v, 2, f->mode == OSUI_FILES_ARCHIVE ? "  (archive vide)" : "  (dossier vide)", OSUI_APP_A_DIM);
     v->nrows = r > 3 ? r : 3;
     if (f->mode == OSUI_FILES_PROMPT) {
         const char *q = f->op == OSUI_FOP_NEWFILE ? "Nouveau fichier: " : f->op == OSUI_FOP_NEWDIR ? "Nouveau dossier: "

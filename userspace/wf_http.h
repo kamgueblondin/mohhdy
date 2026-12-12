@@ -33,7 +33,13 @@ int wf_http_build_get(const wf_url_t* u, char* out, int cap);
  * header value. The body is sent after the head by the caller. */
 int wf_http_build_request(const wf_url_t* u, const char* method, const char* ctype, int body_len, const char* extra,
                           char* out, int cap);
-/* Lot 72: same with "Connection: keep-alive" when keepalive is 1. */
+/* Lot 72: same with "Connection: keep-alive" when keepalive is 1.
+ * Lot 154: body_len WF_HTTP_CHUNKED sends Content-Type and
+ * "Transfer-Encoding: chunked" (RFC 9112 7.1): the body follows as
+ * chunks, each a size line (wf_http_chunk_line), the bytes and CRLF,
+ * ended by the last chunk "0\r\n\r\n". */
+#define WF_HTTP_CHUNKED (-2)
+int wf_http_chunk_line(int n, char* out, int cap);   /* "1a2b\r\n": length, -1 if n < 0 or cap too small */
 int wf_http_build_request_ka(const wf_url_t* u, const char* method, const char* ctype, int body_len, const char* extra,
                              int keepalive, char* out, int cap);
 

@@ -527,4 +527,9 @@ int js_hist_init(js_vm_t *vm, const char *page_url) {
 void js_hist_gc_roots(js_vm_t *vm) {
     const uint32_t r[] = { g_entries, g_p_hist, g_trav };
     js_gc_scan(vm, r, (uint32_t)sizeof(r));
+    /* Lot 154: a structuredClone in progress (a collection inside the run) */
+    if (g_mn > 0) {
+        js_gc_scan(vm, g_msrc, (uint32_t)g_mn * 4u);
+        js_gc_scan(vm, g_mdst, (uint32_t)g_mn * 4u);
+    }
 }

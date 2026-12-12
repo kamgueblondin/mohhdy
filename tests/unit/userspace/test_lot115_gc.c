@@ -376,9 +376,12 @@ static void test_unreachable_generators_released(void) {
         TEST_ASSERT_EQUAL(1, g_vm.co_live);
     }
     TEST_ASSERT_EQUAL_STRING("1", run("console.log(live.next().value)"));
-    /* without the collection between lines the bound is reached, as before */
+    /* Lot 154: inside one line, reaching the bound collects first, so
+     * unreachable suspended generators no longer count against it ... */
+    TEST_ASSERT_EQUAL_STRING("9", run("var n = 0; for (var i = 0; i < 9; i++) { var d = g(); d.next(); n++ } console.log(n)"));
+    /* ... while reachable ones still do: the bound is reached as before */
     TEST_ASSERT_EQUAL_STRING("!Uncaught RangeError: too many suspended generators or async functions (guest bound)",
-                             run("for (var i = 0; i < 9; i++) { var d = g(); d.next() }"));
+                             run("var all = []; for (var i = 0; i < 9; i++) { var d = g(); d.next(); all.push(d) }"));
 }
 
 static void test_mark_stack_overflow(void) {

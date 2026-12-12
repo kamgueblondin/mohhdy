@@ -42,6 +42,8 @@ void js_net_gc_roots(js_vm_t *vm);
 int wf_jsdom_resolve(const char *href, char *out, int cap);
 int wf_jsdom_same_origin(const char *abs);
 int wf_jsdom_request(wf_jsreq_t *r);
+int wf_jsdom_can_upload(void);
+int wf_jsdom_upload(int op, wf_jsreq_t *r, const uint8_t *d, int n);
 int wf_jsdom_task(js_vm_t *vm, jv fn, jv arg);
 wf_jspage_stats_t *wf_jsdom_stats(void);
 

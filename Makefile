@@ -886,6 +886,14 @@ test-all:
 	@python3 tests/scripts/check_p2p_mesh_heal_before_crash.py
 	@sh tests/scripts/test_lot67_web_host.sh
 
+# Lot 154: the JavaScript engine's host tests rebuilt with a collection
+# inside running scripts every N allocations and freed blocks poisoned
+# (tests/scripts/gc_stress_js.sh). Not part of test-all (CI job
+# lot154-js-gc-stress runs it).
+.PHONY: test-gc-stress
+test-gc-stress:
+	@sh tests/scripts/gc_stress_js.sh $${GC_STRESS_N:-997}
+
 # Host unit tests rebuilt with --coverage, then one gcov line percentage.
 # Not part of test-all. CI job "coverage" runs it with COVERAGE_MIN, a floor
 # below the measured value: a drop under the floor fails the job.
@@ -1919,6 +1927,13 @@ qemu-lot152: $(OS_IMAGE) pack-initrd disk
 # helpers, transfer and abort in a page script; gzip in the shell and the
 # file explorer [Zip], with the shared chrome at 2x
 # (tests/scripts/test_qemu_lot153.py)
+# Lot 154: GC inside runs (100 000-piece concat, DecompressionStream
+# chain), chunked streamed fetch uploads, archive metadata, 2x GUI
+# (tests/scripts/test_qemu_lot154.py)
+.PHONY: qemu-lot154
+qemu-lot154: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot154.py
+
 .PHONY: qemu-lot153
 qemu-lot153: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot153.py

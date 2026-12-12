@@ -206,6 +206,8 @@ static int ta_oob(js_vm_t *vm, uint32_t o) {
     return t->x1 > bl || (t->x2 & TA_LEN_MASK) > (bl - t->x1) / esz;
 }
 
+int js_typed_oob(js_vm_t *vm, uint32_t o) { return ta_oob(vm, o); }
+
 uint32_t js_typed_len(js_vm_t *vm, uint32_t o) {
     js_obj_t *t = JOBJ(vm, o);
     if (ta_oob(vm, o)) return 0;
@@ -698,21 +700,10 @@ static jv ta_join(js_vm_t *vm, uint32_t o, uint32_t sep, int locale) {
 }
 
 /* snapshot arrays for keys() / values() / entries() */
+/* Lot 154: keys(), values() and entries() are live, as the array
+ * iterator over a typed array (no snapshot of the elements) */
 static jv ta_iter(js_vm_t *vm, uint32_t o, int what) {
-    uint32_t len = js_typed_len(vm, o), arr = js_array_new(vm, len ? len : 1u), i, it;
-    for (i = 0; arr && i < len && !vm->ctl; i++) {
-        jv x = what == 0 ? jv_int((int32_t)i) : js_typed_get(vm, o, i);
-        if (what == 2) {
-            uint32_t pair = js_array_new(vm, 2);
-            if (!pair) return jv_undef();
-            js_array_push(vm, pair, jv_int((int32_t)i));
-            js_array_push(vm, pair, js_typed_get(vm, o, i));
-            x = jv_obj(pair);
-        }
-        js_array_push(vm, arr, x);
-    }
-    if (!arr || vm->ctl) return jv_undef();
-    it = js_iter_over(vm, arr);
+    uint32_t it = js_iter_typed(vm, o, what);
     return it ? jv_obj(it) : jv_undef();
 }
 
@@ -1468,6 +1459,7 @@ int js_typed_init(js_vm_t *vm) {
         if (i == TM_VALUES) values = f;
     }
     if (values) js_define(vm, vm->p_typed, vm->sym_iterator, jv_obj(values), P_HIDDEN);
+    vm->fn_ta_values = values;
     for (i = 0; i < 4; i++) def_getter(vm, vm->p_typed, KEY(vm, ag[i]), ta_getter, (uint32_t)i, ag[i]);
     def_getter(vm, vm->p_typed, vm->sym_to_string_tag, ta_getter, 4, "[Symbol.toStringTag]");
     js_def_native(vm, tctor, "from", ta_static, 1, TK_U8);

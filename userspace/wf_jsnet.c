@@ -4,7 +4,7 @@
 #include "wf_jsnet.h"
 #include "wf_jsapi.h"
 
-static uint32_t g_p_headers, g_p_response, g_p_xhr, g_settle, g_p_request, g_fetch_sent, g_fetch_fail;
+static uint32_t g_p_headers, g_p_response, g_p_xhr, g_settle, g_p_request, g_fetch_sent, g_fetch_fail, g_up_done, g_up_fail;
 
 static int nlen(const char *s) { int n = 0; while (s[n]) n++; return n; }
 static void nlog(js_vm_t *vm, const char *s) { js_log_put(vm, s, nlen(s)); }
@@ -1093,11 +1093,147 @@ static jv fetch_fail(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) 
     return jv_undef();
 }
 
+/* ---- Lot 154 (US-031): streamed request bodies ----
+ *
+ * With the page's upload hook (wf_jspage_set_upload) a ReadableStream
+ * body is not read to its end first: the request head goes out with
+ * Transfer-Encoding: chunked, each chunk is sent as the stream gives it
+ * (js_rstream_each), the last chunk and the answer come when the stream
+ * closes. Memory stays one chunk; the body bound is WF_DOM_UPLOAD_MAX.
+ * The checks are those of net_do (request bound, http(s), same origin).
+ * An aborted signal is seen at the next chunk or at the end (the guest
+ * has no event that wakes a pending read); the connection is closed
+ * without the last chunk, so the server never takes a cut body as whole. */
+static wf_jsreq_t g_up;
+static char g_up_abs[1100], g_up_ct[96];
+
+static void up_log(js_vm_t *vm, const char *msg) {
+    nlog(vm, "warn: fetch: ");
+    nlog(vm, msg);
+    nlog(vm, ": ");
+    nlog(vm, g_up_abs[0] ? g_up_abs : "(no URL)");
+    nlog(vm, "\n");
+}
+
+static int up_begin(js_vm_t *vm, jv req) {
+    static char href[1024];
+    wf_jspage_stats_t *st = wf_jsdom_stats();
+    uint32_t us = js_to_string(vm, rq_get(vm, req, RQ_URL)), cts;
+    const char *msg = 0;
+    int i, n;
+    if (vm->ctl) return -1;
+    cts = request_ctype(vm, req);
+    n = (int)JSTR(vm, us)->len;
+    if (n >= (int)sizeof(href)) n = (int)sizeof(href) - 1;
+    for (i = 0; i < n; i++) href[i] = JSTR(vm, us)->s[i];
+    href[n] = 0;
+    g_up_abs[0] = 0;
+    if (st) st->net_requests++;
+    if (st && st->net_requests > WF_DOM_NET_REQS) {
+        msg = "request bound reached";
+        st->truncated = 1;
+    } else if (wf_jsdom_resolve(href, g_up_abs, (int)sizeof(g_up_abs)) != 0) {
+        msg = "URL refused (not http or https)";
+    } else if (!wf_jsdom_same_origin(g_up_abs)) {
+        msg = "cross-origin request refused (no CORS in the guest)";
+    } else {
+        for (i = 0; i < (int)sizeof(g_up); i++) ((char *)&g_up)[i] = 0;
+        n = (int)JSTR(vm, cts)->len;
+        if (n >= (int)sizeof(g_up_ct)) n = (int)sizeof(g_up_ct) - 1;
+        for (i = 0; i < n; i++) g_up_ct[i] = JSTR(vm, cts)->s[i];
+        g_up_ct[n] = 0;
+        g_up.url = g_up_abs;
+        g_up.method = "POST";
+        g_up.ctype = g_up_ct[0] ? g_up_ct : 0;
+        g_up.out_max = WF_DOM_NET_BYTES;
+        if (wf_jsdom_upload(WF_JSUP_BEGIN, &g_up, 0, 0) != 0) msg = "network error";
+    }
+    if (!msg) {
+        if (st) st->net_uploads++;
+        return 0;
+    }
+    if (st) st->net_failed++;
+    if (!g_up_abs[0]) {
+        for (i = 0; href[i] && i < (int)sizeof(g_up_abs) - 1; i++) g_up_abs[i] = href[i];
+        g_up_abs[i] = 0;
+    }
+    up_log(vm, msg);
+    return -1;
+}
+
+/* one chunk of the stream: ctx [promise, request] */
+static int up_chunk(js_vm_t *vm, jv ctx, const uint8_t *d, uint32_t n, jv *err) {
+    wf_jspage_stats_t *st = wf_jsdom_stats();
+    jv reason;
+    if (!jv_is_obj(ctx)) return -1;
+    if (js_api_aborted(vm, rq_get(vm, js_array_get(vm, ctx.a, 1), RQ_SIGNAL), &reason)) {
+        *err = reason;
+        return -1;
+    }
+    if (wf_jsdom_upload(WF_JSUP_CHUNK, &g_up, d, (int)n) != 0) {
+        *err = type_error(vm, "network error while sending the body");
+        return -1;
+    }
+    if (st) st->net_up_chunks++;
+    return 0;
+}
+
+/* the stream closed: the last chunk, then the answer settles the fetch */
+static jv up_done(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
+    wf_jspage_stats_t *st = wf_jsdom_stats();
+    jv reason, req;
+    uint32_t p;
+    (void)argv; (void)argc; (void)magic;
+    if (!jv_is_obj(thisv)) return jv_undef();
+    p = js_array_get(vm, thisv.a, 0).a;
+    req = js_array_get(vm, thisv.a, 1);
+    if (js_api_aborted(vm, rq_get(vm, req, RQ_SIGNAL), &reason)) {
+        wf_jsdom_upload(WF_JSUP_ABORT, &g_up, 0, 0);
+        js_promise_reject(vm, p, reason);
+        return jv_undef();
+    }
+    g_up.out_max = WF_DOM_NET_BYTES;
+    if (wf_jsdom_upload(WF_JSUP_END, &g_up, 0, 0) != 0 || g_up.truncated) {
+        if (st) st->net_failed++;
+        up_log(vm, g_up.truncated ? "answer over the 256 KiB bound" : "network error");
+        settle_later(vm, p, type_error(vm, "Failed to fetch"), 1, rq_get(vm, req, RQ_SIGNAL));
+        return jv_undef();
+    }
+    {
+        uint32_t r = response_new(vm, g_up.status, js_str_new(vm, g_up.out, g_up.len), g_up.final_url, g_up.ctype_out, 0);
+        if (r) settle_later(vm, p, jv_obj(r), 0, rq_get(vm, req, RQ_SIGNAL));
+    }
+    return jv_undef();
+}
+
+/* the stream errored, a chunk could not go out or the signal aborted:
+ * the connection closes without the last chunk */
+static jv up_fail(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
+    wf_jspage_stats_t *st = wf_jsdom_stats();
+    jv reason, e;
+    uint32_t p;
+    (void)magic;
+    if (!jv_is_obj(thisv)) return jv_undef();
+    wf_jsdom_upload(WF_JSUP_ABORT, &g_up, 0, 0);
+    p = js_array_get(vm, thisv.a, 0).a;
+    if (js_api_aborted(vm, rq_get(vm, js_array_get(vm, thisv.a, 1), RQ_SIGNAL), &reason)) {
+        up_log(vm, "the upload was aborted");
+        js_promise_reject(vm, p, reason);
+        return jv_undef();
+    }
+    if (st) st->net_failed++;
+    up_log(vm, "the streamed request body failed");
+    e = type_error(vm, "Failed to fetch");
+    if (jv_is_obj(e)) js_define_c(vm, e.a, "cause", JARG(0), P_HIDDEN);
+    js_promise_reject(vm, p, e);
+    return jv_undef();
+}
+
 /* fetch(input, init): a Request is made from the arguments first (its
  * checks reject the promise); GET and POST go to the network hook; a
- * ReadableStream body (duplex 'half') is read to its end before the
- * request goes out (the guest's hook takes a whole body, the bound of
- * js_rstream_collect applies) */
+ * ReadableStream body (duplex 'half') is sent chunk by chunk when the
+ * page has an upload hook (Lot 154), else read to its end before the
+ * request goes out (the bound of js_rstream_collect applies) */
 static jv fetch_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
     uint32_t p = js_promise_new(vm), r, m;
     jv req, reason, stream;
@@ -1124,6 +1260,26 @@ static jv fetch_fn(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magic) {
         return jv_obj(p);
     }
     stream = hidden_get(vm, req, "__s");
+    if (js_is_rstream(vm, stream) && wf_jsdom_can_upload()) {
+        uint32_t ctx = js_array_new(vm, 2), each;
+        jv onf, onr;
+        if (!ctx) return jv_undef();
+        js_array_push(vm, ctx, jv_obj(p));
+        js_array_push(vm, ctx, req);
+        if (up_begin(vm, req) != 0) {
+            if (vm->ctl) return jv_undef();
+            settle_later(vm, p, type_error(vm, "Failed to fetch"), 1, rq_get(vm, req, RQ_SIGNAL));
+            return jv_obj(p);
+        }
+        each = js_rstream_each(vm, stream, up_chunk, jv_obj(ctx), WF_DOM_UPLOAD_MAX);
+        if (!each) { wf_jsdom_upload(WF_JSUP_ABORT, &g_up, 0, 0); return jv_undef(); }
+        onf = bind2(vm, jv_obj(g_up_done), jv_obj(ctx), jv_undef());
+        JCK(vm);
+        onr = bind2(vm, jv_obj(g_up_fail), jv_obj(ctx), jv_undef());
+        JCK(vm);
+        js_promise_react(vm, each, onf, onr);
+        return jv_obj(p);
+    }
     if (js_is_rstream(vm, stream)) {
         uint32_t all = js_rstream_collect(vm, stream), ctx;
         jv onf, onr;
@@ -1396,7 +1552,9 @@ int js_net_init(js_vm_t *vm) {
         if (vm->sym_to_string_tag) js_define(vm, g_p_request, vm->sym_to_string_tag, jv_str(key(vm, "Request")), P_CONF);
         g_fetch_sent = js_native_new(vm, "sent", fetch_sent, 1, 0);
         g_fetch_fail = js_native_new(vm, "fail", fetch_fail, 1, 0);
-        if (!g_fetch_sent || !g_fetch_fail) return -1;
+        g_up_done = js_native_new(vm, "upDone", up_done, 1, 0);
+        g_up_fail = js_native_new(vm, "upFail", up_fail, 1, 0);
+        if (!g_fetch_sent || !g_fetch_fail || !g_up_done || !g_up_fail) return -1;
     }
     c = js_ctor_new(vm, "XMLHttpRequest", xhr_ctor, 0, g_p_xhr);
     if (!c) return -1;
@@ -1416,6 +1574,7 @@ int js_net_init(js_vm_t *vm) {
 /* Lot 115: the prototypes and the pending XHR task kept here (wf_jsgc.c) */
 void js_net_gc_roots(js_vm_t *vm) {
     const uint32_t r[] = { g_p_headers, g_p_response, g_p_xhr, g_settle, g_xhr_task, g_finish[0], g_finish[1], g_finish[2],
-                           g_finish[3], g_finish[4], g_finish[5], g_finish[6], g_fail, g_p_request, g_fetch_sent, g_fetch_fail };
+                           g_finish[3], g_finish[4], g_finish[5], g_finish[6], g_fail, g_p_request, g_fetch_sent, g_fetch_fail,
+                           g_up_done, g_up_fail };
     js_gc_scan(vm, r, (uint32_t)sizeof(r));
 }

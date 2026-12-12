@@ -284,6 +284,33 @@ static int sheet_get(void *ctx, const char *url, char *buf, int cap) {
     return sres.body_len;
 }
 
+/* Lot 154 (US-031): the streamed upload hook of the pass (fetch() with a
+ * ReadableStream body): one wf_upload session over the guest's network,
+ * each stream chunk sent as one HTTP chunk. Local pages (load from a
+ * directory) have no server to send to. */
+static int js_upload_hook(void *ctx, int op, wf_jsreq_t *r, const uint8_t *d, int n) {
+    static wf_fetch_result_t ures;
+    static char uerr[120];
+    int i;
+    (void)ctx;
+    if (op == WF_JSUP_BEGIN) {
+        if (g_load_dir[0]) return -1;
+        return wf_guest_upload_begin(r->url, r->method ? r->method : "POST", r->ctype, uerr, (int)sizeof(uerr));
+    }
+    if (op == WF_JSUP_CHUNK) return wf_guest_upload_chunk(d, n);
+    if (op == WF_JSUP_ABORT) { wf_guest_upload_abort(); return 0; }
+    for (i = 0; i < (int)sizeof(ures); i++) ((char *)&ures)[i] = 0;
+    if (wf_guest_upload_finish((uint8_t *)r->out, r->out_max, &ures) != 0) return -1;
+    r->status = ures.status;
+    r->len = ures.body_len;
+    r->truncated = ures.truncated;
+    for (i = 0; ures.content_type[i] && i < (int)sizeof(r->ctype_out) - 1; i++) r->ctype_out[i] = ures.content_type[i];
+    r->ctype_out[i] = 0;
+    for (i = 0; ures.url[i] && i < (int)sizeof(r->final_url) - 1; i++) r->final_url[i] = ures.url[i];
+    r->final_url[i] = 0;
+    return 0;
+}
+
 static int page_present(const wf_fetch_req_t* req, int use_css, char* src, int src_max, char* final_url, int url_max,
                         char* status, int st_max);
 
@@ -362,6 +389,7 @@ static int page_present(const wf_fetch_req_t* req, int use_css, char* src, int s
     if (!g_js_replay) wf_jspage_close();     /* Lot 114: a new page ends the live one */
     if (!g_js_replay && wf_jsweb_enabled() && is_html(&g_res, g_body, g_res.body_len)) {
         wf_jspage_set_fetch(js_fetch_hook, 0);
+        wf_jspage_set_upload(js_upload_hook, 0);
         wf_jspage_set_layout(wf_jslayout_engine, 0);    /* Lot 115: the renderer's boxes */
         g_res.body_len = wf_jsweb_page((char *)g_body, g_res.body_len, (int)sizeof(g_body), g_res.url);
         g_body[g_res.body_len] = 0;

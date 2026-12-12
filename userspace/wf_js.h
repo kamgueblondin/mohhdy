@@ -103,13 +103,30 @@ uint32_t js_steps_used(const js_vm_t *vm);
  * the last run. Host roots: the callback calls js_gc_scan on every
  * area outside the arena that holds references. */
 typedef void (*js_gc_roots_fn)(js_vm_t *vm, void *ctx);
-typedef struct { uint32_t runs, live, freed_last, freed_total, free_bytes, top, bitmap; } js_gc_stats_t;
+typedef struct {
+    uint32_t runs, live, freed_last, freed_total, free_bytes, top, bitmap;
+    uint32_t inrun_runs;        /* Lot 154: collections inside a running script */
+    uint32_t inrun_full;        /* of them: run because an allocation found the arena full */
+    uint32_t sb_appends;        /* Lot 154: in-place string appends (s += x) */
+    uint32_t sb_grows;          /* of them: a new builder block was made */
+} js_gc_stats_t;
 uint32_t js_gc(js_vm_t *vm);
 int js_gc_idle(js_vm_t *vm);
 void js_gc_scan(js_vm_t *vm, const void *p, uint32_t bytes);
 void js_gc_set_roots(js_vm_t *vm, js_gc_roots_fn fn, void *ctx);
 void js_gc_config(js_vm_t *vm, int stress, int poison, int off);
 void js_gc_stats(const js_vm_t *vm, js_gc_stats_t *st);
+/* Lot 154: collection inside a running script (js_eval, js_call_value,
+ * js_run_jobs, coroutines). The roots are those of js_gc plus the live
+ * frames of the private stack, of every running coroutine and of the
+ * stacks they were resumed from, the callee-saved registers and the
+ * host's argument array. It runs when an allocation finds the arena full
+ * (then the allocation is retried) and when `step` bytes were allocated
+ * since the last collection (0: the default, half the live size and at
+ * least 256 KiB). every > 0 also collects every `every` allocations (a
+ * stress mode for the tests). off = 1 keeps the Lot 115 behaviour. */
+void js_gc_run_config(js_vm_t *vm, uint32_t step, uint32_t every, int off);
+uint32_t js_gc_run(js_vm_t *vm);
 uint32_t js_mem_free(const js_vm_t *vm);
 int  js_run_jobs(js_vm_t *vm);
 int  js_jobs_pending(const js_vm_t *vm);

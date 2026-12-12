@@ -184,9 +184,33 @@ int wf_http_build_request_ka(const wf_url_t* u, const char* method, const char* 
         if (p >= 0) p = put(o, cap, p, "\r\nContent-Length: ");
         if (p >= 0) p = put_int(o, cap, p, body_len);
         if (p >= 0) p = put(o, cap, p, "\r\n");
+    } else if (p >= 0 && body_len == WF_HTTP_CHUNKED) {
+        /* Lot 154: a streamed body (fetch with a ReadableStream); no
+         * Content-Type line when the page gave none */
+        if (ctype && ctype[0]) {
+            p = put(o, cap, p, "Content-Type: ");
+            if (p >= 0) p = put(o, cap, p, ctype);
+            if (p >= 0) p = put(o, cap, p, "\r\n");
+        }
+        if (p >= 0) p = put(o, cap, p, "Transfer-Encoding: chunked\r\n");
     }
     if (p >= 0 && extra) p = put(o, cap, p, extra);
     if (p >= 0) p = put(o, cap, p, "\r\n");
+    return p;
+}
+
+/* Lot 154: the size line of one chunk: n in lower-case hex, then CRLF */
+int wf_http_chunk_line(int n, char* o, int cap) {
+    static const char hx[] = "0123456789abcdef";
+    char t[8];
+    int k = 0, p = 0;
+    if (n < 0) return -1;
+    do { t[k++] = hx[n & 15]; n >>= 4; } while (n && k < 8);
+    if (cap < k + 3) return -1;
+    while (k) o[p++] = t[--k];
+    o[p++] = '\r';
+    o[p++] = '\n';
+    o[p] = 0;
     return p;
 }
 

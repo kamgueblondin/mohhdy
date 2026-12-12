@@ -7,6 +7,24 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
+### Lot 154 (12 December 2026, base 1769b82, PR 313)
+
+US-031 web compatibility plus shell and GUI archives: garbage
+collection inside a running script and string builders for s += x
+(first gap of Lot 153), streaming CompressionStream and
+DecompressionStream with backpressure, live typed array iterators,
+chunked streamed fetch uploads (Transfer-Encoding: chunked, 307/308
+refused, abort cuts the body), archive metadata (RTC dates, pax and
+GNU tar headers, ZIP64, tar -tvf, unzip -l -v, gzip -l dates) and
+tar / unzip member selection, --exclude / -x, -O / -p, tar -r, -d and --delete,
+zip -d, gzip -r / -d / -c,
+and the file
+explorer's [Info] and archive browsing through the shell code.
+US-031 partial, phase3_complete=false. The 72-byte guest network
+send path is the first gap (Lot 155). /lot154/app.html
+(`make qemu-lot154`, CI job lot154-upload-archives-apps2x), host
+tests test_lot154_*.c, docs/lot154_plan.md.
+
 ### Lot 153 (6 December 2026, base d3c5b30, PR 312)
 
 US-031 web compatibility and JavaScript bundle plus shell and GUI

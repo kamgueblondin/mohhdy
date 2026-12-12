@@ -1922,13 +1922,30 @@ static uint32_t parse_statement(ps_t *p) {
     return n;
 }
 
+static uint32_t parse_all(js_vm_t *vm, ps_t *p, const char *src, int len, int as_function_body);
+
+/* Lot 154: the parser state is a static (it is large); a collection
+ * inside a run may happen while it parses (Function, eval, a page
+ * script), so the state is an extra root while the parse runs */
 uint32_t js_parse(js_vm_t *vm, const char *src, int len, int as_function_body) {
     static ps_t ps;
-    ps_t *p = &ps;
+    ps_t saved;
+    uint32_t prog;
+    int mark;
+    saved = ps;                       /* a parse may start inside another (new Function in a getter) */
+    mark = js_gc_root_push(vm, &ps, (uint32_t)sizeof(ps));
+    js_gc_root_push(vm, &saved, (uint32_t)sizeof(saved));
+    prog = parse_all(vm, &ps, src, len, as_function_body);
+    js_gc_root_pop(vm, mark);
+    ps = saved;
+    return prog;
+}
+
+static uint32_t parse_all(js_vm_t *vm, ps_t *p, const char *src, int len, int as_function_body) {
     uint32_t prog;
     list_t l = { 0, 0 };
     int i;
-    for (i = 0; i < (int)sizeof(ps); i++) ((char *)p)[i] = 0;
+    for (i = 0; i < (int)sizeof(*p); i++) ((char *)p)[i] = 0;
     p->vm = vm;
     p->s = src;
     p->len = len;
