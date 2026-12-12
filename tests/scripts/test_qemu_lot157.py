@@ -47,6 +47,17 @@ def step_shell(mon, proc):
     lw.run(mon, proc, "append /x157/t.txt beta two", "", 20)
     out = lw.run(mon, proc, "pipeupper", "piped input", 60)
     need(out, ["pipeupper: no piped input"], "a spawned reader typed alone")
+    # Lot 157: the full argv of a spawned Ring 3 ELF (kernel/exec_args.c,
+    # start.s): every argument, a quoted one kept whole, in a pipeline too
+    out = lw.run(mon, proc, "argecho one 'two words' three", "argecho end", 60)
+    need(out, ["argecho argc 4", "argv[0]=<argecho>", "argv[1]=<one>", "argv[2]=<two words>",
+               "argv[3]=<three>", "argecho end null"], "argv of a spawned program")
+    out = lw.run(mon, proc, "argecho alpha beta | tac", "argecho argc", 60)
+    need(out, ["argv[2]=<beta>", "argv[1]=<alpha>", "argecho argc 3"], "argv of a spawned pipeline stage")
+    if out.find("argv[2]=<beta>") > out.find("argecho argc 3"):
+        raise RuntimeError("argecho | tac did not reverse the lines:\n" + out[-800:])
+    out = lw.run(mon, proc, "argecho", "argecho end", 60)
+    need(out, ["argecho argc 1", "argv[0]=<argecho>", "argecho end null"], "argv with no arguments")
     out = lw.run(mon, proc, "printf 'ab\\ncd\\n' | pipeupper | tac", "AB", 90)
     in_order(out, ["pipeupper 6 bytes", "CD", "AB"], "printf | ELF | tac (captured ELF output)")
     out = lw.run(mon, proc, "printf 'one\\ntwo\\nthree\\n' | pipecount", "first one", 90)

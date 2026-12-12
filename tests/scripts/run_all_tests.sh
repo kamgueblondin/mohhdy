@@ -486,6 +486,9 @@ run_test_body() {
     if [ "$(basename "$test_file")" = "test_edid.c" ] || [ "$(basename "$test_file")" = "test_edid_cea.c" ]; then
         extra_src="$extra_src $BASE_DIR/kernel/edid.c"
     fi
+    if [ "$(basename "$test_file")" = "test_lot157_argv.c" ]; then
+        extra_src="$extra_src $BASE_DIR/kernel/exec_args.c"
+    fi
     if [ "$(basename "$test_file")" = "test_out_capture.c" ] || [ "$(basename "$test_file")" = "test_lot157_stdin.c" ]; then
         extra_src="$extra_src $BASE_DIR/kernel/out_capture.c"
     fi

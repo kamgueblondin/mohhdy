@@ -7,14 +7,18 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
-### Lot 157 (12 December 2026, base cc01637, work in progress)
+### Lot 157 (12 December 2026, base cc01637)
 
 First gap of Lot 156 closed: spawned Ring 3 ELF programs in shell
 pipelines and awk (piped standard input through SYS_STDIN_READ and
 SYS_GETS, output captured into the next stage) on the one shell path,
 and xargs on the same path.
 paste, fold, nl, uniq and tac follow coreutils; make coverage uses an
-object cache. US-031 partial, phase3_complete=false. First gap for Lot
+object cache. Spawned programs get their full argv (kernel/exec_args.c).
+POSIX ed, patch, pr, csplit and more on the shared path. The browser
+lays out and keeps POST search answers, follows links from the console
+and searches a wiki on its own wiki (live DuckDuckGo Lite and
+Wikipedia verified). US-031 partial, phase3_complete=false. First gap for Lot
 158: streaming kernel pipes between spawned stages. (make qemu-lot157,
 CI job lot157-elf-pipes), host test test_lot157_stdin.c,
 docs/lot157_plan.md.

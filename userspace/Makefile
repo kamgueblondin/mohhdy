@@ -16,6 +16,8 @@ PROGRAMS += outflood
 PROGRAMS += ifcrogue
 # Lot 157: test-only programs that read a piped standard input
 PROGRAMS += pipeupper pipecount
+# Lot 157: test-only program that prints the argv the kernel gave it
+PROGRAMS += argecho
 USER_HEADERS = shell_util.h webeng.h dosemu.h cicd.h webrt.h grpcwire.h promptmessage.h ../include/os_syscalls.h ../include/os_vfs_service.h ../include/os_ipc_deferred.h mohhdy_osui_bridge.h osui_runtime.h osui_gui.h osui_panes.h osui_ide.h fsops.h shell_gzip.h shell_text.h shell_find.h shell_calc.h shell_sed.h shell_more.h shell_awk.h shell_awknum.h shell_split.h shell_sum.h shell_pipe.h shell_xargs.h shell_script.h shell_posix.h shell_lines.h shell_edit.h shell_bc.h shell_tar.h shell_zip.h wf_deflate.h osui_files.h osui_app.h osui_tools.h osui_form.h osui_gui_apps.inc p2p.h shell_p2p.h shell_grpc.h collab.h prod.h csig.h
 # Tranche 4: Ring 3 ATA driver + proofs.
 PROGRAMS += atadriver ataclient atarogue
@@ -240,6 +242,10 @@ ifcrogue: ifcrogue.o net_ifcfg.o start.o
 
 outflood: outflood.o start.o
 	@echo "Linking outflood..."
+	$(LD) -m elf_i386 $(LDFLAGS) -o $@ $^
+
+argecho: argecho.o start.o
+	@echo "Linking argecho..."
 	$(LD) -m elf_i386 $(LDFLAGS) -o $@ $^
 
 pipeupper: pipeupper.o start.o

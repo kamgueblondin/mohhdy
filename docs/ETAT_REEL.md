@@ -8,7 +8,7 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
-## Lot 157 (spawned ELF programs in pipelines and awk; base cc01637, work in progress)
+## Lot 157 (spawned ELF programs in pipelines and awk, full argv, browser search; base cc01637)
 
 - Spawned Ring 3 ELF programs (initrd) now sit in shell pipelines and
   in awk (cmd | getline, print | cmd, system()): they read the stage
@@ -25,9 +25,20 @@
   -s -b), checked against coreutils 9. make coverage compiles each
   shared source once per flag set (build/objcache) and starts the
   longest tests first (the Lot 156 job timed out at 15m16s).
+- Spawned programs get their full argv (kernel/exec_args.c, start.s:
+  16 strings, 255 bytes each, 1024 in all), test_lot157_argv.c and
+  argecho in QEMU, pipelines included.
+- POSIX ed, patch, pr and csplit; grep, head, tail, sort and wc; fmt,
+  shuf, sum, hexdump, basenc, look, truncate, dd and yes; scripting on
+  the shared path.
+- Browser: web-links, web-follow, web-back / web-forward on the GUI
+  history; the POST answer of a search form is laid out (form-weighted
+  sections) and kept in history; a wiki search form queries its own
+  wiki. Verified live on lite.duckduckgo.com (search, links, a real
+  result opened, back) and en.wikipedia.org (search opens the article).
 - Partial: the stage input is the whole previous output (16 KiB), not a
-  stream; argv carries one word. The 8000-line target of Lot 157 is not
-  reached yet. US-031 partial, phase3_complete=false.
+  stream; live Google stops at its enablejs wall. US-031 partial,
+  phase3_complete=false.
 - First gap for Lot 158: streaming kernel pipes between spawned stages.
   Details: docs/lot157_plan.md.
 

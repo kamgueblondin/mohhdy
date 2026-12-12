@@ -12,6 +12,9 @@
 #define SYS_YIELD    4
 #define SYS_GETS     5
 #define SYS_EXEC     6
+/* Lot 157: SYS_EXEC / SYS_SPAWN refuse an argv over the bounds of
+ * kernel/exec_args.h (16 strings, 255 bytes each, 1024 in all) */
+#define OS_EXEC_ARGS_TOO_BIG (-230)
 #define SYS_SPAWN    7
 #define SYS_LISTDIR  8
 #define SYS_READFILE 9

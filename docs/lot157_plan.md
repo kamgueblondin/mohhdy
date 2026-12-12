@@ -1,10 +1,9 @@
-# Lot 157 plan (work in progress)
+# Lot 157 plan
 
 Base: origin/main cc01637 (merge of PR 315, Lot 156 up to dfda240).
-Branch: cursor/lot157-big-bundle. Status: IN PROGRESS. Only the first
-gap below and the folded post-merge work of Lot 156 are done; the
-target of 8000+ strict hand-written lines is NOT reached yet, so no PR
-is opened. US-031 partial, phase3_complete=false.
+Branch: cursor/lot157-big-bundle. Status: sections 1 to 6, 8, 9 and 11
+done; section 7 (live Google) partial. US-031 partial,
+phase3_complete=false.
 
 ## 1. Spawned Ring 3 ELF programs in pipelines and awk (first gap of Lot 156) - done
 
@@ -233,26 +232,73 @@ QEMU (1x): printf | ed FILE, pr -t -n, csplit -f, printf | patch FILE.
   (GET), web-read of the results, web-links, web-follow of result 2,
   web-read of the page, web-back to the results, the POST form, and the
   server log of the three requests. No Internet in CI.
-- Live (manual, tests/scripts/lot157_live_search.py, LOT157_LIVE=1):
-  lite.duckduckgo.com: page, typed query, POST submit and 10 real results
-  rendered with their links (after the User-Agent change); one glyph of
-  a result title shows as a replacement box. Gap: on that live results
-  page (a table layout) web-links finds 0 links and web-back has no
-  entry after the POST result, while the local engine passes both at 1x
-  and 2x; a click on a live result was therefore not verified. en.wikipedia.org: the page
-  and its forms load; the search form is answered through the Lot 85
-  wiki-form path, which asks the fr.wikipedia.org API whatever the page
-  language: a real gap (the HTML result page of index.php?search= works
-  without JavaScript today). Google: section 7 (enablejs wall).
+- Live (manual, tests/scripts/lot157_live_search.py, LOT157_LIVE=1,
+  2026-12-12, QEMU user-mode networking):
+  - lite.duckduckgo.com: page, typed query "mohhdy os", POST submit, 10
+    real results; web-links lists the 6 links of the first section
+    (the other 4 are in section 2, web-section next); web-follow 1 opened
+    the real Instagram result (redirected to its login page, 200);
+    web-back printed "osui web form result kept" and showed the POST
+    answer again with its 6 links, without sending the form twice.
+  - en.wikipedia.org/wiki/Special:Search: forms found (field 0
+    name=search), web-input 0 Mauritius, web-submit 0 fetched
+    https://en.wikipedia.org/wiki/Mauritius (200, the exact title opens
+    the article as the real form does) from the page's own wiki.
+  - Google: section 7 (enablejs wall).
+- Root causes fixed after the first live run:
+  - "links in tables, no history after a POST": the reduced DuckDuckGo
+    answer (its table rows become paragraphs) was ONE section, because
+    wf_section_index counted each form placeholder as one node while the
+    region select alone writes some sixty engine nodes; the section went
+    over WE_MAX_NODES (160), we_parse returned -3, nothing was laid out,
+    so no links and no history entry. wf_section_index_ex now weighs
+    each placeholder by the nodes of its control HTML (shell_fetch.c
+    uses it). web_submit says "osui web form render error rc=N" if a
+    render still fails.
+  - POST answers in history: web_submit and the form2 path push through
+    web_hist_push and keep the submitted answer (bounded by
+    OSUI_WEB_SRC_MAX, one entry) with its history slot; web-back and
+    web-forward show it again instead of a GET of the POST address (a
+    search engine answers that with its home page).
+  - Wikipedia search form: wf_wiki_search_url builds
+    SCHEME://HOST[:PORT]/w/index.php?search=Q&title=Special%3ASearch for
+    the host of the page's own form; the fixed fr.wikipedia.org API path
+    is only the fallback when the address cannot be built.
+- Tests: test_lot157_section.c (74 checks: the DuckDuckGo Lite shape in
+  table rows, every section parses, 10 links, the old count still fails,
+  wf_wiki_search_url and routes). make qemu-lot157 at 1x and 2x: the
+  local POST answer has the same shape (30-option select, 10 results in
+  table rows, a Next Page form of hidden fields); web-links, web-follow,
+  web-back ("form result kept", links again), web-forward, and the
+  server log proves the POST was sent once.
+
+## 11. Full argv for spawned Ring 3 ELF programs - done
+
+- kernel/exec_args.c: exec_args_copy reads the caller's NULL-terminated
+  argv (at most 16 strings, 255 bytes each, 1024 bytes in all; over the
+  bounds SYS_EXEC / SYS_SPAWN return OS_EXEC_ARGS_TOO_BIG and the child
+  never runs); exec_args_pack lays the strings at the top of the child's
+  user stack, the pointer array (argv[argc] = 0) below on a 4-byte
+  boundary and ESP 16-byte aligned below it (pushes never reach the
+  block; the old single string at top - 512 could be overwritten by the
+  stack).
+- The child starts with ECX = argc, EDX = argv, ESI = "ARGV" magic and
+  EBX = argv[1] (else argv[0]) as before. userspace/start.s calls
+  main(argc, argv) with them when ESI holds the magic, and keeps the old
+  two-slot argv otherwise (the boot shell, workers).
+- The shell already passes command and arguments (quoted words kept
+  whole) on the one shared path, pipelines included.
+- Tests: tests/unit/kernel/test_lot157_argv.c (132 checks: layout read
+  back as the child sees it, alignment, bounds, empty strings, too small
+  block); make qemu-lot157 runs argecho (test initrd only) with
+  argecho one 'two words' three, argecho alpha beta | tac, and argecho
+  alone.
 
 ## 10. Not done yet in Lot 157
 
-- The target of 8000+ strict hand-written lines.
-- Multi-argument argv for spawned ELF programs.
-- web-links on table laid out pages (live DuckDuckGo lite) and a history
-  entry for POST results.
-- wiki-form: use the page's own wiki (and its HTML results) instead of
-  the fr.wikipedia.org API.
+- Live Google search (section 7, enablejs wall).
+- Streaming pipes between spawned stages (each stage still gets the
+  whole previous output, 16 KiB).
 
 ## First gap for Lot 158
 
@@ -261,4 +307,4 @@ output (16 KiB) to the next. Lot 158 should run the stages of a
 pipeline that are spawned programs at the same time with a bounded
 kernel pipe between them (blocking reads and writes, end of file when
 the writer exits), so yes | head and long outputs work without the
-16 KiB cut, and give spawned programs a full argv.
+16 KiB cut.
