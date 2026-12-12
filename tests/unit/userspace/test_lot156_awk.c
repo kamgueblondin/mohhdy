@@ -393,8 +393,13 @@ static void test_cmd_pipes_vs_mawk(void) {
     /* bounds and errors */
     TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { system(\"\") }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
     TEST_ASSERT_EQUAL_STRING("commande vide", g_msg);
+    /* print | cmd exists now (test_print_pipes_vs_mawk); without a pipe
+     * runner it is a run-time error instead of the former syntax error */
+    shawk_set_pipe(0);
     TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { print \"x\" | \"cat\" }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
-    TEST_ASSERT_EQUAL_STRING("| : getline attendu (print | commande non disponible)", g_msg);
+    TEST_ASSERT_EQUAL_STRING("print | commande non disponible ici", g_msg);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { x = 1 | 2 }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("| : getline attendu", g_msg);
     {
         char prog[400];
         int i, len = snprintf(prog, sizeof(prog), "BEGIN { system(\"echo ");
@@ -406,6 +411,73 @@ static void test_cmd_pipes_vs_mawk(void) {
     shawk_set_cmd(0);
     TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { \"echo x\" | getline }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
     TEST_ASSERT_EQUAL_STRING("commandes externes non disponibles ici", g_msg);
+}
+
+/* Lot 156: print | cmd through a fake runner that knows cat, sort,
+ * sort -r and tac (outputs: mawk 1.3.4 with the real commands; only
+ * cases whose order does not depend on stdio buffering) */
+static int g_npipe;
+static char g_pl[64][128];
+static int line_cmp(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+static int fake_pipe(const char *cmd, const char *in, int n, char *out, int cap) {
+    int nl = 0, i, k = 0, len = 0, rev = 0;
+    g_npipe++;
+    for (i = 0; i < n && nl < 64; i++) {
+        if (in[i] == '\n') { g_pl[nl++][k] = 0; k = 0; continue; }
+        if (k < 127) g_pl[nl][k++] = in[i];
+    }
+    if (!strcmp(cmd, "sort") || !strcmp(cmd, "sort -r")) {
+        int a, b;
+        for (a = 0; a < nl; a++) for (b = a + 1; b < nl; b++) {
+            int c = line_cmp(g_pl[a], g_pl[b]);
+            if (cmd[4] ? c < 0 : c > 0) { char t[128]; strcpy(t, g_pl[a]); strcpy(g_pl[a], g_pl[b]); strcpy(g_pl[b], t); }
+        }
+    } else if (!strcmp(cmd, "tac")) rev = 1;
+    else if (strcmp(cmd, "cat")) { snprintf(out, cap, "?\n"); return 127; }
+    out[0] = 0;
+    for (i = 0; i < nl; i++) len += snprintf(out + len, cap - len, "%s\n", g_pl[rev ? nl - 1 - i : i]);
+    return 0;
+}
+
+static const cmdcase_t k_ppipes[] = {
+    { "{ print $2 | \"sort\" } END { close(\"sort\"); print \"after\" }", "25\n30\n35\nafter\n" },
+    { "BEGIN { print \"b\" | \"cat\"; print \"a\" | \"cat\"; r = close(\"cat\"); print \"rc\", r; print close(\"cat\") }", "b\na\nrc 0\n-1\n" },
+    { "BEGIN { printf \"%s\\n\", \"z\" | \"cat\"; print (\"y\") | \"cat\" }", "z\ny\n" },
+    { "{ print $1 | \"sort -r\" }", "carol\nbob\nalice\n" },
+    { "{ print $1 | \"tac\"; n++ } END { close(\"tac\"); print n }", "carol\nbob\nalice\n3\n" },
+    { "{ c = \"so\" \"rt\"; print length($1) | c }", "3\n5\n5\n" },
+};
+
+static void test_print_pipes_vs_mawk(void) {
+    unsigned k;
+    shawk_set_pipe(fake_pipe);
+    for (k = 0; k < sizeof(k_ppipes) / sizeof(k_ppipes[0]); k++) {
+        const char *in = "alice 30\nbob 25\ncarol 35\n";
+        int rc = shawk_exec(k_ppipes[k].prog, 0, in, (int)strlen(in), g_res, sizeof(g_res), &g_msg);
+        if (rc != 0 || strcmp(g_res, k_ppipes[k].want)) printf("ppipe %u: rc %d got [%s] %s\n", k, rc, g_res, g_msg ? g_msg : "");
+        TEST_ASSERT_EQUAL(0, rc);
+        TEST_ASSERT_EQUAL_STRING(k_ppipes[k].want, g_res);
+    }
+    /* one run of the command per close (or exit) */
+    g_npipe = 0;
+    TEST_ASSERT_EQUAL(0, shawk_exec("BEGIN { for (i = 0; i < 5; i++) print i | \"cat\" }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("0\n1\n2\n3\n4\n", g_res);
+    TEST_ASSERT_EQUAL(1, g_npipe);
+    /* a pipe and a file of the same name are two outputs; the file is
+     * kept for shawk_out_file, the pipe is not a file */
+    {
+        const char *name, *data;
+        int len, app;
+        TEST_ASSERT_EQUAL(0, shawk_exec("BEGIN { print \"p\" | \"cat\"; print \"f\" > \"cat\" }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+        TEST_ASSERT_EQUAL_STRING("p\n", g_res);
+        TEST_ASSERT_EQUAL(0, shawk_out_file(0, &name, &data, &len, &app));
+        TEST_ASSERT_EQUAL(1, shawk_out_file(1, &name, &data, &len, &app));
+        TEST_ASSERT_EQUAL_STRING("cat", name);
+    }
+    /* an unknown command gives its own output and status */
+    TEST_ASSERT_EQUAL(0, shawk_exec("BEGIN { print 1 | \"nope\"; print close(\"nope\") }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("?\n127\n", g_res);
+    shawk_set_pipe(0);
 }
 
 static void test_io_bounds_and_errors(void) {
@@ -613,6 +685,7 @@ int main(void) {
     RUN_TEST(test_io_vs_mawk);
     RUN_TEST(test_io_bounds_and_errors);
     RUN_TEST(test_cmd_pipes_vs_mawk);
+    RUN_TEST(test_print_pipes_vs_mawk);
     RUN_TEST(test_float_vs_mawk);
     RUN_TEST(test_float_extras);
     RUN_TEST(test_array_params_vs_mawk);

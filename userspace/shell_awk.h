@@ -72,5 +72,9 @@ void shawk_set_io(const fsops_io_t *io, const char *cwd);
  * cmd | getline and system() use it; 0 (the default) makes them errors. */
 typedef int (*shawk_cmd_fn)(const char *cmd, char *out, int cap);
 void shawk_set_cmd(shawk_cmd_fn fn);
+/* Lot 156: runs cmd with in (n bytes) as its standard input, output into
+ * out as above; print | cmd uses it (0: print | cmd is an error) */
+typedef int (*shawk_pipe_fn)(const char *cmd, const char *in, int n, char *out, int cap);
+void shawk_set_pipe(shawk_pipe_fn fn);
 
 #endif

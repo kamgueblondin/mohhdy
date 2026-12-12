@@ -609,8 +609,16 @@ static int p_concat(int no_gt) {
 static int p_pipe_getline(int x, int no_gt) {
     while (x >= 0 && TK == T_PIPE) {
         int g;
+        const char *save = g_L.p;
+        tok_t st = g_L.tok;
+        int pv = g_L.prev_value;
         lex_next(&g_L);
-        if (TK != T_GETLINE) { g_L.err = "| : getline attendu (print | commande non disponible)"; return -1; }
+        if (TK != T_GETLINE) {
+            /* print ... | cmd: the | belongs to the print statement */
+            if (no_gt) { g_L.p = save; g_L.tok = st; g_L.prev_value = pv; return x; }
+            g_L.err = "| : getline attendu";
+            return -1;
+        }
         g = nnew(N_GETLINE); if (g < 0) return -1;
         g_n[g].c = x;
         lex_next(&g_L);
@@ -779,7 +787,7 @@ static int p_stmt(void) {
                     if (!depth) {
                         lex_next(&g_L);
                         ok = TK == T_SEMI || TK == T_NL || TK == T_RBRACE || TK == T_EOF || TK == T_GT ||
-                             TK == T_APPEND;
+                             TK == T_APPEND || TK == T_PIPE;
                         break;
                     }
                     depth--;
@@ -789,7 +797,7 @@ static int p_stmt(void) {
             g_L.p = save; g_L.tok = st; g_L.prev_value = pv; g_nn = nn; g_L.err = 0;
             if (ok) { lex_next(&g_L); paren = 1; }
         }
-        if (TK != T_SEMI && TK != T_NL && TK != T_RBRACE && TK != T_EOF && TK != T_GT && TK != T_APPEND &&
+        if (TK != T_SEMI && TK != T_NL && TK != T_RBRACE && TK != T_EOF && TK != T_GT && TK != T_APPEND && TK != T_PIPE &&
             !(paren && TK == T_RPAREN)) {
             for (;;) {
                 int e = p_ternary(!paren);
@@ -801,11 +809,12 @@ static int p_stmt(void) {
         }
         if (paren && expect(T_RPAREN) < 0) return -1;
         if (k == N_PRINTF && g_n[x].a < 0) { g_L.err = "printf sans format"; return -1; }
-        if (TK == T_GT || TK == T_APPEND) {
+        if (TK == T_GT || TK == T_APPEND || TK == T_PIPE) {
             /* Lot 156: print > "file" (truncated at its first use in the
-             * run) and print >> "file" (appended) */
+             * run), print >> "file" (appended) and print | "cmd" (the
+             * text goes to cmd as its standard input at close or exit) */
             int f;
-            g_n[x].op = TK == T_GT ? 1 : 2;
+            g_n[x].op = TK == T_GT ? 1 : TK == T_APPEND ? 2 : 3;
             lex_next(&g_L);
             f = p_primary(1);
             if (f < 0) return -1;
@@ -1032,6 +1041,7 @@ static int g_nf;
 static char g_fsep;
 static long g_steps;
 static int close_name(const char *name);
+static int run_pipe(int i);
 static int run_cmd(const char *cmd, char *buf, int cap);
 static uint32_t g_rand, g_seed;     /* Lot 156: rand() state and the srand() seed */
 static const char *conv_fmt(void) { return g_var[4].isnum ? "%.6g" : g_var[4].str; }
@@ -1043,7 +1053,7 @@ static ob_t g_ob;
 /* Lot 156: output files of print > / >>, kept in memory during the run
  * and written by shawk_run through the shell's file operations at the
  * end (shawk_exec alone keeps them for shawk_out_file). */
-typedef struct { int used, append; char name[SHAWK_FNAME_MAX]; int len; char buf[SHAWK_FILE_OUT]; } rfile_t;
+typedef struct { int used, append, pipe; char name[SHAWK_FNAME_MAX]; int len; char buf[SHAWK_FILE_OUT]; } rfile_t;
 static rfile_t g_rf[SHAWK_FILES_MAX];
 static int g_redir = -1;
 
@@ -1685,6 +1695,33 @@ static int g_pc_len = -1, g_pc_pos, g_pc_rc;
 
 void shawk_set_cmd(shawk_cmd_fn fn) { g_cmd = fn; }
 
+/* Lot 156: print | cmd. The text printed to cmd is kept in its slot and
+ * given to cmd as standard input at close(cmd) or at the end of the run;
+ * what cmd prints joins the awk output there. */
+static shawk_pipe_fn g_pipefn;
+void shawk_set_pipe(shawk_pipe_fn fn) { g_pipefn = fn; }
+
+static int run_pipe(int i) {
+    static char pout[SHAWK_PIPE_MAX + 1];
+    int rc, save = g_redir;
+    g_rf[i].used = 0;
+    if (g_redir == i) g_redir = -1;
+    if (!g_pipefn) { g_rerr = "print | commande non disponible ici"; return -1; }
+    pout[0] = 0;
+    g_rf[i].buf[g_rf[i].len] = 0;
+    rc = g_pipefn(g_rf[i].name, g_rf[i].buf, g_rf[i].len, pout, (int)sizeof(pout));
+    pout[sizeof(pout) - 1] = 0;
+    g_redir = -1;
+    oput(pout);
+    g_redir = save == i ? -1 : save;
+    return rc;
+}
+
+static void run_pipes_left(void) {
+    int i;
+    for (i = 0; i < SHAWK_FILES_MAX && !g_rerr; i++) if (g_rf[i].used && g_rf[i].pipe) (void)run_pipe(i);
+}
+
 /* runs cmd into buf (cap bytes); its exit status, or -1 with g_rerr */
 static int run_cmd(const char *cmd, char *buf, int cap) {
     int rc;
@@ -1763,9 +1800,12 @@ static int redir_slot(int x, int mode) {
     if (!ak_strcmp(name, "/dev/stdout") || !ak_strcmp(name, "-")) return -1;
     if (!name[0]) { g_rerr = "redirection vers un nom vide"; return -2; }
     if (ak_strlen(name) >= SHAWK_FNAME_MAX) { g_rerr = "nom de fichier de sortie trop long"; return -2; }
-    for (i = 0; i < SHAWK_FILES_MAX; i++) if (g_rf[i].used && !ak_strcmp(g_rf[i].name, name)) return i;
+    for (i = 0; i < SHAWK_FILES_MAX; i++)
+        if (g_rf[i].used && g_rf[i].pipe == (mode == 3) && !ak_strcmp(g_rf[i].name, name)) return i;
+    if (mode == 3 && ak_strlen(name) >= SHAWK_CMD_MAX) { g_rerr = "commande trop longue"; return -2; }
     for (i = 0; i < SHAWK_FILES_MAX; i++) if (!g_rf[i].used) {
         g_rf[i].used = 1;
+        g_rf[i].pipe = mode == 3;
         g_rf[i].append = mode == 2;
         g_rf[i].len = 0;
         g_rf[i].buf[0] = 0;
@@ -1930,7 +1970,7 @@ int shawk_exec(const char *prog, char fs, const char *in, int n, char *out, int 
     g_gf_len = -1; g_gf_name[0] = 0;
     g_pc_len = -1; g_pc_name[0] = 0;
     g_redir = -1;
-    for (i = 0; i < SHAWK_FILES_MAX; i++) g_rf[i].used = 0;
+    for (i = 0; i < SHAWK_FILES_MAX; i++) { g_rf[i].used = 0; g_rf[i].pipe = 0; }
     g_ob.p = out; g_ob.cap = cap; g_ob.len = 0; g_ob.over = 0;
     if (cap > 0) out[0] = 0;
     if (parse_program(prog) < 0) { *msg = g_L.err ? g_L.err : E_SYN; return -1; }
@@ -1957,13 +1997,14 @@ int shawk_exec(const char *prog, char fs, const char *in, int n, char *out, int 
         }
         if (!g_rerr) { g_exit = 0; run_rules(2); }
     }
+    run_pipes_left();
     if (g_rerr) { *msg = g_rerr; return -1; }
     if (g_ob.over) { *msg = "sortie trop longue"; return -1; }
     return g_exit_code;
 }
 
 int shawk_out_file(int i, const char **name, const char **data, int *len, int *append) {
-    if (i < 0 || i >= SHAWK_FILES_MAX || !g_rf[i].used) return 0;
+    if (i < 0 || i >= SHAWK_FILES_MAX || !g_rf[i].used || g_rf[i].pipe) return 0;
     *name = g_rf[i].name;
     *data = g_rf[i].buf;
     *len = g_rf[i].len;
@@ -2003,7 +2044,7 @@ static int flush_one(const fsops_io_t *io, const char *cwd, int i, char *m, int 
 static int flush_files(const fsops_io_t *io, const char *cwd, char *m, int mmax) {
     int i;
     for (i = 0; i < SHAWK_FILES_MAX; i++)
-        if (g_rf[i].used && flush_one(io, cwd, i, m, mmax) < 0) return -1;
+        if (g_rf[i].used && !g_rf[i].pipe && flush_one(io, cwd, i, m, mmax) < 0) return -1;
     return 0;
 }
 
@@ -2027,6 +2068,7 @@ static int close_name(const char *name) {
     }
     for (i = 0; i < SHAWK_FILES_MAX; i++) {
         if (!g_rf[i].used || ak_strcmp(g_rf[i].name, name)) continue;
+        if (g_rf[i].pipe) { r = run_pipe(i); continue; }
         if (!g_io) return -1;
         if (flush_one(g_io, g_cwd, i, g_close_msg, (int)sizeof(g_close_msg)) < 0) {
             g_rerr = g_close_msg + 5;          /* without the "awk: " prefix */

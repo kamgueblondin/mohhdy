@@ -44,6 +44,18 @@ ROOT = g.ROOT
 SRV_LOG = os.path.join(g.LOG_DIR, "lot156-web-server.log")
 need, refuse = l88.need, l88.refuse
 
+
+def in_order(text, want, what):
+    """every item present, each after the one before (lines of a pipeline)"""
+    at = text.rfind(want[0])
+    if at < 0:
+        raise RuntimeError("%s: missing %r in %r" % (what, want[0], text[-900:]))
+    for w in want[1:]:
+        nxt = text.find(w, at + 1)
+        if nxt < 0:
+            raise RuntimeError("%s: %r not after %r in %r" % (what, w, want[0], text[-900:]))
+        at = nxt
+
 WANT_PAGE = ("js156 keys 200000 sum 19999900000 | json 12497500 | live 1000 | sri ok bad TypeError none ok | "
              "redir error TypeError manual opaqueredirect 0 follow true 200 end156")
 
@@ -117,6 +129,15 @@ def step_shell(mon, proc):
     out = lw.run(mon, proc, "awk 'BEGIN { \"echo q1 q2\" | getline; print \"got \" $2; r = system(\"echo sys1\"); print \"rc \" r }'",
                  "rc ", 120)
     need(out, ["got q2", "sys1", "rc 0"], "awk cmd | getline and system() through the shell")
+    # Lot 156: pipelines on the shared shell path, tee, awk print | cmd
+    out = lw.run(mon, proc, "awk '{ print $1 }' /x156/t.txt | tr a-z A-Z | tee /x156/up.txt | tac", "ALPHA", 120)
+    in_order(out, ["GAMMA", "BETA", "ALPHA"], "pipeline awk | tr | tee | tac")
+    out = lw.run(mon, proc, "awk '{ printf \"%s,\", $0 }' /x156/up.txt", "ALPHA,", 60)
+    need(out, ["ALPHA,BETA,GAMMA,"], "tee wrote the file")
+    out = lw.run(mon, proc, "awk '{ print $2 | \"tac\" } END { close(\"tac\"); print \"n=\" NR }' /x156/t.txt", "n=", 120)
+    in_order(out, ["30", "20", "10", "n=3"], "awk print | cmd and close(cmd)")
+    out = lw.run(mon, proc, "cat /x156/n.txt | md5sum", "dacc7f5e", 60)
+    need(out, ["dacc7f5e49b08dfd8dc38e1ee3238723  /dev/stdin"], "cat | md5sum")
     out = lw.run(mon, proc, "printf '%.2f|%e|' 3.14159 1234.5", "3.14|", 60)
     need(out, ["3.14|1.234500e+03|"], "shell printf %f %e")
     out = lw.run(mon, proc, "printf '%s=%d|%s' Key 42 'a b'", "Key=", 60)

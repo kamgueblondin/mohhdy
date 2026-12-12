@@ -239,6 +239,10 @@ run_test_body() {
         extra_src="$extra_src $BASE_DIR/userspace/shell_split.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
+    if [ "$(basename "$test_file")" = "test_lot156_pipe.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_pipe.c $BASE_DIR/userspace/shell_util.c $BASE_DIR/userspace/fsops.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
     if [ "$(basename "$test_file")" = "test_lot156_sum.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_sum.c $BASE_DIR/userspace/wf_sha512.c $BASE_DIR/kernel/sha256.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"

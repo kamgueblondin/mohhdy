@@ -14,7 +14,7 @@
 #define MOHHDY_OSUI_PYTHON_FACADE 0
 #define MOHHDY_OSUI_LLM_KIND "stub_echo"
 #define MOHHDY_SHELL_PROMPT "MOHHDY>"
-#define MOHHDY_SHELL_COMMAND_COUNT 550
+#define MOHHDY_SHELL_COMMAND_COUNT 551
 
 static const char * const mohhdy_shell_commands[] = {
     "[",
@@ -476,6 +476,7 @@ static const char * const mohhdy_shell_commands[] = {
     "task-resume",
     "task-summary",
     "task-suspend",
+    "tee",
     "term-dump",
     "test",
     "text-size",
