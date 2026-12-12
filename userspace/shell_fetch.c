@@ -2,6 +2,7 @@
  * /browser network loader (see shell_fetch.h). Real network: DNS over TCP,
  * TCP through the networker, TLS 1.2 with certificate checks against the
  * root store in /etc/ca-roots.pem. Offline pages in /web stay local files. */
+#include "wf_compat.h"
 #include "shell_fetch.h"
 #include "shell_desk.h"
 #include "wf_blocks.h"
@@ -218,6 +219,17 @@ int shell_fetch_line(const char* line) {
             static char tu[sizeof(st.title) * 3 + 1];
             wf_display_to_utf8(st.title, (int)sizeof(st.title), tu, (int)sizeof(tu));
             print_string("fetch title "); print_string(tu); print_string("\n");
+        }
+        /* Lot 157: name the wall in front of the content (Lot 87 scan),
+         * as live https://www.google.com/search answers an enablejs page */
+        {
+            static wf_compat_t cp;
+            static char adv[200];
+            wf_compat_scan_ex((const char*)g_body, g_res.body_len, g_res.status, &cp);
+            if (cp.wall_kind != WF_WALL_NONE) {
+                print_string("fetch wall "); print_string(wf_compat_wall_name(cp.wall_kind)); print_string("\n");
+                if (wf_compat_advice(&cp, adv, (int)sizeof(adv)) > 0) { print_string("fetch advice "); print_string(adv); print_string("\n"); }
+            }
         }
         if (st.charset != WF_CS_UTF8) { print_string("fetch charset "); print_string(wf_charset_name(st.charset)); print_string("\n"); }
         (void)wf_html_text_display(reduced, st.out_bytes, g_text, max_show + 1 < (int)sizeof(g_text) ? max_show + 1 : (int)sizeof(g_text));
