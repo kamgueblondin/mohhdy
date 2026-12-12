@@ -160,7 +160,8 @@ void net_relay_drop_owner(void) {
 int net_relay_bulk_stage(int32_t caller_pid, const uint8_t* data, uint32_t length) {
     uint32_t i;
     if (g_state != NET_RELAY_SENT || caller_pid <= 0 || caller_pid != g_owner ||
-        length > OS_NET_RELAY_RING_MAX || (length > 0U && !data)) return -1;
+        length > (g_op == SYS_SOCKET_SEND ? OS_NET_RELAY_RING_MAX : OS_NET_RELAY_BULK_MAX) ||
+        (length > 0U && !data)) return -1;
     for (i = 0U; i < length; i++) g_bulk_in[i] = data[i];
     g_bulk_in_length = length;
     return 0;
@@ -178,7 +179,8 @@ int net_relay_bulk_fetch(int32_t worker_pid, uint32_t job_id, uint8_t* out, uint
 int net_relay_bulk_put(int32_t worker_pid, uint32_t job_id, const uint8_t* data, uint32_t length) {
     uint32_t i;
     if (g_state != NET_RELAY_SENT || worker_pid <= 0 || worker_pid != g_worker ||
-        job_id == 0U || job_id != g_job_id || length > OS_NET_RELAY_RING_MAX ||
+        job_id == 0U || job_id != g_job_id ||
+        length > (g_op == SYS_SOCKET_RECEIVE ? OS_NET_RELAY_RING_MAX : OS_NET_RELAY_BULK_MAX) ||
         (length > 0U && !data)) return -1;
     for (i = 0U; i < length; i++) g_bulk_out[i] = data[i];
     g_bulk_out_length = length;

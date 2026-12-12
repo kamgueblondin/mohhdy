@@ -4,7 +4,7 @@
 1. Relay ring (first gap of Lot 154): with "web-js on",
    /lot155/app.html (tests/fixtures/lot155/app.html, served by
    scripts/lot67_web_server.py) streams 3 MiB to the server in 48
-   chunks of 64 KiB and downloads 768 KiB. The guest now hands the
+   chunks of 64 KiB and downloads 240 KiB. The guest now hands the
    Ring 3 network service up to 8 KiB per SYS_SOCKET_SEND (copied once
    into the kernel relay ring, cut into 1460-byte segments by the
    worker) and receives up to 4 KiB per SYS_SOCKET_RECEIVE. The server
@@ -39,7 +39,7 @@ lw.ALIASES.update({"(": "shift-9", ")": "shift-0", "[": "bracket_left", "]": "br
                    "'": "apostrophe", ">": "shift-dot", "+": "shift-equal", "!": "shift-1"})
 lw.ALIASES.update({"\\": "backslash", "*": "shift-8", "{": "shift-bracket_left", "}": "shift-bracket_right"})
 
-WANT_PAGE = "js155 up3m count155 48 3145728 true fast true | down 786432 21409 fast true"
+WANT_PAGE = "js155 up3m count155 48 3145728 true fast true | down 245760 19754 fast true"
 UPLOAD_LIMIT_S = 60.0
 
 
@@ -72,7 +72,7 @@ def step_relay_ring(mon, proc, u):
     m2 = re.search(r"net-relay ring sends (\d+) recvs (\d+) in (\d+) out (\d+)", out)
     if not m2 or int(m2.group(1)) < 384 or int(m2.group(3)) < 3145728 or int(m2.group(2)) < 1:
         raise RuntimeError("relay ring counters: %r" % (m2.group(0) if m2 else out[-300:]))
-    say("3 MiB chunked upload in %.1fs on the server (limit %.0fs), 768 KiB download; %s (page step %.1fs)"
+    say("3 MiB chunked upload in %.1fs on the server (limit %.0fs), 240 KiB download; %s (page step %.1fs)"
         % (secs, UPLOAD_LIMIT_S, m2.group(0), time.monotonic() - t0))
 
 

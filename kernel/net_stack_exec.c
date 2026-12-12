@@ -83,9 +83,18 @@ static int32_t stack_send_piece(net_stack_t* st, int id, const uint8_t* data, ui
         if (rc != 0) return rc;
         return stack_run(st, &ctx, net_wire_op_send(&ctx, id, data, length, out, cap, out_length, 0U));
     }
-    rc = net_socket_send(id, data, length, out, cap, out_length);
-    if (rc != 0) *out_length = 0U;
-    return rc;
+    {
+        /* Loopback registry: the whole segment is built here, the reply
+         * carries its first cap bytes (as the wire path does). */
+        static uint8_t whole[NET_TCP_HEADER_SIZE + OS_NET_WIRE_SEG_MAX];
+        uint16_t built = 0U, i, n;
+        rc = net_socket_send(id, data, length, whole, (uint16_t)sizeof(whole), &built);
+        if (rc != 0) { *out_length = 0U; return rc; }
+        n = built < cap ? built : cap;
+        for (i = 0U; i < n; i++) out[i] = whole[i];
+        *out_length = n;
+        return 0;
+    }
 }
 
 /* Lot 155: a send staged in the relay ring. The bytes are cut into

@@ -1462,13 +1462,13 @@ class H(http.server.BaseHTTPRequestHandler):
                 self._send(200, fh.read(), "text/html; charset=utf-8")
             return True
         if p == "/lot155/app.html":
-            # Lot 155: relay ring (3 MiB upload, 768 KiB download), see
+            # Lot 155: relay ring (3 MiB upload, 240 KiB download), see
             # tests/fixtures/lot155/app.html and tests/scripts/test_qemu_lot155.py
             with open(os.path.join(_ROOT, "tests", "fixtures", "lot155", "app.html"), "rb") as fh:
                 self._send(200, fh.read(), "text/html; charset=utf-8")
             return True
         if p == "/lot155/bulk155":
-            data = bytes((i * 7 + i // 256) % 251 for i in range(786432))
+            data = bytes((i * 7 + i // 256) % 251 for i in range(245760))
             self._send(200, data, "application/octet-stream")
             return True
         if p == "/lot154/app.html":

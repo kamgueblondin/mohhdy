@@ -1923,6 +1923,12 @@ qemu-lot151: $(OS_IMAGE) pack-initrd disk
 qemu-lot152: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot152.py
 
+# Lot 155: relay ring (3 MiB chunked upload under 60 s, 240 KiB
+# download), shell and GUI additions at 2x (tests/scripts/test_qemu_lot155.py)
+.PHONY: qemu-lot155
+qemu-lot155: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot155.py
+
 # Lot 153: stream bodies, CompressionStream with the server, iterator
 # helpers, transfer and abort in a page script; gzip in the shell and the
 # file explorer [Zip], with the shared chrome at 2x
