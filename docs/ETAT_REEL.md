@@ -8,6 +8,37 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
+## Lot 154 (US-031 collection inside runs, streaming compression, chunked uploads; archive metadata; explorer archive listing; base 1769b82, PR 313)
+
+- ETAT_REEL: the engine collects inside one synchronous run and one
+  microtask chain (allocation pressure, full-arena retry; stack,
+  coroutine and register roots), and s += piece uses a string
+  builder (first gap of Lot 153 closed). CompressionStream emits
+  segments as input arrives, DecompressionStream inflates across any
+  chunk boundary, with backpressure; typed array iterators are live.
+  fetch sends a ReadableStream body with Transfer-Encoding: chunked as
+  it is produced (64 KiB pieces, 32 MiB page bound, 303 followed with
+  GET, 307/308 refused, abort cuts the body before its last chunk).
+- Shell: tar, zip and gzip date new archives from the RTC; tar reads
+  pax and GNU long-name headers and base-256 numbers, prints tar -tvf
+  lines, copies hard links and skips symbolic links; zip reads ZIP64;
+  unzip -l -v prints a detailed listing; gzip -l prints the date.
+  Names too long for the VFS are refused, not cut.
+- GUI: the explorer's [Info] on an archive appends the summary of the
+  shell's own listing (same code as the console); chat and explorer
+  pass the shared chrome check at 2x.
+- Proof: make test-all (test_lot154_gc, _sb, _zstream, _zjs, _upload,
+  _page, _arc, test_osui_files), make test-gc-stress, make
+  qemu-lot154 (one boot at scale 8, CI job
+  lot154-upload-archives-apps2x).
+- Not covered (honest): the 72-byte guest send path makes uploads
+  slow (first gap for Lot 155); the JS intern table is never
+  reclaimed; the VFS keeps no owners, modes, times or links, so
+  extraction lists them only; 64 KiB per archive; no encrypted zip;
+  RequestInit mode, cache, credentials, referrer, integrity and
+  keepalive not enforced. US-068/US-073, US-076, US-080 and US-081
+  unchanged (partial); US-078 and US-097 stay simule.
+
 ## Lot 153 (US-031 abort signals, transfer, Request, iterator helpers, compression streams; shell and explorer archives; base d3c5b30, PR 312)
 
 - ETAT_REEL: AbortController, AbortSignal (any, timeout, abort

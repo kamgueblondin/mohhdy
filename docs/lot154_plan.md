@@ -1,0 +1,126 @@
+# Lot 154 plan
+
+Base 1769b82 (main after PR 312), branch cursor/lot154-big-bundle,
+PR 313. US-031 stays partial, phase3_complete stays false.
+
+## Delivered
+
+### JavaScript: collection inside a running script (wf_jsgc.c, wf_jsrun.c)
+
+- First gap of Lot 153 closed. The engine collects at safe points
+  inside one synchronous run and inside one microtask chain, not
+  only when idle: allocation pressure triggers a collection, and a
+  failed allocation retries once after a full collection.
+- Roots: the interpreter value stack, the coroutine stacks, the
+  registers of the current frame, and extra roots for the parser,
+  JSON and RegExp statics that were reachable only from C locals.
+- String builders: `s += piece` appends into a growing builder
+  instead of copying the whole string each time, so a loop of
+  100 000 pieces stays linear.
+- Proof: test_lot154_gc and test_lot154_sb (node expectations, stress
+  and poison modes), make test-gc-stress (every allocation collects).
+
+### JavaScript: streaming compression (wf_zstream.c, wf_jsstream.c)
+
+- CompressionStream emits deflate segments as input arrives (it no
+  longer waits for flush); DecompressionStream uses a resumable
+  inflater, so a chunk boundary can fall anywhere. Backpressure
+  pauses the transform when the readable side is full.
+- A chain of four DecompressionStream('gzip') inflates a file the
+  server gzipped four times (1 050 000 bytes out).
+- Typed array iterators are live (a for-of sees writes made during
+  the loop).
+- Proof: test_lot154_zstream (Python zlib vectors, every split
+  point), test_lot154_zjs (node expectations).
+
+### JavaScript: chunked streamed uploads (wf_upload.c, wf_jsnet.c)
+
+- Partial of Lot 153 closed: fetch with a ReadableStream body and
+  duplex 'half' sends the body with Transfer-Encoding: chunked as
+  the stream produces it (one HTTP chunk per piece, pieces cut at
+  64 KiB), on its own connection. The 1 MiB whole-body bound does
+  not apply; a page upload is bounded at 32 MiB.
+- A 303 answer is followed with GET; 307 and 308 are refused
+  ("redirect 30x: a stream body cannot be sent again", TypeError in
+  the page) because the body cannot be replayed.
+- Abort closes the connection without the last chunk, so the server
+  sees a cut body. Closing the page or a new realm aborts an
+  upload in flight.
+- Without the upload hook (host tests of earlier lots) the Lot 153
+  read-then-send path is kept.
+- Proof: test_lot154_upload (8 tests against a scripted server),
+  test_lot154_page (the fixture page through wf_jspage_run).
+
+### Shell: archive metadata (shell_arcmeta.c, shell_tar.c, shell_zip.c, shell_gzip.c)
+
+- The shell sets an archive clock from the RTC (SYS_RTC_UTC). New
+  tar, zip and gzip files carry that time; without a clock the Lot
+  153 bytes are kept (time 0, DOS 1980-01-01).
+- tar reads pax extended headers ('x' and 'g': path, linkpath, size,
+  mtime, uid, gid, uname, gname), GNU long names ('L', 'K') and
+  base-256 numbers. tar -tvf prints a GNU-style line (mode,
+  owner/group, size, date, name). Hard links are extracted as copies
+  of their earlier target; symbolic links are listed and skipped.
+  Names up to 259 bytes are read whole; extraction refuses a name
+  the VFS cannot hold ("nom trop long pour le VFS") instead of
+  cutting it.
+- zip and unzip read the ZIP64 extra field and the ZIP64 end of
+  central directory; unix modes come from the external attributes;
+  symbolic link members are listed "name -> target" and skipped on
+  extraction. unzip -l -v prints a detailed listing (length, method,
+  size, ratio, date, time, CRC-32, mode, name).
+- gzip writes MTIME from the clock and gzip -l prints the date.
+- Proof: test_lot154_arc (14 tests; pax and GNU archives made by
+  Python tarfile, a ZIP64 archive made by Python zipfile, vectors in
+  the generated lot154_arc.inc).
+
+### GUI: archive listing in the file explorer (osui_files.c)
+
+- [Info] (i) on a .tar.gz, .tgz, .tar, .zip or .gz appends the
+  summary line of the shell's own listing (tar -tf, unzip -l,
+  gzip -l: one code path with the console) to the info line; a
+  damaged archive shows the error line instead.
+- The chat and explorer windows pass the shared chrome check at 2x
+  (title, enlargeable buttons, maximize, restore, close).
+- Proof: test_osui_files (test_info_lists_archives), make
+  qemu-lot154.
+
+## Tests
+
+- Host: test_lot154_gc, _sb, _zstream, _zjs, _upload, _page, _arc,
+  test_osui_files; make test-all; make test-gc-stress.
+- QEMU (make qemu-lot154, CI job lot154-upload-archives-apps2x): one
+  boot at scale 8. The page /lot154/app.html (concatenation of 100 000
+  pieces, the four-level gzip chain, a 1.5 MiB chunked upload in 24
+  chunks of at most 64 KiB, a CompressionStream upload the server
+  gunzips, the 307 refusal, an aborted upload, live typed iterator);
+  the server log is checked for the chunk sizes and the cut body.
+  Then date, tar -czf / -tvf, gzip -l, zip / unzip -l -v with the RTC
+  date; then the explorer [Info] on m.tgz and m.zip and the shared
+  chrome of the chat and explorer windows at q=8.
+
+## Not in this lot (honest)
+
+- The guest network relay sends at most 72 bytes per system call, so
+  an upload moves about 16 KiB/s in QEMU; the page test uses 1.5 MiB
+  for that reason (3 MiB passed locally in 306 s).
+- The JS intern table (atoms) is never reclaimed by the collector.
+- Archives stay bounded by the 64 KiB VFS file limit; the VFS has no
+  owners, modes, times or links, so extraction cannot restore them
+  (they are listed only); no encrypted zip.
+- RequestInit mode, cache, credentials, referrer, integrity and
+  keepalive are still shown but not enforced.
+- The 8000 hand-written line target of the lot was not reached
+  (about 5 900 added lines, 77 of them generated).
+- US-068/US-073, US-076, US-080 and US-081 are unchanged and stay
+  partial. US-078 and US-097 stay simule.
+
+## First gap for Lot 155
+
+The guest network send path. OS_NET_RELAY_MAX_IN limits one send
+system call to 72 bytes, so a chunked upload or any large POST moves
+at about 230 frames per second (1.5 MiB takes about 95 s in QEMU).
+Lot 155 should let the Ring 3 network service accept a larger buffer
+per call (bounded, copied once into the kernel relay ring) and prove
+a 3 MiB chunked upload in QEMU under one minute without changing the
+rights model.

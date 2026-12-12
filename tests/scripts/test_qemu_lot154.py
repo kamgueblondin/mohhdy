@@ -13,6 +13,14 @@
    line test_lot154_page.c checks on the host; the server log shows the
    chunk sizes it received (at most 64 KiB each) and the aborted body
    cut before its last chunk.
+2. The shell (one code path with the explorer): date reads the RTC;
+   tar -czf / -tvf, gzip -l and zip / unzip -l -v show that date, the
+   modes and the owners of new archives (shell_arcmeta.c).
+3. The desktop at 2x (q=8): the chat window's shared chrome, then the
+   explorer in /t154: i on m.tgz and on m.zip appends the summary of
+   the shell's own listing (tar -tf, unzip -l) to the info line; then
+   the explorer's shared chrome (test_qemu_lot88_chrome.window_chrome:
+   enlargeable title and buttons, maximize, restore, close).
 """
 from __future__ import print_function
 
@@ -42,6 +50,9 @@ lw.ALIASES.update({"(": "shift-9", ")": "shift-0", "[": "bracket_left", "]": "br
                    "'": "apostrophe", ">": "shift-dot", "+": "shift-equal", "!": "shift-1"})
 lw.ALIASES.update({"\\": "backslash", "*": "shift-8", "{": "shift-bracket_left", "}": "shift-bracket_right"})
 
+# the Chat and Fichiers dock icons (kernel/gfx_desktop.c gfx_desktop_dock_names)
+CHAT_DOCK = 0
+FILES_DOCK = 6
 # test_lot154_page.c WANT154 without the console warnings (web-read shows
 # the paragraph the page wrote)
 WANT_PAGE = ('js154 cat 200000 p8p9 | chain 4 1050000 true "chain\\n" | up3 count154 chunked 24 1572864 true | '
@@ -104,6 +115,40 @@ def step_archives(mon, proc):
     say("tar -tvf, gzip -l and unzip -l -v show the RTC date %s, modes and owners of new archives" % day)
 
 
+def info_key(mon, proc, key, marker, label):
+    start = len(g.log_text())
+    if key:
+        g.send_key(mon, key)
+        time.sleep(0.3)
+    g.send_key(mon, "i")
+    out = g.wait_for(proc, marker, g.CMD_TIMEOUT, start)
+    say("%s -> %s" % (label, marker))
+    return out
+
+
+def step_gui(qmp, mon, proc):
+    g.send_command_until(mon, "gui", "osui gui live", proc, wait_prompt=False)
+    g.wait_for(proc, "OSUI-SNAP", g.CMD_TIMEOUT)
+    time.sleep(1.5)
+    docks = g.desktop_hit_centers(chrome.W, chrome.H)["docks"]
+    chat = chrome.window_chrome(qmp, mon, proc, "chat", dock=docks[CHAT_DOCK])
+    g.send_command_until(mon, "/files /t154", "osui files open dir=/t154", proc, mode="getc", wait_prompt=False)
+    time.sleep(1.5)
+    # entries: m.tgz (selected), m.zip
+    info_key(mon, proc, None, "osui files info /t154/m.tgz  fichier", "explorer [Info] on m.tgz")
+    g.wait_for(proc, " | tar ok 2 entrees (gzip)", g.CMD_TIMEOUT)
+    info_key(mon, proc, "down", "osui files info /t154/m.zip  fichier", "explorer [Info] on m.zip")
+    g.wait_for(proc, " | unzip ok 3 entrees", g.CMD_TIMEOUT)
+    files = chrome.window_chrome(qmp, mon, proc, "app", dock=docks[FILES_DOCK])
+    if files["q"] != 8 or chat["q"] != 8:
+        raise RuntimeError("explorer chrome scale q=%d, chat q=%d (want 8 at 2x)" % (files["q"], chat["q"]))
+    if files["btn"] != chrome.py_btn(files["title"], files["q"]) or files["btn"] <= chrome.BTN:
+        raise RuntimeError("explorer button side %d at 2x (gfx_wm_btn %d, 1x %d)"
+                           % (files["btn"], chrome.py_btn(files["title"], files["q"]), chrome.BTN))
+    say("the explorer listed m.tgz and m.zip through the shell's tar -tf and unzip -l; chat and explorer chrome "
+        "at q=%d, btn %d" % (files["q"], files["btn"]))
+
+
 def boot(hp):
     proc, mon, qmp = l88.boot(8, hp)
     try:
@@ -112,6 +157,7 @@ def boot(hp):
         u = "http://10.0.2.2:%d" % hp
         step_page_js(mon, proc, u)
         step_archives(mon, proc)
+        step_gui(qmp, mon, proc)
     finally:
         l88.stop(proc, mon, qmp)
         l88.keep_log("qemu-lot154-serial-2x.log")

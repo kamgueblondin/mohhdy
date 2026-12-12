@@ -146,6 +146,8 @@ static int activate(osui_files_t *f) {
     return OSUI_FILES_OPEN;
 }
 
+static void info_archive(osui_files_t *f, const char *path);
+
 static void info(osui_files_t *f) {
     char path[FSOPS_PATH_MAX];
     os_dirent_t st;
@@ -156,6 +158,7 @@ static void info(osui_files_t *f) {
     if (st.flags != OS_DIRENT_DIR) { s_cat_u(f->status, (int)sizeof(f->status), st.size); s_cat(f->status, (int)sizeof(f->status), " octets"); }
     s_cpy(f->log, (int)sizeof(f->log), "osui files info ");
     s_cat(f->log, (int)sizeof(f->log), f->status);
+    if (st.flags != OS_DIRENT_DIR) info_archive(f, path);
 }
 
 /* Lot 153: the shell's gzip / gunzip on the selected file. Their one
@@ -172,6 +175,48 @@ static int ends_with(const char *s, const char *suf) {
     if (a < b) return 0;
     for (i = 0; i < b; i++) if (s[a - b + i] != suf[i]) return 0;
     return 1;
+}
+
+/* Lot 154: [Info] / i on an archive also lists it through the shell's
+ * own listing commands (tar -tf, unzip -l, gzip -l: the one code path
+ * of the console). The summary line (the last line the command
+ * prints, "tar ok N entrees (gzip)", "unzip ok N entrees" or the gzip
+ * -l line with its date) is appended to the status and the log; an
+ * error line is appended the same way, so a damaged archive shows why. */
+static char g_ilast[160];
+static void i_out(const char *s) {
+    int n = 0, i = 0;
+    while (s[i] == '\n') i++;
+    if (!s[i]) return;
+    while (s[i] && s[i] != '\n' && n < (int)sizeof(g_ilast) - 1) g_ilast[n++] = s[i++];
+    g_ilast[n] = 0;
+}
+
+static void info_archive(osui_files_t *f, const char *path) {
+    char args[2][128];
+    const char *name = fsops_basename(path);
+    int n = s_len(name);
+    g_ilast[0] = 0;
+    if (ends_with(name, ".tar.gz") || ends_with(name, ".tgz") || (n > 4 && ends_with(name, ".tar"))) {
+        s_cpy(args[0], (int)sizeof(args[0]), "-tf");
+        s_cpy(args[1], (int)sizeof(args[1]), name);
+        (void)sht_run(f->io, f->cwd, args, 2, i_out, i_out);
+    } else if (n > 4 && ends_with(name, ".zip")) {
+        s_cpy(args[0], (int)sizeof(args[0]), "-l");
+        s_cpy(args[1], (int)sizeof(args[1]), name);
+        (void)shzip_run(f->io, f->cwd, SHZIP_UNZIP, args, 2, i_out, i_out);
+    } else if (n > 3 && ends_with(name, ".gz")) {
+        s_cpy(args[0], (int)sizeof(args[0]), "-l");
+        s_cpy(args[1], (int)sizeof(args[1]), name);
+        (void)shz_run(f->io, f->cwd, SHZ_GZIP, args, 2, i_out, i_out);
+    } else {
+        return;
+    }
+    if (!g_ilast[0]) return;
+    s_cat(f->status, (int)sizeof(f->status), " | ");
+    s_cat(f->status, (int)sizeof(f->status), g_ilast);
+    s_cat(f->log, (int)sizeof(f->log), " | ");
+    s_cat(f->log, (int)sizeof(f->log), g_ilast);
 }
 
 /* [Zip] / z: the shell's own commands on the selection (shell_gzip.c,

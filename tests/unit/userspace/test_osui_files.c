@@ -2,6 +2,7 @@
 #include "../../framework/unity.h"
 #include "mockfs.h"
 #include "shell_zip.h"
+#include "shell_gzip.h"
 #include "osui_files.h"
 
 static osui_files_t F;
@@ -266,6 +267,52 @@ static void test_zip_unzips_archive(void) {
     TEST_ASSERT_EQUAL_STRING("unzip: dd/f.txt: existe deja", F.status);
 }
 
+
+static void select_by_name(const char *name) {
+    int guard = 0;
+    while (F.sel > 0 && guard++ < 64) osui_files_key(&F, 30);     /* up to the top */
+    guard = 0;
+    while (strcmp(F.ent[F.sel].name, name) != 0 && guard++ < 64) osui_files_key(&F, 31);
+    TEST_ASSERT_EQUAL_STRING(name, F.ent[F.sel].name);
+}
+
+/* Lot 154: i on an archive appends the summary of the shell's own
+ * listing (tar -tf, unzip -l, gzip -l); a plain file keeps the Lot 153
+ * line and a damaged archive shows the error line */
+static void test_info_lists_archives(void) {
+    char args[2][128] = {"dd.zip", "dd"};
+    char gz[1][128] = {"n.txt"};
+    mfs_reset();
+    mfs_add("/home/dd", 1, 0, 0);
+    mfs_add("/home/dd/f.txt", 0, "fichier\n", 8);
+    mfs_add("/home/n.txt", 0, "notes notes\n", 12);
+    mfs_add("/home/x.tgz", 0, "not a tar", 9);
+    TEST_ASSERT_EQUAL(0, shzip_run(&mfs_io, "/home", SHZIP_ZIP, args, 2, z_sink, z_sink));
+    TEST_ASSERT_EQUAL(0, shz_run(&mfs_io, "/home", SHZ_GZIP, gz, 1, z_sink, z_sink));
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL_STRING("dd", F.ent[F.sel].name);
+    osui_files_key(&F, 'z');                       /* dd -> dd.tar.gz */
+    TEST_ASSERT_EQUAL_STRING("dd.tar.gz", F.ent[F.sel].name);
+    osui_files_key(&F, 'i');
+    TEST_ASSERT_EQUAL(0, strncmp(F.log, "osui files info /home/dd.tar.gz  fichier ", 41));
+    TEST_ASSERT_NOT_NULL(strstr(F.log, " | tar ok 2 entrees (gzip)"));
+    TEST_ASSERT_NOT_NULL(strstr(F.status, " | tar ok"));
+    select_by_name("dd.zip");
+    osui_files_key(&F, 'i');
+    TEST_ASSERT_NOT_NULL(strstr(F.log, "/home/dd.zip  fichier "));
+    TEST_ASSERT_NOT_NULL(strstr(F.log, " | unzip ok 2 entrees"));
+    select_by_name("n.txt.gz");
+    osui_files_key(&F, 'i');
+    TEST_ASSERT_NOT_NULL(strstr(F.log, " | gzip ok "));
+    TEST_ASSERT_NOT_NULL(strstr(F.log, "nom n.txt"));
+    select_by_name("x.tgz");
+    osui_files_key(&F, 'i');
+    TEST_ASSERT_NOT_NULL(strstr(F.log, "/home/x.tgz  fichier 9 octets | tar: "));
+    select_by_name("dd");
+    osui_files_key(&F, 'i');
+    TEST_ASSERT_EQUAL_STRING("/home/dd  dossier", F.status);
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_browse_and_breadcrumbs);
@@ -278,6 +325,7 @@ int main(void) {
     RUN_TEST(test_zip_errors);
     RUN_TEST(test_zip_directory_with_tar);
     RUN_TEST(test_zip_unzips_archive);
+    RUN_TEST(test_info_lists_archives);
     unity_print_results();
     unity_cleanup();
     return (unity_stats.tests_failed == 0) ? 0 : 1;
