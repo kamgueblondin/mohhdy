@@ -211,6 +211,33 @@ expand/unexpand on 400 random lines and base32 at three widths against
 GNU coreutils. QEMU types awk cmd | getline and system(), md5sum,
 sha1sum, base32 and cksum of a file awk wrote.
 
+## 11. Shell pipelines, tee, awk print | cmd, bc
+
+cmd1 | cmd2 | ... (8 stages) is cut at the unquoted | signs
+(shell_pipe.c, the quoting rules of the POSIX parser; || is not a
+pipeline, and a line is a pipeline only when every stage starts with a
+known command, so calc 5|3 keeps its meaning). Each stage runs through
+handle_line, the one shell code path of console and GUI terminal; all
+stages but the last are captured in a 16 KiB buffer that the next stage
+reads as /dev/stdin (sys_readfile and sys_stat serve that path). A
+filter that names no input file gets /dev/stdin appended (a table of
+filters with the positional words before their file and the options
+that take a value; tr counts its sets). The exit status is the last
+stage's. tee [-a] FILE... copies its input to up to 4 files. awk
+print | cmd keeps the text in a slot (4 KiB) and gives it to cmd as its
+standard input at close(cmd) or at the end of the run.
+
+bc (shell_bc.c) is a bounded arbitrary-precision calculator with the
+POSIX bc number rules: 200 digits, scale 0 to 100, truncation, the
+result scales of + - * / % ^ and sqrt, one-letter variables, relations,
+blocks, if / else, while, for, break, continue, print with escapes,
+define with auto, return and recursion (24 calls deep, arguments on a
+static stack), comments. test_lot156_bc.c checks 360 random cases
+against an exact Python model of those rules (fractions) plus fixed
+cases; test_lot156_pipe.c checks the cutting (bash word lists), the
+input rule and tee. QEMU types awk | tr | tee | tac, awk print | tac
+with close, cat | md5sum and printf | bc.
+
 ## 5. QEMU proof
 
 make qemu-lot156 (tests/scripts/test_qemu_lot156.py, CI job
@@ -221,9 +248,12 @@ of every window type. LOT156_ONLY=shell, atoms or gui runs one step.
 
 ## Not done in Lot 156 (honest list)
 
-- awk has no print | cmd (the shell has no pipelines and no stdin for
-  commands) and no printf %a. Programs spawned by cmd | getline or
-  system() print to the console, not into awk. rand is a small LCG, not mawk's
+- awk has no printf %a. Spawned guest programs (not shell built-ins)
+  inside a pipeline, cmd | getline or system() print to the console,
+  not into the stage buffer, and get no standard input.
+- The historical cat, wc, grep, sort, head and tail keep their small
+  bounds (1 KiB or 32 lines of 128 bytes) and output forms, also in
+  pipelines. bc has no arrays, no ibase / obase and no -l library. rand is a small LCG, not mawk's
   generator, so rand sequences differ from mawk.
 - The 64 KiB VFS file and archive bounds are unchanged.
 - RequestInit mode, credentials, cache, referrer and keepalive are not
@@ -233,11 +263,10 @@ of every window type. LOT156_ONLY=shell, atoms or gui runs one step.
 
 ## First gap for Lot 157
 
-The shell has no pipelines: cmd1 | cmd2 is not parsed, and no command
-reads a standard input, so tee, print | cmd in awk, sort | uniq -c and
-grep | wc must go through files. Lot 157 should add bounded pipelines
-to the one shell code path (console and GUI terminal): the output of
-each stage captured in a bounded buffer and given to the next stage as
-its input when no file is named, for the text tools first (sort, uniq,
-grep, wc, head, tail, cut, tr, sed, awk), with host tests checked
-against bash and coreutils and typed in QEMU.
+Pipelines, cmd | getline and system() capture only the shell built-ins:
+a spawned guest program (an ELF of the initrd) prints to the console
+and reads no standard input, so it cannot sit in a pipeline. Lot 157
+should give spawned programs the stage input and route their output
+(the kernel output capture of Lot 46) into the stage buffer, on the one
+shell code path, with host tests and QEMU proof; then raise the bounds
+of the historical cat, wc, grep, sort, head and tail.

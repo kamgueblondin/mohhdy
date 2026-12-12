@@ -39,14 +39,18 @@
   parameters, length(array), close(), cmd | getline and system()
   through the shared shell path. The shell printf gains %f %e %g. New
   tools md5sum, sha1sum, sha512sum, sha384sum, b2sum, cksum, expand, unexpand,
-  base32 (shell_sum.c, checked against coreutils). No print | cmd.
-- Premier ecart pour le Lot 157 : pipelines du shell (cmd1 | cmd2) avec
-  une entree standard bornee.
+  base32 (shell_sum.c, checked against coreutils).
+- Shell pipelines (cmd1 | cmd2, 8 stages, 16 KiB per stage, /dev/stdin),
+  tee, awk print | cmd, and bc (shell_bc.c: 200 digits, POSIX scale
+  rules, if / while / for, functions). Spawned programs are not
+  captured in pipelines yet.
+- Premier ecart pour le Lot 157 : programmes lances (ELF) dans les
+  pipelines (entree et sortie capturees).
 - GUI: chat, status pane, explorer and full-screen browser pass the
   shared chrome at 2x (q=8): maximize, resize, minimize, restore from
   the dock and close.
 - make qemu-lot156, CI job lot156-atoms-chrome2x. US-031 partial,
-  phase3_complete=false. First gap for Lot 157: shell pipelines (cmd1 | cmd2) with a bounded stdin buffer, which print | cmd in awk also needs. Details: docs/lot156_plan.md.
+  phase3_complete=false. First gap for Lot 157: spawned guest programs in pipelines. Details: docs/lot156_plan.md.
 
 ## Lot 155 (network relay ring, shell text and file tools; base 96a774f, PR 314)
 
