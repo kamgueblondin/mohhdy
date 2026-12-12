@@ -109,7 +109,7 @@ def step_text_tools(mon, proc):
     lw.run(mon, proc, "numfmt --to=iec 3145728", "3.0M", 20)
     lw.run(mon, proc, "od -c /x155/a.txt", "0000020", 20)
     lw.run(mon, proc, "split -b 7 /x155/a.txt /x155/p", "split: 3 morceau", 20)
-    lw.run(mon, proc, "cat /x155/pab", "a gamm", 20)
+    lw.run(mon, proc, "cat /x155/pab", "eta gam", 20)
     lw.run(mon, proc, "factor 360", "360: 2 2 2 3 3 5", 20)
     lw.run(mon, proc, "calc (1+2)*-3", "\n-9", 20)
     lw.run(mon, proc, "expr length hello", "\n5", 20)
