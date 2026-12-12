@@ -67,7 +67,8 @@ enum {
     T_DIV, T_MOD, T_LT, T_LE, T_GT, T_GE, T_EQ, T_NE, T_MATCH, T_NOMATCH, T_AND, T_OR, T_NOT,
     T_QUEST, T_COLON,
     T_LBRACK, T_RBRACK, T_IN, T_DELETE,  /* Lot 156: arrays */
-    T_FUNCTION, T_RETURN                 /* Lot 156: user functions */
+    T_FUNCTION, T_RETURN,                /* Lot 156: user functions */
+    T_APPEND, T_GETLINE                  /* Lot 156: >> and getline */
 };
 
 typedef struct { int t; long num; char s[VSTR]; } tok_t;
@@ -110,6 +111,7 @@ static void lex_next(lex_t *L) {
         else if (!ak_strcmp(t->s, "END")) t->t = T_END;
         else if (!ak_strcmp(t->s, "print")) { t->t = T_PRINT; L->prev_value = 0; }
         else if (!ak_strcmp(t->s, "printf")) { t->t = T_PRINTF; L->prev_value = 0; }
+        else if (!ak_strcmp(t->s, "getline")) t->t = T_GETLINE;
         else if (!ak_strcmp(t->s, "if")) t->t = T_IF;
         else if (!ak_strcmp(t->s, "else")) t->t = T_ELSE;
         else if (!ak_strcmp(t->s, "while")) t->t = T_WHILE;
@@ -163,6 +165,7 @@ static void lex_next(lex_t *L) {
         else if (c == '%' && d == '=') t->t = T_MODA;
         else if (c == '<' && d == '=') t->t = T_LE;
         else if (c == '>' && d == '=') t->t = T_GE;
+        else if (c == '>' && d == '>') t->t = T_APPEND;
         else if (c == '=' && d == '=') t->t = T_EQ;
         else if (c == '!' && d == '=') t->t = T_NE;
         else if (c == '!' && d == '~') t->t = T_NOMATCH;
@@ -205,7 +208,8 @@ enum {
     N_AND, N_OR, N_NOT, N_NEG, N_COND, N_CALL,
     N_PRINT, N_PRINTF, N_IF, N_WHILE, N_FOR, N_BLOCK, N_NEXT, N_EXIT, N_EXPR,
     N_ELEM, N_IN, N_FORIN, N_DELETE,  /* Lot 156: arrays */
-    N_LOCAL, N_UCALL, N_RETURN        /* Lot 156: user functions */
+    N_LOCAL, N_UCALL, N_RETURN,       /* Lot 156: user functions */
+    N_GETLINE                         /* Lot 156: a: target or -1, b: file or -1 */
 };
 
 #define NODES_MAX 1024
@@ -351,6 +355,26 @@ static int p_primary(int no_gt) {
         }
         if (expect(T_RPAREN) < 0) return -1;
         return x;
+    case T_GETLINE: {
+        /* Lot 156: getline [lvalue] [< file] */
+        int e;
+        x = nnew(N_GETLINE); if (x < 0) return -1;
+        g_n[x].a = -1; g_n[x].b = -1;
+        lex_next(&g_L);
+        if (TK == T_NAME || TK == T_DOLLAR) {
+            e = p_primary(no_gt);
+            if (e < 0) return -1;
+            if (!is_lvalue(e)) { g_L.err = "getline: variable attendue"; return -1; }
+            g_n[x].a = e;
+        }
+        if (TK == T_LT) {
+            lex_next(&g_L);
+            e = p_primary(no_gt);
+            if (e < 0) return -1;
+            g_n[x].b = e;
+        }
+        return x;
+    }
     case T_DOLLAR: {
         int e;
         lex_next(&g_L);
@@ -678,7 +702,8 @@ static int p_stmt(void) {
                 if (TK == T_RPAREN) {
                     if (!depth) {
                         lex_next(&g_L);
-                        ok = TK == T_SEMI || TK == T_NL || TK == T_RBRACE || TK == T_EOF;
+                        ok = TK == T_SEMI || TK == T_NL || TK == T_RBRACE || TK == T_EOF || TK == T_GT ||
+                             TK == T_APPEND;
                         break;
                     }
                     depth--;
@@ -688,7 +713,8 @@ static int p_stmt(void) {
             g_L.p = save; g_L.tok = st; g_L.prev_value = pv; g_nn = nn; g_L.err = 0;
             if (ok) { lex_next(&g_L); paren = 1; }
         }
-        if (TK != T_SEMI && TK != T_NL && TK != T_RBRACE && TK != T_EOF && !(paren && TK == T_RPAREN)) {
+        if (TK != T_SEMI && TK != T_NL && TK != T_RBRACE && TK != T_EOF && TK != T_GT && TK != T_APPEND &&
+            !(paren && TK == T_RPAREN)) {
             for (;;) {
                 int e = p_ternary(!paren);
                 if (e < 0) return -1;
@@ -699,7 +725,16 @@ static int p_stmt(void) {
         }
         if (paren && expect(T_RPAREN) < 0) return -1;
         if (k == N_PRINTF && g_n[x].a < 0) { g_L.err = "printf sans format"; return -1; }
-        if (TK == T_GT) { g_L.err = "redirection non disponible"; return -1; }
+        if (TK == T_GT || TK == T_APPEND) {
+            /* Lot 156: print > "file" (truncated at its first use in the
+             * run) and print >> "file" (appended) */
+            int f;
+            g_n[x].op = TK == T_GT ? 1 : 2;
+            lex_next(&g_L);
+            f = p_primary(1);
+            if (f < 0) return -1;
+            g_n[x].d = f;
+        }
         if (end_stmt() < 0) return -1;
         return x;
     }
@@ -896,7 +931,23 @@ static int g_exit, g_exit_code, g_next;
 
 typedef struct { char *p; int cap, len, over; } ob_t;
 static ob_t g_ob;
+/* Lot 156: output files of print > / >>, kept in memory during the run
+ * and written by shawk_run through the shell's file operations at the
+ * end (shawk_exec alone keeps them for shawk_out_file). */
+typedef struct { int used, append; char name[SHAWK_FNAME_MAX]; int len; char buf[SHAWK_FILE_OUT]; } rfile_t;
+static rfile_t g_rf[SHAWK_FILES_MAX];
+static int g_redir = -1;
+
 static void oput(const char *s) {
+    if (g_redir >= 0) {
+        rfile_t *f = &g_rf[g_redir];
+        while (*s) {
+            if (f->len >= SHAWK_FILE_OUT - 1) { g_rerr = "fichier de sortie trop long (borne 4096 octets)"; return; }
+            f->buf[f->len++] = *s++;
+        }
+        f->buf[f->len] = 0;
+        return;
+    }
     while (*s) {
         if (g_ob.len >= g_ob.cap - 1) { g_ob.over = 1; return; }
         g_ob.p[g_ob.len++] = *s++;
@@ -971,8 +1022,10 @@ static void set_field(long i, const char *s) {
 }
 
 static void eval(int x, val_t *out);
+static void eval_getline(const node_t *n, val_t *out);
 static void fix_char_args(const char *fmt, char args[][128], const int *isnum, const long *num, int na);
 static void exec(int x);
+static void exec_one(int x);
 
 static int cmp_vals(const val_t *a, const val_t *b) {
     long na, nb;
@@ -1266,6 +1319,7 @@ static void eval(int x, val_t *out) {
     case N_NOT: eval(n->a, &a); set_num(out, !vtrue(&a)); break;
     case N_NEG: eval(n->a, &a); set_num(out, n->num ? vnum(&a) : arith(T_MINUS, 0, vnum(&a))); break;
     case N_COND: eval(n->a, &a); eval(vtrue(&a) ? n->b : n->c, out); break;
+    case N_GETLINE: eval_getline(n, out); break;
     case N_CALL: {
         char s[VSTR], t[VSTR];
         int f = (int)n->num, len, i;
@@ -1408,11 +1462,124 @@ static void fix_char_args(const char *fmt, char args[][128], const int *isnum, c
     }
 }
 
+/* Lot 156: getline. The main input (the buffer of shawk_exec) and one
+ * file read whole through the shell's file operations. */
+static const char *g_inp;
+static int g_inn, g_inpos;
+static const fsops_io_t *g_io;
+static char g_cwd[FSOPS_PATH_MAX];
+static char g_gf_name[SHAWK_FNAME_MAX];
+static char g_gf[SHAWK_GETLINE_MAX + 1];
+static int g_gf_len = -1, g_gf_pos;
+
+void shawk_set_io(const fsops_io_t *io, const char *cwd) {
+    g_io = io;
+    ak_copy(g_cwd, cwd ? cwd : "/", FSOPS_PATH_MAX);
+}
+
+/* the next line of buf[*pos..n) into line; 1, or 0 at the end */
+static int next_line(const char *buf, int n, int *pos, char *line, int max) {
+    int k = 0;
+    if (*pos >= n) return 0;
+    while (*pos < n && buf[*pos] != '\n') { if (k < max - 1) line[k++] = buf[*pos]; (*pos)++; }
+    if (*pos < n) (*pos)++;
+    line[k] = 0;
+    return 1;
+}
+
+static int getline_file(int fx, char *line, int max) {
+    val_t v;
+    char name[VSTR], path[FSOPS_PATH_MAX];
+    eval(fx, &v);
+    vstr(&v, name);
+    if (g_rerr) return -1;
+    if (ak_strcmp(name, g_gf_name) || g_gf_len < 0) {
+        if (!g_io || !name[0] || ak_strlen(name) >= SHAWK_FNAME_MAX) return -1;
+        fsops_resolve(g_cwd, name, path, FSOPS_PATH_MAX);
+        g_gf_len = fsops_read(g_io, path, g_gf, SHAWK_GETLINE_MAX);
+        g_gf_pos = 0;
+        ak_copy(g_gf_name, name, SHAWK_FNAME_MAX);
+        if (g_gf_len < 0) { g_gf_name[0] = 0; return -1; }
+    }
+    return next_line(g_gf, g_gf_len, &g_gf_pos, line, max);
+}
+
+static void eval_getline(const node_t *n, val_t *out) {
+    char line[512];
+    int r;
+    if (n->b >= 0) r = getline_file(n->b, line, (int)sizeof(line));
+    else r = next_line(g_inp, g_inn, &g_inpos, line, (int)sizeof(line));
+    if (r == 1) {
+        if (n->a >= 0) {
+            val_t lv;
+            set_str(&lv, line);
+            lv.strnum = 1;
+            assign_to(n->a, &lv);
+        } else {
+            ak_copy(g_rec, line, (int)sizeof(g_rec));
+            split_record();
+        }
+        if (n->b < 0) set_num(&g_var[0], vnum(&g_var[0]) + 1);     /* NR counts the main input */
+    }
+    set_num(out, r);
+}
+
+/* Lot 156: the slot of an output file (-1: stdout) */
+static int redir_slot(int x, int mode) {
+    val_t v;
+    char name[VSTR];
+    int i;
+    eval(x, &v);
+    vstr(&v, name);
+    if (g_rerr) return -2;
+    if (!ak_strcmp(name, "/dev/stdout") || !ak_strcmp(name, "-")) return -1;
+    if (!name[0]) { g_rerr = "redirection vers un nom vide"; return -2; }
+    if (ak_strlen(name) >= SHAWK_FNAME_MAX) { g_rerr = "nom de fichier de sortie trop long"; return -2; }
+    for (i = 0; i < SHAWK_FILES_MAX; i++) if (g_rf[i].used && !ak_strcmp(g_rf[i].name, name)) return i;
+    for (i = 0; i < SHAWK_FILES_MAX; i++) if (!g_rf[i].used) {
+        g_rf[i].used = 1;
+        g_rf[i].append = mode == 2;
+        g_rf[i].len = 0;
+        g_rf[i].buf[0] = 0;
+        ak_copy(g_rf[i].name, name, SHAWK_FNAME_MAX);
+        return i;
+    }
+    g_rerr = "trop de fichiers de sortie (borne 4)";
+    return -2;
+}
+
 static void exec(int x) {
     for (; x >= 0 && !g_rerr && !g_exit && !g_next && !g_ret; x = g_n[x].next) {
         node_t *n = &g_n[x];
-        val_t v;
         if (++g_steps > SHAWK_STEPS_MAX) { g_rerr = "programme trop long a executer (borne de pas)"; return; }
+        switch (n->k) {
+        case N_PRINT:
+        case N_PRINTF:
+            if (n->op) {
+                /* Lot 156: print / printf > file: the statement runs once
+                 * more with its output sent to the file's buffer */
+                int slot = redir_slot(n->d, n->op), save = g_redir;
+                if (slot < -1) return;
+                n->op += 4;            /* marks the redirected pass */
+                g_redir = slot;
+                exec_one(x);
+                g_redir = save;
+                n->op -= 4;
+                break;
+            }
+            exec_one(x);
+            break;
+        default:
+            exec_one(x);
+            break;
+        }
+    }
+}
+
+static void exec_one(int x) {
+    node_t *n = &g_n[x];
+    val_t v;
+    {
         switch (n->k) {
         case N_PRINT:
             if (n->a < 0) oput(g_rec);
@@ -1524,8 +1691,12 @@ static void run_rules(int kind) {
 }
 
 int shawk_exec(const char *prog, char fs, const char *in, int n, char *out, int cap, const char **msg) {
-    int pos = 0, nr = 0, has_main = 0, has_end = 0, i;
+    int nr = 0, has_main = 0, has_end = 0, i;
     *msg = 0;
+    g_inp = in; g_inn = n; g_inpos = 0;
+    g_gf_len = -1; g_gf_name[0] = 0;
+    g_redir = -1;
+    for (i = 0; i < SHAWK_FILES_MAX; i++) g_rf[i].used = 0;
     g_ob.p = out; g_ob.cap = cap; g_ob.len = 0; g_ob.over = 0;
     if (cap > 0) out[0] = 0;
     if (parse_program(prog) < 0) { *msg = g_L.err ? g_L.err : E_SYN; return -1; }
@@ -1538,11 +1709,9 @@ int shawk_exec(const char *prog, char fs, const char *in, int n, char *out, int 
     for (i = 0; i < g_nrules; i++) { if (g_rules[i].kind == 0) has_main = 1; if (g_rules[i].kind == 2) has_end = 1; }
     run_rules(1);
     if (has_main || has_end) {
-        while (pos < n && !g_rerr && !g_exit) {
-            int k = 0;
-            while (pos < n && in[pos] != '\n') { if (k < (int)sizeof(g_rec) - 1) g_rec[k++] = in[pos]; pos++; }
-            if (pos < n) pos++;
-            g_rec[k] = 0;
+        while (g_inpos < n && !g_rerr && !g_exit) {
+            (void)next_line(in, n, &g_inpos, g_rec, (int)sizeof(g_rec));
+            nr = (int)vnum(&g_var[0]);
             set_num(&g_var[0], ++nr);
             split_record();
             g_next = 0;
@@ -1556,7 +1725,46 @@ int shawk_exec(const char *prog, char fs, const char *in, int n, char *out, int 
     return g_exit_code;
 }
 
+int shawk_out_file(int i, const char **name, const char **data, int *len, int *append) {
+    if (i < 0 || i >= SHAWK_FILES_MAX || !g_rf[i].used) return 0;
+    *name = g_rf[i].name;
+    *data = g_rf[i].buf;
+    *len = g_rf[i].len;
+    *append = g_rf[i].append;
+    return 1;
+}
+
 static char g_in[FSOPS_FILE_MAX + 1];
+static char g_app[FSOPS_FILE_MAX + 1];
+
+/* Lot 156: writes the output files of the run; 0, or -1 with m set */
+static int flush_files(const fsops_io_t *io, const char *cwd, char *m, int mmax) {
+    int i;
+    for (i = 0; i < SHAWK_FILES_MAX; i++) {
+        char path[FSOPS_PATH_MAX];
+        int rc;
+        if (!g_rf[i].used) continue;
+        fsops_resolve(cwd, g_rf[i].name, path, FSOPS_PATH_MAX);
+        if (g_rf[i].append) {
+            int old = fsops_read(io, path, g_app, FSOPS_FILE_MAX);
+            int k;
+            if (old < 0) old = 0;
+            if (old + g_rf[i].len > FSOPS_FILE_MAX) {
+                ak_copy(m, "awk: fichier trop grand pour >> : ", mmax);
+                ak_copy(m + ak_strlen(m), g_rf[i].name, mmax - ak_strlen(m));
+                return -1;
+            }
+            for (k = 0; k < g_rf[i].len; k++) g_app[old + k] = g_rf[i].buf[k];
+            rc = fsops_write(io, path, g_app, old + g_rf[i].len);
+        } else rc = fsops_write(io, path, g_rf[i].buf, g_rf[i].len);
+        if (rc < 0) {
+            ak_copy(m, "awk: ecriture impossible: ", mmax);
+            ak_copy(m + ak_strlen(m), g_rf[i].name, mmax - ak_strlen(m));
+            return -1;
+        }
+    }
+    return 0;
+}
 static char g_out[SHAWK_OUT_MAX];
 
 int shawk_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc,
@@ -1586,7 +1794,14 @@ int shawk_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc,
             return 2;
         }
     } else n = 0;
+    shawk_set_io(io, cwd);
     rc = shawk_exec(args[prog], fs, g_in, n, g_out, sizeof(g_out), &msg);
+    shawk_set_io(0, "/");
+    if (rc >= 0 && flush_files(io, cwd, m, (int)sizeof(m)) < 0) {
+        out(g_out);
+        err(m);
+        return 2;
+    }
     if (rc < 0) {
         ak_copy(m, "awk: ", sizeof(m));
         ak_copy(m + 5, msg, 180);

@@ -227,6 +227,151 @@ static void test_builtin_errors(void) {
     TEST_ASSERT_EQUAL_STRING("127\n", g_res);
 }
 
+/* Lot 156: print > / >> file, getline, getline var, getline [var] < file,
+ * run through shawk_run on the in-memory VFS of the host tests (cwd /w,
+ * input /w/input.txt). The output and every checked file are the ones
+ * mawk 1.3.4 gives in a directory with the same files. */
+typedef struct { const char *prog, *in, *want; const char *pre[6]; const char *post[6]; } iocase_t;
+static const iocase_t k_io[] = {
+    { "{ print $1 > \"out.txt\" } END { print \"done\" }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "done\n",
+      {  0 }, { "out.txt", "alice\nbob\ncarol\n", 0 } },
+    { "{ print $1 >> \"log.txt\" }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "",
+      { "log.txt", "old\n", 0 }, { "log.txt", "old\nalice\nbob\ncarol\n", 0 } },
+    { "{ print $2 > ($3 \".txt\") }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "",
+      {  0 }, { "paris.txt", "30\n35\n", "lyon.txt", "25\n", 0 } },
+    { "{ printf \"%s;%d\\n\", $1, $2 > \"csv.txt\" } END { print NR }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "3\n",
+      {  0 }, { "csv.txt", "alice;30\nbob;25\ncarol;35\n", 0 } },
+    { "BEGIN { print \"a\" > \"t.txt\"; print \"b\" > \"t.txt\" }",
+      "", "",
+      { "t.txt", "zzz\n", 0 }, { "t.txt", "a\nb\n", 0 } },
+    { "{ print > \"copy.txt\" }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "",
+      {  0 }, { "copy.txt", "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", 0 } },
+    { "{ print($1, $2) > \"p.txt\" }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "",
+      {  0 }, { "p.txt", "alice 30\nbob 25\ncarol 35\n", 0 } },
+    { "NR == 1 { while ((getline line) > 0) n++; print \"rest\", n, NR, $1 }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "rest 2 3 alice\n",
+      {  0 }, {  0 } },
+    { "NR == 1 { getline; print \"now\", $1, NR }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "now bob 2\n",
+      {  0 }, {  0 } },
+    { "{ getline x; print $1, x }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\ndave 40 nice\n", "alice bob 25 lyon\ncarol dave 40 nice\n",
+      {  0 }, {  0 } },
+    { "BEGIN { while ((getline l < \"in.txt\") > 0) s = s l \",\"; print s, NR }",
+      "", "x,y,z, 0\n",
+      { "in.txt", "x\ny\nz\n", 0 }, {  0 } },
+    { "BEGIN { getline < \"in.txt\"; print $2, NF, NR }",
+      "", "q 3 0\n",
+      { "in.txt", "p q r\n", 0 }, {  0 } },
+    { "BEGIN { r = (getline l < \"nope.txt\"); print r }",
+      "", "-1\n",
+      {  0 }, {  0 } },
+    { "BEGIN { while ((getline l < \"k.txt\") > 0) { split(l, f, \":\"); m[f[1]] = f[2] } } { print $1, ($3 in m) ? m[$3] : \"?\" }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "alice FR\nbob ?\ncarol FR\n",
+      { "k.txt", "paris:FR\nrome:IT\n", 0 }, {  0 } },
+    { "{ print $1 > \"a.txt\"; print $2 > \"b.txt\" } END { print \"two\" }",
+      "alice 30 paris\nbob 25 lyon\ncarol 35 paris\n", "two\n",
+      {  0 }, { "a.txt", "alice\nbob\ncarol\n", "b.txt", "30\n25\n35\n", 0 } },
+    { "BEGIN { print \"x\" > \"/dev/stdout\" }",
+      "", "x\n",
+      {  0 }, {  0 } },
+    { "BEGIN { getline; print \"begin\", $0, NR } { print \"main\", $0 }",
+      "l1\nl2\n", "begin l1 1\nmain l2\n",
+      {  0 }, {  0 } },
+    { "END { r = getline; print r, NR }",
+      "a\nb\n", "0 2\n",
+      {  0 }, {  0 } },
+};
+
+static char g_run_out[8192];
+static int g_run_len;
+static void cap_out(const char *t) {
+    while (*t && g_run_len < (int)sizeof(g_run_out) - 1) g_run_out[g_run_len++] = *t++;
+    g_run_out[g_run_len] = 0;
+}
+static char g_run_err[512];
+static void cap_err(const char *t) { snprintf(g_run_err, sizeof(g_run_err), "%s", t); }
+
+static void test_io_vs_mawk(void) {
+    unsigned k;
+    int j;
+    for (k = 0; k < sizeof(k_io) / sizeof(k_io[0]); k++) {
+        char args[2][128];
+        char path[160];
+        int rc;
+        mfs_reset();
+        mfs_add("/w", 1, 0, 0);
+        mfs_add("/w/input.txt", 0, k_io[k].in, (int)strlen(k_io[k].in));
+        for (j = 0; k_io[k].pre[j]; j += 2) {
+            snprintf(path, sizeof(path), "/w/%s", k_io[k].pre[j]);
+            mfs_add(path, 0, k_io[k].pre[j + 1], (int)strlen(k_io[k].pre[j + 1]));
+        }
+        snprintf(args[0], sizeof(args[0]), "%s", k_io[k].prog);
+        snprintf(args[1], sizeof(args[1]), "input.txt");
+        g_run_len = 0; g_run_out[0] = 0; g_run_err[0] = 0;
+        rc = shawk_run(&mfs_io, "/w", args, 2, cap_out, cap_err);
+        if (rc != 0 || strcmp(g_run_out, k_io[k].want)) printf("io %u: rc %d got [%s] err %s\n", k, rc, g_run_out, g_run_err);
+        TEST_ASSERT_EQUAL(0, rc);
+        TEST_ASSERT_EQUAL_STRING(k_io[k].want, g_run_out);
+        for (j = 0; k_io[k].post[j]; j += 2) {
+            int e;
+            snprintf(path, sizeof(path), "/w/%s", k_io[k].post[j]);
+            e = mfs_find(path);
+            if (e < 0) { printf("io %u: %s missing\n", k, path); TEST_ASSERT_TRUE(e >= 0); continue; }
+            mfs[e].data[mfs[e].len] = 0;
+            if (strcmp(mfs[e].data, k_io[k].post[j + 1])) printf("io %u: %s = [%s]\n", k, path, mfs[e].data);
+            TEST_ASSERT_EQUAL_STRING(k_io[k].post[j + 1], mfs[e].data);
+        }
+    }
+}
+
+static void test_io_bounds_and_errors(void) {
+    const char *name, *data;
+    int len, app, i;
+    char prog[120];
+    /* shawk_exec alone keeps the files */
+    TEST_ASSERT_EQUAL(0, shawk_exec("BEGIN { print \"x\" > \"f1\"; print \"y\" >> \"f2\" }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL(1, shawk_out_file(0, &name, &data, &len, &app));
+    TEST_ASSERT_EQUAL_STRING("f1", name);
+    TEST_ASSERT_EQUAL(2, len);
+    TEST_ASSERT_EQUAL(0, app);
+    TEST_ASSERT_EQUAL(1, shawk_out_file(1, &name, &data, &len, &app));
+    TEST_ASSERT_EQUAL(1, app);
+    TEST_ASSERT_EQUAL(0, shawk_out_file(2, &name, &data, &len, &app));
+    /* a fifth file */
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { for (i = 0; i < 5; i++) print i > (\"f\" i) }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("trop de fichiers de sortie (borne 4)", g_msg);
+    /* over 4096 bytes in one file */
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { for (i = 0; i < 1000; i++) print \"abcdefghij\" > \"big\" }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("fichier de sortie trop long (borne 4096 octets)", g_msg);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { print 1 > \"\" }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("redirection vers un nom vide", g_msg);
+    /* getline < file without file operations: -1, as a missing file */
+    TEST_ASSERT_EQUAL(0, shawk_exec("BEGIN { print (getline l < \"x\") }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("-1\n", g_res);
+    /* getline 3 is (getline) 3, a concatenation (mawk prints 03 at the end of input) */
+    TEST_ASSERT_EQUAL(0, shawk_exec("BEGIN { x = getline 3; print x }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("03\n", g_res);
+    /* a read-only target is reported, the output still printed */
+    mfs_reset();
+    for (i = 0; i < 2; i++) prog[i] = 0;
+    snprintf(prog, sizeof(prog), "BEGIN { print \"ok\"; print 1 > \"/ro/x.txt\" }");
+    {
+        char args[1][128];
+        snprintf(args[0], sizeof(args[0]), "%s", prog);
+        g_run_len = 0; g_run_out[0] = 0; g_run_err[0] = 0;
+        TEST_ASSERT_EQUAL(2, shawk_run(&mfs_io, "/home", args, 1, cap_out, cap_err));
+        TEST_ASSERT_EQUAL_STRING("ok\n", g_run_out);
+        TEST_ASSERT_EQUAL_STRING("awk: ecriture impossible: /ro/x.txt", g_run_err);
+    }
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_arrays_vs_mawk);
@@ -236,6 +381,8 @@ int main(void) {
     RUN_TEST(test_array_syntax_errors);
     RUN_TEST(test_builtins_vs_mawk);
     RUN_TEST(test_builtin_errors);
+    RUN_TEST(test_io_vs_mawk);
+    RUN_TEST(test_io_bounds_and_errors);
     unity_print_results();
     unity_cleanup();
     return unity_stats.tests_failed == 0 ? 0 : 1;

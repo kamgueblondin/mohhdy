@@ -96,6 +96,10 @@ def step_shell(mon, proc):
     out = lw.run(mon, proc, "awk '{ gsub(/a/, \"A\"); match($0, /[0-9]+/); print $0, RSTART, sprintf(\"%c\", 33) }' /x156/t.txt",
                  "GAmmA 30 7 !", 120)
     need(out, ["AlphA 10 7 !", "BetA 20 6 !", "GAmmA 30 7 !"], "awk gsub, match and sprintf")
+    lw.run(mon, proc, "awk '{ print $1 > \"/x156/n.txt\" }' /x156/t.txt", "", 120)
+    out = lw.run(mon, proc, "awk 'BEGIN { while ((getline l < \"/x156/n.txt\") > 0) s = s l \"+\"; print s }'",
+                 "Alpha+Beta+Gamma+", 120)
+    need(out, ["Alpha+Beta+Gamma+"], "awk print > file then getline < file")
     out = lw.run(mon, proc, "printf '%s=%d|%s' Key 42 'a b'", "Key=", 60)
     need(out, ["Key=42|a b"], "printf with % and a quoted blank")
     out = lw.run(mon, proc, "sed -E 's/([A-Z])([a-z]+)/<\\2-\\1>/' /x156/t.txt", "<amma-G>", 120)

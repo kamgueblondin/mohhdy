@@ -15,9 +15,13 @@
  * and user functions (function f(a, b) { return a + b }, recursion,
  * scalar parameters as locals; 16 functions, depth 32).
  *
+ * Lot 156 also: sub, gsub, match (RSTART, RLENGTH), sprintf, int,
+ * getline [var] [< file], print / printf > file and >> file (4 files of
+ * 4096 bytes per run, written at the end of the run).
+ *
  * Simulated / missing (honest): numbers are 32-bit integers (no floating
- * point), no array parameters, no getline, no output
- * redirection. Bounds: 64 variables, 256 array elements, SHAWK_STEPS_MAX statements per run,
+ * point), no array parameters, no command pipes (cmd | getline, print |
+ * cmd), no close(). Bounds: 64 variables, 256 array elements, SHAWK_STEPS_MAX statements per run,
  * program text 1024 bytes, input FSOPS_FILE_MAX. */
 #ifndef SHELL_AWK_H
 #define SHELL_AWK_H
@@ -28,6 +32,10 @@
 #define SHAWK_KEY_MAX 48      /* bytes of a subscript (SUBSEP joined) */
 #define SHAWK_STEPS_MAX 500000
 #define SHAWK_OUT_MAX 65536
+#define SHAWK_FILES_MAX 4     /* Lot 156: output files of print > / >> in one run */
+#define SHAWK_FILE_OUT 4096   /* bytes written to one output file in one run */
+#define SHAWK_FNAME_MAX 96
+#define SHAWK_GETLINE_MAX 8192 /* bytes of the file a getline < file reads */
 
 typedef void (*shawk_out_fn)(const char *s);
 
@@ -39,5 +47,15 @@ int shawk_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc,
  * terminated). Returns the exit code (0 or the value of exit) or -1 with
  * *msg set on a syntax or run-time error. */
 int shawk_exec(const char *prog, char fs, const char *in, int n, char *out, int cap, const char **msg);
+
+/* Lot 156: the i-th output file of the last run (print > / >>): its name
+ * as written, its bytes, and whether it was opened with >>. 0 when there
+ * is no such file. shawk_run writes them through the shell's file
+ * operations (resolved against cwd); shawk_exec only keeps them. */
+int shawk_out_file(int i, const char **name, const char **data, int *len, int *append);
+/* Lot 156: the file operations getline < file reads through (0: none,
+ * then getline < file returns -1), and the directory names resolve
+ * against. shawk_run sets them for its run. */
+void shawk_set_io(const fsops_io_t *io, const char *cwd);
 
 #endif
