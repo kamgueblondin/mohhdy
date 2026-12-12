@@ -69,9 +69,8 @@ callbacks. The table stays bounded (measured: now 801, peak 7168 of 7168,
   'manual' gives an opaque-redirect response (type opaqueredirect,
   status 0, null body, the request URL). 'follow' now sets
   Response.redirected to true, where it was always false before.
-- Honest limit: the guest's network hook follows the redirect itself.
-  So with 'error' or 'manual' the target is still fetched, and the
-  answer is then refused or filtered.
+- The redirect mode reaches the network hook (section 6): 'manual' and
+  'error' stop at the first 3xx and never fetch the target.
 - Still simulated: mode, credentials, cache, referrer and keepalive are
   kept and shown but not applied. fetch is same-origin only and sends
   no cookie.
@@ -112,18 +111,72 @@ reused. Host test test_lot156_awk.c: 18 programs checked against mawk
 1.3.4, 12 function programs checked against mawk, and the bound and
 syntax errors.
 
+## 6. Redirect mode in the page request hook (done)
+
+wf_jsreq_t gains a redirect field (WF_JSREQ_FOLLOW, MANUAL, ERROR) that
+fetch() fills from its Request (wf_jsnet.c; XMLHttpRequest and the other
+callers keep FOLLOW). The guest hook (shell_fetch.c) asks wf_guest to
+stop at the first 3xx (wf_guest_set_redirect_stop), and wf_fetch_ex then
+answers the 3xx itself with max_redirects WF_FETCH_REDIRECT_STOP: the
+Location is logged, no hop is made. Host test test_lot156_redir.c (13
+cases: every 3xx status, two-hop chains, a loop, POST, a Request
+object, no leak to the next fetch) keeps a log of the URLs its server
+was asked for. In QEMU the page fetches /lot156/r302e ('error') and
+/lot156/r302m ('manual'), whose targets nothing else asks for; the
+server log shows each redirect asked once and its target never.
+
+## 7. Key injection and shell quoting (done)
+
+Root cause of "awk, printf and sed -E do not run in QEMU": two faults.
+The QEMU key injector of the harness (test_qemu_lot67_web.type_line)
+sent every character lower-case and had no names for most symbols; it
+now sends shift-letter for capitals and the US QWERTY names of ( ) [ ]
+{ } , ' " < > + ! \ * % $ # @ ^ | ~ ; and the backtick (the guest
+keyboard already handled shift), and checks the exact echoed character.
+And the shell line parser (shell_parse_line) drops blanks inside double
+quotes and knows no single quotes, so awk '{ print $2 }' lost its
+shape. The historical parser is kept as is (its tests encode it); the
+text tools (awk, sed, printf, tr, cut, column, join, numfmt, expr, calc,
+grep, find, split, paste, seq, od) now take POSIX quoting through
+shell_parse_line_posix: single quotes literal, double quotes keeping
+blanks with the four sh escapes, backslash outside quotes, joined
+pieces, empty words, and an unterminated quote is an error. Host test
+test_lot156_quote.c: 24 lines whose word lists were produced by bash
+itself, plus bounds and errors. Same code path for console and GUI
+terminal (the shell dispatch).
+
+## 8. awk built-ins, getline and output files (done)
+
+- sub, gsub (& and \&, empty matches as mawk, dynamic regexes, a field
+  or a variable as target), match with RSTART and RLENGTH, sprintf,
+  int, and %c of a number in printf and sprintf.
+- getline, getline var, getline < file, getline var < file (NR and
+  NF updated as POSIX says; one file of 8 KiB read at a time).
+- print and printf > file (truncated at its first use) and >> file;
+  "/dev/stdout" and "-" go to the output. At most 4 files of 4096
+  bytes per run, kept in memory and written at the end of the run
+  through the shell file operations; a read-only target is reported.
+- Host tests in test_lot156_awk.c: 30 built-in programs and 18 file
+  programs (run through shawk_run on the in-memory VFS) with outputs
+  and file contents from mawk 1.3.4, plus bounds and errors.
+- QEMU (step_shell of test_qemu_lot156.py): awk with braces and quotes,
+  gsub, match and sprintf, print > file then getline < file, printf
+  with % and a quoted blank, sed -E with capitals and groups, and an
+  open quote, all typed key by key.
+
 ## 5. QEMU proof
 
 make qemu-lot156 (tests/scripts/test_qemu_lot156.py, CI job
 lot156-atoms-chrome2x, timeout 15 min) runs the 200000-key page, the
-integrity and redirect checks of the same page, and then the 2x chrome
-of every window type.
+integrity and redirect checks of the same page (with the server log
+proof of section 6), the shell step of section 8, and then the 2x chrome
+of every window type. LOT156_ONLY=shell, atoms or gui runs one step.
 
 ## Not done in Lot 156 (honest list)
 
-- awk is still integer-only, with no getline, no output redirections
-  and no array parameters. Its QEMU step (braces) has not been root-caused, so the
-  arrays and functions are tested on the host only.
+- awk is still integer-only (no floating point, no printf %f of a
+  fraction), with no array parameters, no command pipes (cmd | getline,
+  print | cmd) and no close().
 - The 64 KiB VFS file and archive bounds are unchanged.
 - RequestInit mode, credentials, cache, referrer and keepalive are not
   applied (see section 2).
@@ -132,8 +185,8 @@ of every window type.
 
 ## First gap for Lot 157
 
-The guest network hook follows redirects itself, so redirect 'manual'
-and 'error' are enforced only on the answer. Lot 157 should pass the
-redirect mode to the page request hook (wf_jsreq_t) so that the hook
-stops at the first 3xx. Then 'manual' and 'error' would never fetch the
-target, and the server log in QEMU should prove it.
+awk numbers are 32-bit integers: 7 / 2 is 3 and there is no %f, so the
+usual averages and ratios of awk scripts give wrong-looking answers.
+Lot 157 should give the shell awk bounded floating point (a freestanding
+double formatter and parser, OFMT/CONVFMT %.6g, printf %f %e %g) with
+tests checked against mawk, and typed in QEMU.

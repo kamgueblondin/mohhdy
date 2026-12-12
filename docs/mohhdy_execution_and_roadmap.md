@@ -13,9 +13,12 @@ First gap of Lot 155 closed: JavaScript atom (intern table) collection.
 Dead atoms leave the bounded table, built-in names are pinned, and a
 full table collects inside the run. A page makes 200000 distinct keys
 in QEMU. fetch enforces RequestInit integrity (Subresource Integrity)
-and redirect. Every window type passes the shared chrome at 2x. US-031
-partial, phase3_complete=false. First gap for Lot 157: the redirect
-mode in the page request hook. /lot156/app.html (`make qemu-lot156`, CI
+and redirect, with the redirect mode in the network hook ('manual' and
+'error' never fetch the target). The QEMU harness types capitals and
+symbols, the text tools take POSIX quoting, and awk gains sub, gsub,
+match, sprintf, getline and output files. Every window type passes the
+shared chrome at 2x. US-031 partial, phase3_complete=false. First gap
+for Lot 157: floating point in the shell awk. /lot156/app.html (`make qemu-lot156`, CI
 job lot156-atoms-chrome2x), host tests test_lot156_*.c,
 docs/lot156_plan.md.
 

@@ -21,13 +21,21 @@
 - fetch RequestInit: integrity is enforced (Subresource Integrity,
   wf_jssri.c, test_lot156_sri.c), and so is redirect ('error'
   TypeError, 'manual' opaqueredirect, 'follow' sets redirected).
-  Limit: the guest hook follows the redirect before the check. mode,
-  credentials, cache, referrer and keepalive stay simulated (kept, not
-  applied).
+  The redirect mode reaches the network hook: 'manual' and 'error'
+  stop at the first 3xx and never fetch the target (test_lot156_redir.c,
+  QEMU server log). mode, credentials, cache, referrer and keepalive
+  stay simulated (kept, not applied).
+- QEMU key injection and shell quoting: the harness types capitals and
+  symbols with shift, and the text tools (awk, sed, printf, tr, cut...)
+  take POSIX quoting (test_lot156_quote.c, word lists from bash). awk,
+  printf and sed -E run typed in QEMU.
 - Shell awk: associative arrays (a[k], SUBSEP, in, for-in, delete,
   split; 256 elements) and user functions (recursion, locals, return;
   16 functions, depth 32). Host test test_lot156_awk.c is checked
-  against mawk. Still integer-only, with no array parameters.
+  against mawk. Also sub, gsub, match, sprintf, int, getline [var]
+  [< file], print > / >> file (4 files of 4 KiB per run). Still
+  integer-only, with no array parameters and no command pipes.
+- Premier ecart pour le Lot 157 : awk en virgule flottante.
 - GUI: chat, status pane, explorer and full-screen browser pass the
   shared chrome at 2x (q=8): maximize, resize, minimize, restore from
   the dock and close.

@@ -77,7 +77,9 @@ static void test_errors(void) {
     AWK_ERR("BEGIN et END demandent une action", "BEGIN");
     AWK_ERR("nombre d'arguments invalide", "{ print substr(\"a\") }");
     AWK_ERR("programme trop long a executer (borne de pas)", "BEGIN { while (1) x++ }");
-    AWK_ERR("redirection non disponible", "{ print $1 > \"f\" }");
+    /* Lot 156: print > file is supported now (test_lot156_awk.c checks it
+     * against mawk); its error path stays checked here */
+    AWK_ERR("redirection vers un nom vide", "{ print $1 > \"\" }");
     AWK_ERR("expression reguliere invalide", "$0 ~ \"(\" { print }");
 }
 
