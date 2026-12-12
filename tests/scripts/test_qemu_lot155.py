@@ -87,8 +87,8 @@ def step_text_tools(mon, proc):
     lw.run(mon, proc, "cmp /x155/a.txt /x155/b.txt", "differ: byte 12, line 1", 20)
     out = lw.run(mon, proc, "seq -s , 1 2 9", "1,3,5,7,9", 20)
     lw.run(mon, proc, "tr a-z n-za-m /x155/a.txt", "nycun orgn tnzzn", 20)
-    lw.run(mon, proc, "base64 /x155/a.txt /x155/a.b64", "base64 ok a.b64 ", 20, fail=["[ERROR]"])
-    lw.run(mon, proc, "base64 -d /x155/a.b64 /x155/c.txt", "base64 ok c.txt ", 20, fail=["[ERROR]"])
+    lw.run(mon, proc, "base64 /x155/a.txt /x155/a.b64", "base64 ok /x155/a.b64 ", 20, fail=["[ERROR]"])
+    lw.run(mon, proc, "base64 -d /x155/a.b64 /x155/c.txt", "base64 ok /x155/c.txt ", 20, fail=["[ERROR]"])
     out = lw.run(mon, proc, "sha256sum /x155/a.txt /x155/c.txt", "  /x155/c.txt", 20)
     sums = re.findall(r"([0-9a-f]{64})  /x155/[ac]\.txt", out)
     if len(sums) != 2 or sums[0] != sums[1]:
@@ -96,6 +96,13 @@ def step_text_tools(mon, proc):
     lw.run(mon, proc, "xxd -l 5 /x155/a.txt", "00000000: 616c 7068 61", 20)
     lw.run(mon, proc, "rev /x155/a.txt", "ammag ateb ahpla", 20)
     lw.run(mon, proc, "cut -d . -f 1 /x155/a.txt", "alpha beta gamma", 20)
+    out = lw.run(mon, proc, "find /x155 -name *.txt", "/x155/c.txt", 20)
+    need(out, ["/x155/a.txt", "/x155/b.txt"], "find -name")
+    refuse(out, ["/x155/a.b64"], "find -name")
+    out = lw.run(mon, proc, "tree /x155", " fichiers", 20)
+    need(out, ["|-- a.b64", "0 dossiers, 4 fichiers"], "tree")
+    lw.run(mon, proc, "du -s /x155", "/x155", 20)
+    lw.run(mon, proc, "basename /x155/a.txt .txt", "\na\n", 20)
     say("diff -u, cmp, seq, tr (rot13), base64 round trip checked by sha256sum, xxd, rev and cut in the shell")
 
 

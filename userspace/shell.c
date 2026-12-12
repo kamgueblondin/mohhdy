@@ -39,6 +39,7 @@ int shell_collab_line(const char* line);
 #include "fsops.h"
 #include "shell_gzip.h"
 #include "shell_text.h"
+#include "shell_find.h"
 #include "shell_tar.h"
 #include "shell_arcmeta.h"
 #include "shell_zip.h"
@@ -3698,6 +3699,7 @@ static int is_builtin(const char* cmd) {
         "alias", "unalias", "export", "which", "rc",
         "grep", "wc", "sort", "head", "tail", "gzip", "gunzip", "zcat", "tar", "zip", "unzip",
         "uniq", "cut", "tr", "nl", "tac", "rev", "seq", "diff", "cmp", "sha256sum", "crc32", "base64", "xxd", "fold", "paste", "comm",
+        "find", "du", "tree", "basename", "dirname", "realpath",
         "logout", "reboot", "shutdown",
         "aistats", "aimode", "aihelp", "aitest",
         "session-new", "session-use", "session-status", "session-list", "session-end",
@@ -7638,6 +7640,11 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         return 1;
     } else if (strcmp(command, "gzip") == 0) {
         cmd_gz(ctx, SHZ_GZIP, args, arg_count);
+        return 1;
+    } else if (shfd_lookup(command) >= 0) {
+        /* Lot 155: find, du, tree, basename, dirname, realpath (shell_find.c) */
+        ctx->last_rc = shfd_run(&shell_fs_io, ctx->current_dir, shfd_lookup(command), args, arg_count,
+                                print_string, shz_print_err);
         return 1;
     } else if (shtx_lookup(command) >= 0) {
         /* Lot 155: text tools (shell_text.c), same code for the explorer */
