@@ -517,6 +517,9 @@ static void test_array_params_vs_mawk(void) {
     TEST_ASSERT_EQUAL(0, shawk_exec("function f(   t, i) { for (i = 0; i < 10; i++) t[i] = i; return length(t) } BEGIN { for (n = 0; n < 300; n++) s += f(); print s }",
                                     0, "", 0, g_res, sizeof(g_res), &g_msg));
     TEST_ASSERT_EQUAL_STRING("3000\n", g_res);
+    /* length(array) on a global array (mawk 1.3.4 prints "3 3 0") */
+    TEST_ASSERT_EQUAL(0, shawk_exec("BEGIN { a[1]; a[2]; a[\"x\"] = 1; print length(a), length(\"abc\"), length() }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("3 3 0\n", g_res);
 }
 
 int main(void) {

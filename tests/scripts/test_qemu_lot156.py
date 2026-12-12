@@ -100,6 +100,11 @@ def step_shell(mon, proc):
     out = lw.run(mon, proc, "awk 'BEGIN { while ((getline l < \"/x156/n.txt\") > 0) s = s l \"+\"; print s }'",
                  "Alpha+Beta+Gamma+", 120)
     need(out, ["Alpha+Beta+Gamma+"], "awk print > file then getline < file")
+    out = lw.run(mon, proc, "awk '{ s += $2 } END { printf \"%.3f %g %s\", s / 7, 2 ^ 0.5, s / 8 }' /x156/t.txt",
+                 "8.571", 120)
+    need(out, ["8.571 1.41421 7.5"], "awk binary64 numbers and printf %f %g")
+    out = lw.run(mon, proc, "printf '%.2f|%e|' 3.14159 1234.5", "3.14|", 60)
+    need(out, ["3.14|1.234500e+03|"], "shell printf %f %e")
     out = lw.run(mon, proc, "printf '%s=%d|%s' Key 42 'a b'", "Key=", 60)
     need(out, ["Key=42|a b"], "printf with % and a quoted blank")
     out = lw.run(mon, proc, "sed -E 's/([A-Z])([a-z]+)/<\\2-\\1>/' /x156/t.txt", "<amma-G>", 120)

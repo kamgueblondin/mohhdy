@@ -252,7 +252,7 @@ run_test_body() {
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
     if [ "$(basename "$test_file")" = "test_lot155_more.c" ]; then
-        extra_src="$extra_src $BASE_DIR/userspace/shell_more.c $BASE_DIR/userspace/fsops.c"
+        extra_src="$extra_src $BASE_DIR/userspace/shell_more.c $BASE_DIR/userspace/shell_awknum.c $BASE_DIR/userspace/wf_jsnum.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
     if [ "$(basename "$test_file")" = "test_lot155_sed.c" ]; then
