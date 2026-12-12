@@ -372,6 +372,101 @@ static void test_io_bounds_and_errors(void) {
     }
 }
 
+/* Lot 156: binary64 numbers (shell_awknum.c): fractions and exponents
+ * in constants and input, ^ and ^=, CONVFMT and OFMT, printf %f %e %g
+ * and %d of a fraction, the math built-ins, rand/srand determinism,
+ * numeric strings. Every expected output is the one of mawk 1.3.4. */
+static const acase_t k_float[] = {
+    { "{ t += $2 * $3 } END { print t, t / NR }",
+      "apple 1.25 3\npear 0.5 10\nfig 2.75 4\n", "19.75 6.58333\n" },
+    { "{ printf \"%-6s %6.2f %e\\n\", $1, $2 * $3, $2 }",
+      "apple 1.25 3\npear 0.5 10\nfig 2.75 4\n", "apple    3.75 1.250000e+00\npear     5.00 5.000000e-01\nfig     11.00 2.750000e+00\n" },
+    { "{ s += $2 } END { printf \"avg %.3f max %g\\n\", s / NR, 2.75 }",
+      "apple 1.25 3\npear 0.5 10\nfig 2.75 4\n", "avg 1.500 max 2.75\n" },
+    { "BEGIN { print 2^10, -2^2, 2^3^2, 2^-1, 2^0.5 * 2^0.5 }",
+      "", "1024 -4 512 0.5 2\n" },
+    { "BEGIN { x = 3; x ^= 2; y = 2; y ^= 0.5; print x, y, 2^64, 1e19, -1e19, 2^62 * 3 }",
+      "", "9 1.41421 18446744073709551616 10000000000000000000 -1e+19 13835058055282163712\n" },
+    { "BEGIN { print 1/3, 2/3, 10/4, 1e6, 1e16, 1e300, 0.1 * 3, 100 / 3 * 3, 123456789012 }",
+      "", "0.333333 0.666667 2.5 1000000 10000000000000000 1e+300 0.3 100 123456789012\n" },
+    { "BEGIN { CONVFMT = \"%.2f\"; a = 3.14159; b = a \"\"; print b; OFMT = \"%.1f\"; print a, 10, 2.25 }",
+      "", "3.14\n3.1 10 2.2\n" },
+    { "BEGIN { printf \"%d %d %i %d\\n\", 3.9, -3.9, \"12abc\", 2147483648 * 2 }",
+      "", "3 -3 12 4294967296\n" },
+    { "BEGIN { printf \"%.2f %.2f %.0f %.0f %.3e %g %g %G\\n\", 0.125, 0.375, 2.5, 3.5, 12345.678, 0.0001, 0.00001, 1e-10 }",
+      "", "0.12 0.38 2 4 1.235e+04 0.0001 1e-05 1E-10\n" },
+    { "BEGIN { printf \"%5.1f|%-8.3e|%+d|% d|%05d|%x|%o|%c|%c|%5s|%.2s\\n\", 3.14159, 1234.5, 5, 5, 42, 255, 8, 65, \"hello\", \"ab\", \"xyz\" }",
+      "", "  3.1|1.234e+03|+5| 5|00042|ff|10|A|h|   ab|xy\n" },
+    { "BEGIN { printf \"%.6f %.6f %.6f %.6f %.6f %.6f\\n\", sqrt(2), exp(1), log(10), sin(1), cos(1), atan2(1, 1) * 4 }",
+      "", "1.414214 2.718282 2.302585 0.841471 0.540302 3.141593\n" },
+    { "BEGIN { print int(-3.7), int(\"4.9x\"), int(7.999), sqrt(16), exp(0), log(1) }",
+      "", "-3 4 7 4 1 0\n" },
+    { "BEGIN { print \".5\" + 0, \"5.\" + 0, \"1e3\" + 0, \" +2 \" + 0, \"1e\" + 0, \"0x10\" + 0, \"-.e3\" + 0, \"3.5abc\" * 2 }",
+      "", "0.5 5 1000 2 1 0 0 7\n" },
+    { "{ print ($2 == 0.5), ($2 < 1), ($3 > 9) }",
+      "apple 1.25 3\npear 0.5 10\nfig 2.75 4\n", "0 0 0\n1 1 1\n0 0 0\n" },
+    { "BEGIN { a[0.1 + 0.2] = 1; for (k in a) print k; b[1.0] = 2; print (1 in b), (\"1\" in b) }",
+      "", "0.3\n1 1\n" },
+    { "BEGIN { print 7.5 % 2, -7.5 % 2, 2.5 % 0.5 }",
+      "", "1.5 -1.5 0\n" },
+    { "BEGIN { x = 1.5; x++; ++x; x += 0.25; print x }",
+      "", "3.75\n" },
+    { "BEGIN { for (i = 0; i < 10; i++) s += 0.1; printf \"%.17g %s\\n\", s, (s == 1) ? \"eq\" : \"ne\" }",
+      "", "0.99999999999999989 ne\n" },
+    { "BEGIN { print 2^53, 2^53 + 1, 2^63, 1e18, 1e19 }",
+      "", "9007199254740992 9007199254740992 9223372036854775808 1000000000000000000 10000000000000000000\n" },
+    { "BEGIN { srand(1); a = rand(); srand(1); b = rand(); print (a == b), (a >= 0 && a < 1), srand(5), srand(7) }",
+      "", "1 1 1 5\n" },
+    { "BEGIN { n = split(\"1.5 2.25 3\", p); for (i = 1; i <= n; i++) s += p[i]; print s, p[2] * 4 }",
+      "", "6.75 9\n" },
+    { "{ $2 = $2 * 2; print }",
+      "apple 1.25 3\npear 0.5 10\nfig 2.75 4\n", "apple 2.5 3\npear 1 10\nfig 5.5 4\n" },
+    { "{ printf \"%s:%s\\n\", $1, $2 / 0.25 }",
+      "apple 1.25 3\npear 0.5 10\nfig 2.75 4\n", "apple:5\npear:2\nfig:11\n" },
+    { "function avg(a, b) { return (a + b) / 2 } BEGIN { print avg(1, 2), avg(0.1, 0.2) }",
+      "", "1.5 0.15\n" },
+    { "BEGIN { x = 0.1 + 0.2; print (x == 0.3), (x - 0.3 < 1e-15), x }",
+      "", "0 1 0.3\n" },
+    { "BEGIN { printf \"%10.4f|%-10.2e|%#.0f|%#x\\n\", -3.14159, 0.000123, 5, 255 }",
+      "", "   -3.1416|1.23e-04  |5.|0xff\n" },
+    { "BEGIN { print length(12345.678), length(1/3), substr(3.14159, 1, 4) }",
+      "", "7 8 3.14\n" },
+    { "BEGIN { printf \"%s %s\\n\", 1e-5, 123456789 }",
+      "", "1e-05 123456789\n" },
+    { "BEGIN { print 1 - 0.9, 3 * 1.1 }",
+      "", "0.1 3.3\n" },
+    { "BEGIN { x = \"3.0\"; y = 3; print (x == y), (x \"\" == y \"\") }",
+      "", "0 0\n" },
+};
+
+static void test_float_vs_mawk(void) {
+    unsigned k;
+    for (k = 0; k < sizeof(k_float) / sizeof(k_float[0]); k++) {
+        int rc = shawk_exec(k_float[k].prog, 0, k_float[k].in, (int)strlen(k_float[k].in), g_res, sizeof(g_res), &g_msg);
+        if (rc != 0 || strcmp(g_res, k_float[k].want)) printf("float %u: rc %d got [%s] msg %s\n", k, rc, g_res, g_msg ? g_msg : "");
+        TEST_ASSERT_EQUAL(0, rc);
+        TEST_ASSERT_EQUAL_STRING(k_float[k].want, g_res);
+    }
+}
+
+/* ** and **= (gawk and POSIX 2024 spellings; mawk 1.3.4 has only ^) */
+static void test_float_extras(void) {
+    TEST_ASSERT_EQUAL(0, shawk_exec("BEGIN { x = 2; x **= 3; print 2 ** 10, x, 2 ** 3 ** 2 }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("1024 8 512\n", g_res);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { print 1 % 0 }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("division par zero", g_msg);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { print 1 / 0.0 }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("division par zero", g_msg);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { printf \"%k\", 1 }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("printf: conversion inconnue", g_msg);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { print atan2(1) }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("nombre d'arguments invalide", g_msg);
+    /* rand stays in [0, 1) over many draws and repeats for a seed */
+    TEST_ASSERT_EQUAL(0, shawk_exec("BEGIN { srand(42); for (i = 0; i < 1000; i++) { r = rand(); if (r < 0 || r >= 1) bad++; s = s + r } print bad + 0, (s > 400 && s < 600) }",
+                                    0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("0 1\n", g_res);
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_arrays_vs_mawk);
@@ -383,6 +478,8 @@ int main(void) {
     RUN_TEST(test_builtin_errors);
     RUN_TEST(test_io_vs_mawk);
     RUN_TEST(test_io_bounds_and_errors);
+    RUN_TEST(test_float_vs_mawk);
+    RUN_TEST(test_float_extras);
     unity_print_results();
     unity_cleanup();
     return unity_stats.tests_failed == 0 ? 0 : 1;

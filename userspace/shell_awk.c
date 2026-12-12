@@ -4,6 +4,7 @@
  * then BEGIN, each input record and END run over it. Values are a 32-bit
  * integer or a short string (128 bytes, truncated with a bounded copy). */
 #include "shell_awk.h"
+#include "shell_awknum.h"
 #include "shell_sed.h"
 #include "shell_more.h"
 #include <stddef.h>
@@ -21,7 +22,7 @@ int shawk_lookup(const char *name) { return name && !ak_strcmp(name, "awk") ? 0 
 #define VSTR 128
 /* strnum: a field that looks numeric compares as a number (POSIX);
  * string constants and concatenations compare as strings. */
-typedef struct { int isnum; int strnum; long num; char str[VSTR]; } val_t;
+typedef struct { int isnum; int strnum; jf64 num; char str[VSTR]; } val_t;
 
 static void fmt_long(long v, char *out) {
     char t[16];
@@ -32,32 +33,26 @@ static void fmt_long(long v, char *out) {
     while (n) out[i++] = t[--n];
     out[i] = 0;
 }
-/* awk "looks numeric": optional blanks, sign, digits, blanks */
-static int looks_num(const char *s, long *v) {
-    long r = 0;
-    int neg = 0, any = 0;
-    while (*s == ' ' || *s == '\t') s++;
-    if (*s == '-' || *s == '+') { neg = *s == '-'; s++; }
-    while (*s >= '0' && *s <= '9') { if (r < 214748364L) r = r * 10 + (*s - '0'); else r = 2147483647L; s++; any = 1; }
-    while (*s == ' ' || *s == '\t') s++;
-    if (!any || *s) return 0;
-    *v = neg ? -r : r;
-    return 1;
+/* Lot 156: numbers are binary64 (shell_awknum.c on wf_jsnum.c).
+ * awk "looks numeric": blanks, a number, blanks */
+static int looks_num(const char *s, jf64 *v) { return akn_looks_num(s, v); }
+/* numeric value of a string: its leading number, else 0 */
+static jf64 str_num(const char *s) { int u; return akn_parse_prefix(s, &u); }
+static const char *conv_fmt(void);
+static jf64 vnumf(const val_t *v) { return v->isnum ? v->num : str_num(v->str); }
+/* an integer for positions, counts and indexes: truncated, clamped */
+static long vint(const val_t *v) {
+    jf64 t = jf_trunc(vnumf(v));
+    if (jf_isnan(t)) return 0;
+    if (jf_lt(t, jf_from_i32(-2147483647 - 1))) return -2147483647L - 1;
+    if (jf_lt(jf_from_i32(2147483647), t)) return 2147483647L;
+    return (long)jf_to_i32(t);
 }
-/* numeric value of a string: leading number, else 0 */
-static long str_num(const char *s) {
-    long r = 0;
-    int neg = 0;
-    while (*s == ' ' || *s == '\t') s++;
-    if (*s == '-' || *s == '+') { neg = *s == '-'; s++; }
-    while (*s >= '0' && *s <= '9') { if (r < 214748364L) r = r * 10 + (*s - '0'); s++; }
-    return neg ? -r : r;
-}
-static long vnum(const val_t *v) { return v->isnum ? v->num : str_num(v->str); }
-static void vstr(const val_t *v, char *out) { if (v->isnum) fmt_long(v->num, out); else ak_copy(out, v->str, VSTR); }
-static void set_num(val_t *v, long n) { v->isnum = 1; v->strnum = 0; v->num = n; v->str[0] = 0; }
-static void set_str(val_t *v, const char *s) { v->isnum = 0; v->strnum = 0; v->num = 0; ak_copy(v->str, s, VSTR); }
-static int vtrue(const val_t *v) { return v->isnum ? v->num != 0 : v->str[0] != 0; }
+static void vstr(const val_t *v, char *out) { if (v->isnum) akn_num_to_str(v->num, conv_fmt(), out, VSTR); else ak_copy(out, v->str, VSTR); }
+static void set_num(val_t *v, long n) { v->isnum = 1; v->strnum = 0; v->num = jf_from_i32((int32_t)n); v->str[0] = 0; }
+static void set_numf(val_t *v, jf64 n) { v->isnum = 1; v->strnum = 0; v->num = n; v->str[0] = 0; }
+static void set_str(val_t *v, const char *s) { v->isnum = 0; v->strnum = 0; v->num = JF_ZERO; ak_copy(v->str, s, VSTR); }
+static int vtrue(const val_t *v) { return v->isnum ? !jf_iszero(v->num) : v->str[0] != 0; }
 
 /* ---- lexer ---- */
 enum {
@@ -68,10 +63,11 @@ enum {
     T_QUEST, T_COLON,
     T_LBRACK, T_RBRACK, T_IN, T_DELETE,  /* Lot 156: arrays */
     T_FUNCTION, T_RETURN,                /* Lot 156: user functions */
-    T_APPEND, T_GETLINE                  /* Lot 156: >> and getline */
+    T_APPEND, T_GETLINE,                 /* Lot 156: >> and getline */
+    T_POW, T_POWA                        /* Lot 156: ^ ** and ^= **= */
 };
 
-typedef struct { int t; long num; char s[VSTR]; } tok_t;
+typedef struct { int t; long num; jf64 f; char s[VSTR]; } tok_t;
 
 typedef struct {
     const char *p;
@@ -81,9 +77,10 @@ typedef struct {
 } lex_t;
 
 /* Lot 156: sprintf, sub, gsub, match and int join the POSIX built-ins */
-#define AK_NFUNCS 11
+#define AK_NFUNCS 19
 static const char *const g_funcs[AK_NFUNCS] = { "length", "substr", "index", "toupper", "tolower", "split",
-                                                "sprintf", "sub", "gsub", "match", "int" };
+                                                "sprintf", "sub", "gsub", "match", "int",
+                                                "sin", "cos", "atan2", "exp", "log", "sqrt", "rand", "srand" };
 
 static void lex_next(lex_t *L) {
     const char *p = L->p;
@@ -93,10 +90,11 @@ static void lex_next(lex_t *L) {
     if (*p == '#') while (*p && *p != '\n') p++;
     if (!*p) { t->t = T_EOF; L->p = p; return; }
     if (*p == '\n') { t->t = T_NL; L->p = p + 1; L->prev_value = 0; return; }
-    if (*p >= '0' && *p <= '9') {
-        long r = 0;
-        while (*p >= '0' && *p <= '9') { if (r > 214748364L) { L->err = "nombre trop grand"; } r = r * 10 + (*p++ - '0'); }
-        t->t = T_NUM; t->num = r; L->p = p; L->prev_value = 1; return;
+    if ((*p >= '0' && *p <= '9') || (*p == '.' && p[1] >= '0' && p[1] <= '9')) {
+        /* Lot 156: decimal numbers with a fraction and an exponent */
+        int used;
+        t->f = akn_parse_prefix(p, &used);
+        t->t = T_NUM; t->num = 0; L->p = p + used; L->prev_value = 1; return;
     }
     if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_') {
         int k = 0, i;
@@ -160,6 +158,9 @@ static void lex_next(lex_t *L) {
         else if (c == '-' && d == '-') { t->t = T_DEC; L->prev_value = 1; }
         else if (c == '+' && d == '=') t->t = T_ADDA;
         else if (c == '-' && d == '=') t->t = T_SUBA;
+        else if (c == '*' && d == '*' && p[2] == '=') { t->t = T_POWA; L->p = p + 3; return; }
+        else if (c == '*' && d == '*') t->t = T_POW;
+        else if (c == '^' && d == '=') t->t = T_POWA;
         else if (c == '*' && d == '=') t->t = T_MULA;
         else if (c == '/' && d == '=') t->t = T_DIVA;
         else if (c == '%' && d == '=') t->t = T_MODA;
@@ -187,6 +188,7 @@ static void lex_next(lex_t *L) {
             case '*': t->t = T_MUL; break;
             case '/': t->t = T_DIV; break;
             case '%': t->t = T_MOD; break;
+            case '^': t->t = T_POW; break;
             case '<': t->t = T_LT; break;
             case '>': t->t = T_GT; break;
             case '~': t->t = T_MATCH; break;
@@ -219,6 +221,7 @@ typedef struct {
     int next;         /* next statement / argument */
     long num;
     int str;          /* string pool offset */
+    jf64 f;           /* Lot 156: the value of N_NUM */
 } node_t;
 
 static node_t g_n[NODES_MAX];
@@ -305,6 +308,8 @@ static void skip_only_nl(void) { while (TK == T_NL) lex_next(&g_L); }
 
 static int p_expr(int no_gt);
 static int p_ternary(int no_gt);
+static int p_pow(int no_gt);
+static int bin_(int op, int a, int b);
 
 /* Lot 156: [expr, expr...] after an array name: the subscript list */
 static int p_subscripts(void) {
@@ -326,7 +331,7 @@ static int is_lvalue(int x) { return g_n[x].k == N_VAR || g_n[x].k == N_FIELD ||
 static int p_primary(int no_gt) {
     int x;
     switch (TK) {
-    case T_NUM: x = nnew(N_NUM); if (x < 0) return -1; g_n[x].num = g_L.tok.num; lex_next(&g_L); return x;
+    case T_NUM: x = nnew(N_NUM); if (x < 0) return -1; g_n[x].f = g_L.tok.f; lex_next(&g_L); return x;
     case T_STR: x = nnew(N_STR); if (x < 0) return -1; g_n[x].str = pool_add(g_L.tok.s); lex_next(&g_L); return x;
     case T_RE: x = nnew(N_RE); if (x < 0) return -1; g_n[x].str = pool_add(g_L.tok.s); lex_next(&g_L); return x;
     case T_LPAREN:
@@ -451,8 +456,8 @@ static int p_primary(int no_gt) {
             if (expect(T_RPAREN) < 0) return -1;
         }
         {
-            static const int lo[AK_NFUNCS] = { 0, 2, 2, 1, 1, 2, 1, 2, 2, 2, 1 };
-            static const int hi[AK_NFUNCS] = { 1, 3, 2, 1, 1, 3, 16, 3, 3, 2, 1 };
+            static const int lo[AK_NFUNCS] = { 0, 2, 2, 1, 1, 2, 1, 2, 2, 2, 1, 1, 1, 2, 1, 1, 1, 0, 0 };
+            static const int hi[AK_NFUNCS] = { 1, 3, 2, 1, 1, 3, 16, 3, 3, 2, 1, 1, 1, 2, 1, 1, 1, 0, 1 };
             if (nargs < lo[f] || nargs > hi[f]) { g_L.err = "nombre d'arguments invalide"; return -1; }
             if (f == 7 || f == 8) {
                 /* sub/gsub: the target (third argument) must be assignable */
@@ -477,7 +482,7 @@ static int p_primary(int no_gt) {
     case T_MINUS: case T_PLUS: case T_NOT: {
         int t = TK, e;
         lex_next(&g_L);
-        e = p_primary(no_gt);
+        e = p_pow(no_gt);           /* Lot 156: -2^2 is -(2^2) */
         if (e < 0) return -1;
         if (t == T_PLUS) { x = nnew(N_NEG); if (x < 0) return -1; g_n[x].a = e; g_n[x].num = 1; return x; }
         x = nnew(t == T_MINUS ? N_NEG : N_NOT); if (x < 0) return -1;
@@ -490,6 +495,7 @@ static int p_primary(int no_gt) {
     }
 }
 
+static int bin(int op, int a, int b) { return bin_(op, a, b); }
 static int p_postfix(int no_gt) {
     int x = p_primary(no_gt);
     if (x < 0) return -1;
@@ -503,19 +509,34 @@ static int p_postfix(int no_gt) {
     return x;
 }
 
-static int bin(int op, int a, int b) {
+static int bin_(int op, int a, int b) {
     int x = nnew(N_BIN);
     if (x < 0) return -1;
     g_n[x].op = (unsigned char)op; g_n[x].a = a; g_n[x].b = b;
     return x;
 }
 
-static int p_mul(int no_gt) {
+/* Lot 156: exponentiation, right-associative, above the unary
+ * operators on its left (-2^2 is -4) but taking one on its right (2^-1) */
+static int p_pow(int no_gt) {
     int x = p_postfix(no_gt);
+    if (x >= 0 && TK == T_POW) {
+        int y;
+        lex_next(&g_L);
+        if (TK == T_MINUS || TK == T_PLUS || TK == T_NOT) y = p_primary(no_gt);   /* unary, itself on p_pow */
+        else y = p_pow(no_gt);
+        if (y < 0) return -1;
+        x = bin(T_POW, x, y);
+    }
+    return x;
+}
+
+static int p_mul(int no_gt) {
+    int x = p_pow(no_gt);
     while (x >= 0 && (TK == T_MUL || TK == T_DIV || TK == T_MOD)) {
         int op = TK, y;
         lex_next(&g_L);
-        y = p_postfix(no_gt);
+        y = p_pow(no_gt);
         if (y < 0) return -1;
         x = bin(op, x, y);
     }
@@ -635,7 +656,7 @@ static int p_ternary(int no_gt) {
 static int p_expr(int no_gt) {
     int x = p_ternary(no_gt);
     if (x < 0) return -1;
-    if (TK == T_ASSIGN || TK == T_ADDA || TK == T_SUBA || TK == T_MULA || TK == T_DIVA || TK == T_MODA) {
+    if (TK == T_ASSIGN || TK == T_ADDA || TK == T_SUBA || TK == T_MULA || TK == T_DIVA || TK == T_MODA || TK == T_POWA) {
         int op = TK, y, a;
         if (!is_lvalue(x)) { g_L.err = "affectation a une non-variable"; return -1; }
         lex_next(&g_L);
@@ -864,6 +885,8 @@ static int parse_program(const char *src) {
     var_index("NF");
     var_index("RSTART");     /* Lot 156: set by match() (index 2) */
     var_index("RLENGTH");    /* index 3 */
+    var_index("CONVFMT");    /* index 4: number to string (%.6g) */
+    var_index("OFMT");       /* index 5: print of a number (%.6g) */
     lex_next(&g_L);
     skip_nl();
     while (TK != T_EOF) {
@@ -927,6 +950,9 @@ static int g_fs_at[FIELDS_MAX + 1], g_fs_len[FIELDS_MAX + 1];
 static int g_nf;
 static char g_fsep;
 static long g_steps;
+static uint32_t g_rand, g_seed;     /* Lot 156: rand() state and the srand() seed */
+static const char *conv_fmt(void) { return g_var[4].isnum ? "%.6g" : g_var[4].str; }
+static const char *out_fmt(void) { return g_var[5].isnum ? "%.6g" : g_var[5].str; }
 static int g_exit, g_exit_code, g_next;
 
 typedef struct { char *p; int cap, len, over; } ob_t;
@@ -979,7 +1005,7 @@ static void split_record(void) {
 
 static void get_field(long i, val_t *v) {
     char t[VSTR];
-    long dummy;
+    jf64 dummy;
     if (i == 0) { ak_copy(t, g_rec, VSTR); }
     else if (i < 0 || i > g_nf) t[0] = 0;
     else {
@@ -1023,14 +1049,13 @@ static void set_field(long i, const char *s) {
 
 static void eval(int x, val_t *out);
 static void eval_getline(const node_t *n, val_t *out);
-static void fix_char_args(const char *fmt, char args[][128], const int *isnum, const long *num, int na);
 static void exec(int x);
 static void exec_one(int x);
 
 static int cmp_vals(const val_t *a, const val_t *b) {
-    long na, nb;
+    jf64 na, nb;
     int an = a->isnum || a->strnum, bn = b->isnum || b->strnum;
-    if (an && bn) { na = vnum(a); nb = vnum(b); return na < nb ? -1 : na > nb; }
+    if (an && bn) { na = vnumf(a); nb = vnumf(b); return jf_lt(na, nb) ? -1 : jf_lt(nb, na) ? 1 : 0; }
     {
         char sa[VSTR], sb[VSTR];
         int c;
@@ -1190,34 +1215,24 @@ static void assign_to(int target, const val_t *v) {
         char s[VSTR];
         eval(g_n[target].a, &idx);
         vstr(v, s);
-        set_field(vnum(&idx), s);
+        set_field(vint(&idx), s);
     }
 }
 
-static long arith(int op, long a, long b) {
-    long r;
+/* Lot 156: binary64 arithmetic (no 32-bit overflow any more; a result
+ * too large is inf, as in mawk) */
+static jf64 arith(int op, jf64 a, jf64 b) {
     switch (op) {
-    case T_PLUS: case T_ADDA:
-        if ((b > 0 && a > 2147483647L - b) || (b < 0 && a < -2147483647L - 1 - b)) { g_rerr = "depassement 32 bits"; return 0; }
-        return a + b;
-    case T_MINUS: case T_SUBA:
-        if ((b < 0 && a > 2147483647L + b) || (b > 0 && a < -2147483647L - 1 + b)) { g_rerr = "depassement 32 bits"; return 0; }
-        return a - b;
-    case T_MUL: case T_MULA:
-        if (a && b) {
-            r = a * b;
-            if (r / b != a || (a == -1 && b == -2147483647L - 1) || (b == -1 && a == -2147483647L - 1)) { g_rerr = "depassement 32 bits"; return 0; }
-            return r;
-        }
-        return 0;
+    case T_PLUS: case T_ADDA: return jf_add(a, b);
+    case T_MINUS: case T_SUBA: return jf_sub(a, b);
+    case T_MUL: case T_MULA: return jf_mul(a, b);
+    case T_POW: case T_POWA: return jf_pow(a, b);
     case T_DIV: case T_DIVA:
-        if (!b) { g_rerr = "division par zero"; return 0; }
-        if (a == -2147483647L - 1 && b == -1) { g_rerr = "depassement 32 bits"; return 0; }
-        return a / b;
+        if (jf_iszero(b)) { g_rerr = "division par zero"; return JF_ZERO; }
+        return jf_div(a, b);
     default:
-        if (!b) { g_rerr = "division par zero"; return 0; }
-        if (b == -1) return 0;
-        return a % b;
+        if (jf_iszero(b)) { g_rerr = "division par zero"; return JF_ZERO; }
+        return jf_rem(a, b);
     }
 }
 
@@ -1228,7 +1243,7 @@ static void eval(int x, val_t *out) {
     if (g_rerr) return;
     if (++g_steps > SHAWK_STEPS_MAX) { g_rerr = "programme trop long a executer (borne de pas)"; return; }
     switch (n->k) {
-    case N_NUM: set_num(out, n->num); break;
+    case N_NUM: set_numf(out, n->f); break;
     case N_STR: set_str(out, g_pool + n->str); break;
     case N_RE: set_num(out, re_match(g_pool + n->str, g_rec)); break;
     case N_VAR: *out = g_var[n->num]; break;
@@ -1264,21 +1279,21 @@ static void eval(int x, val_t *out) {
         set_num(out, el_find((int)n->num, key) >= 0);
         break;
     }
-    case N_FIELD: eval(n->a, &a); get_field(vnum(&a), out); break;
+    case N_FIELD: eval(n->a, &a); get_field(vint(&a), out); break;
     case N_ASSIGN:
         eval(n->b, &b);
         if (n->op != T_ASSIGN) {
             eval(n->a, &a);
-            set_num(&b, arith(n->op, vnum(&a), vnum(&b)));
+            set_numf(&b, arith(n->op, vnumf(&a), vnumf(&b)));
         }
         assign_to(n->a, &b);
         *out = b;
         break;
     case N_PREINC: case N_POSTINC:
         eval(n->a, &a);
-        set_num(&b, arith(T_PLUS, vnum(&a), n->num));
+        set_numf(&b, jf_add(vnumf(&a), jf_from_i32((int32_t)n->num)));
         assign_to(n->a, &b);
-        if (n->k == N_PREINC) *out = b; else set_num(out, vnum(&a));
+        if (n->k == N_PREINC) *out = b; else set_numf(out, vnumf(&a));
         break;
     case N_BIN:
         eval(n->a, &a);
@@ -1290,7 +1305,7 @@ static void eval(int x, val_t *out) {
         case T_GE: set_num(out, cmp_vals(&a, &b) >= 0); break;
         case T_EQ: set_num(out, cmp_vals(&a, &b) == 0); break;
         case T_NE: set_num(out, cmp_vals(&a, &b) != 0); break;
-        default: set_num(out, arith(n->op, vnum(&a), vnum(&b))); break;
+        default: set_numf(out, arith(n->op, vnumf(&a), vnumf(&b))); break;
         }
         break;
     case N_CONCAT: {
@@ -1317,7 +1332,7 @@ static void eval(int x, val_t *out) {
     case N_AND: eval(n->a, &a); if (!vtrue(&a)) break; eval(n->b, &b); set_num(out, vtrue(&b)); break;
     case N_OR: eval(n->a, &a); if (vtrue(&a)) { set_num(out, 1); break; } eval(n->b, &b); set_num(out, vtrue(&b)); break;
     case N_NOT: eval(n->a, &a); set_num(out, !vtrue(&a)); break;
-    case N_NEG: eval(n->a, &a); set_num(out, n->num ? vnum(&a) : arith(T_MINUS, 0, vnum(&a))); break;
+    case N_NEG: eval(n->a, &a); set_numf(out, n->num ? vnumf(&a) : jf_neg(vnumf(&a))); break;
     case N_COND: eval(n->a, &a); eval(vtrue(&a) ? n->b : n->c, out); break;
     case N_GETLINE: eval_getline(n, out); break;
     case N_CALL: {
@@ -1342,13 +1357,13 @@ static void eval(int x, val_t *out) {
             int e, na = 0;
             eval(n->a, &a);
             vstr(&a, s);
-            int isn[16];
-            long nums[16];
+            akn_arg_t av[16];
             for (e = g_n[n->a].next; e >= 0 && na < 16; e = g_n[e].next) {
-                eval(e, &b); vstr(&b, args[na]); isn[na] = b.isnum; nums[na] = b.num; na++;
+                eval(e, &b); vstr(&b, args[na]);
+                av[na].isnum = b.isnum; av[na].num = vnumf(&b); av[na].str = args[na];
+                na++;
             }
-            fix_char_args(s, args, isn, nums, na);
-            if (shmr_printf(s, args, na, res, sizeof(res), &msg) < 0) { g_rerr = msg; break; }
+            if (akn_printf(s, av, na, res, sizeof(res), &msg) < 0) { g_rerr = msg; break; }
             res[VSTR - 1] = 0;
             set_str(out, res);
             break;
@@ -1384,10 +1399,41 @@ static void eval(int x, val_t *out) {
                 set_num(&g_var[2], 0);
                 set_num(&g_var[3], -1);
             }
-            set_num(out, vnum(&g_var[2]));
+            set_num(out, vint(&g_var[2]));
             break;
         }
-        if (f == 10) { eval(n->a, &a); set_num(out, vnum(&a)); break; }   /* int(x): numbers are integers */
+        if (f == 10) { eval(n->a, &a); set_numf(out, jf_trunc(vnumf(&a))); break; }   /* int(x): toward zero */
+        if (f >= 11 && f <= 16) {
+            /* Lot 156: sin cos atan2 exp log sqrt */
+            jf64 x;
+            eval(n->a, &a);
+            x = vnumf(&a);
+            switch (f) {
+            case 11: x = jf_sin(x); break;
+            case 12: x = jf_cos(x); break;
+            case 13: eval(g_n[n->a].next, &b); x = jf_atan2(x, vnumf(&b)); break;
+            case 14: x = jf_exp(x); break;
+            case 15: x = jf_log(x); break;
+            default: x = jf_sqrt(x); break;
+            }
+            set_numf(out, x);
+            break;
+        }
+        if (f == 17) {
+            /* rand(): [0, 1) from a 31-bit LCG; deterministic for a seed */
+            g_rand = (g_rand * 1103515245U + 12345U) & 0x7FFFFFFFU;
+            set_numf(out, jf_div(jf_from_u32(g_rand), jf_from_u32(0x80000000U)));
+            break;
+        }
+        if (f == 18) {
+            /* srand([x]): the previous seed; without x the seed is the step count */
+            uint32_t prev = g_seed;
+            if (n->a >= 0) { eval(n->a, &a); g_seed = (uint32_t)vint(&a); }
+            else g_seed = (uint32_t)g_steps;
+            g_rand = g_seed;
+            set_numf(out, jf_from_u32(prev));
+            break;
+        }
         if (n->a >= 0) { eval(n->a, &a); vstr(&a, s); }
         else ak_copy(s, g_rec, VSTR);
         len = ak_strlen(s);
@@ -1397,8 +1443,14 @@ static void eval(int x, val_t *out) {
             long st, cnt = 2147483647L;
             int k = 0;
             eval(g_n[n->a].next, &b);
-            st = vnum(&b);
-            if (g_n[g_n[n->a].next].next >= 0) { val_t c; eval(g_n[g_n[n->a].next].next, &c); cnt = vnum(&c); }
+            /* Lot 156: fractional positions round to the nearest integer */
+            { val_t r; set_numf(&r, jf_round(vnumf(&b))); st = vint(&r); }
+            if (g_n[g_n[n->a].next].next >= 0) {
+                val_t c, r;
+                eval(g_n[g_n[n->a].next].next, &c);
+                set_numf(&r, jf_round(vnumf(&c)));
+                cnt = vint(&r);
+            }
             /* POSIX: characters from st to st+cnt-1, clipped to 1..len */
             {
                 long from = st < 1 ? 1 : st, to = cnt == 2147483647L ? len : st + cnt - 1;
@@ -1438,29 +1490,6 @@ static void eval(int x, val_t *out) {
     }
 }
 
-/* Lot 156: awk's %c of a number is the character of that code (printf
- * of the shell takes every argument as a string, so it would print the
- * first digit): such arguments are turned into their character first. */
-static void fix_char_args(const char *fmt, char args[][128], const int *isnum, const long *num, int na) {
-    int i = 0, a = 0;
-    while (fmt[i] && a < na) {
-        if (fmt[i] != '%') { i++; continue; }
-        i++;
-        if (fmt[i] == '%') { i++; continue; }
-        while (fmt[i] && !((fmt[i] >= 'a' && fmt[i] <= 'z') || (fmt[i] >= 'A' && fmt[i] <= 'Z'))) {
-            if (fmt[i] == '*') a++;
-            i++;
-        }
-        if (!fmt[i]) break;
-        if (fmt[i] == 'c' && a < na && isnum[a]) {
-            long c = num[a] & 255;
-            args[a][0] = (char)(c ? c : ' ');
-            args[a][1] = 0;
-        }
-        a++;
-        i++;
-    }
-}
 
 /* Lot 156: getline. The main input (the buffer of shawk_exec) and one
  * file read whole through the shell's file operations. */
@@ -1513,13 +1542,14 @@ static void eval_getline(const node_t *n, val_t *out) {
         if (n->a >= 0) {
             val_t lv;
             set_str(&lv, line);
-            lv.strnum = 1;
+            lv.strnum = looks_num(line, &lv.num);
+            lv.num = JF_ZERO;
             assign_to(n->a, &lv);
         } else {
             ak_copy(g_rec, line, (int)sizeof(g_rec));
             split_record();
         }
-        if (n->b < 0) set_num(&g_var[0], vnum(&g_var[0]) + 1);     /* NR counts the main input */
+        if (n->b < 0) set_num(&g_var[0], vint(&g_var[0]) + 1);     /* NR counts the main input */
     }
     set_num(out, r);
 }
@@ -1588,7 +1618,9 @@ static void exec_one(int x) {
                 for (e = n->a; e >= 0; e = g_n[e].next) {
                     char s[VSTR];
                     eval(e, &v);
-                    vstr(&v, s);
+                    /* Lot 156: print writes numbers through OFMT */
+                    if (v.isnum) akn_num_to_str(v.num, out_fmt(), s, VSTR);
+                    else vstr(&v, s);
                     oput(s);
                     if (g_n[e].next >= 0) oput(" ");
                 }
@@ -1601,16 +1633,14 @@ static void exec_one(int x) {
             const char *msg;
             eval(n->a, &v);
             vstr(&v, fmt);
-            int isn[16];
-            long nums[16];
+            akn_arg_t av[16];
             for (e = g_n[n->a].next; e >= 0 && na < 16; e = g_n[e].next) {
                 eval(e, &v);
                 vstr(&v, args[na]);
-                isn[na] = v.isnum; nums[na] = v.num;
+                av[na].isnum = v.isnum; av[na].num = vnumf(&v); av[na].str = args[na];
                 na++;
             }
-            fix_char_args(fmt, args, isn, nums, na);
-            if (shmr_printf(fmt, args, na, res, sizeof(res), &msg) < 0) { g_rerr = msg; return; }
+            if (akn_printf(fmt, av, na, res, sizeof(res), &msg) < 0) { g_rerr = msg; return; }
             oput(res);
             break;
         }
@@ -1666,7 +1696,7 @@ static void exec_one(int x) {
             g_ret = 1;
             break;
         case N_EXIT:
-            if (n->a >= 0) { eval(n->a, &v); g_exit_code = (int)vnum(&v); }
+            if (n->a >= 0) { eval(n->a, &v); g_exit_code = (int)vint(&v); }
             g_exit = 1;
             break;
         case N_EXPR: eval(n->a, &v); break;
@@ -1706,12 +1736,15 @@ int shawk_exec(const char *prog, char fs, const char *in, int n, char *out, int 
     g_nf = 0;
     set_num(&g_var[0], 0);
     set_num(&g_var[1], 0);
+    set_str(&g_var[4], "%.6g");
+    set_str(&g_var[5], "%.6g");
+    g_rand = 0; g_seed = 0;
     for (i = 0; i < g_nrules; i++) { if (g_rules[i].kind == 0) has_main = 1; if (g_rules[i].kind == 2) has_end = 1; }
     run_rules(1);
     if (has_main || has_end) {
         while (g_inpos < n && !g_rerr && !g_exit) {
             (void)next_line(in, n, &g_inpos, g_rec, (int)sizeof(g_rec));
-            nr = (int)vnum(&g_var[0]);
+            nr = (int)vint(&g_var[0]);
             set_num(&g_var[0], ++nr);
             split_record();
             g_next = 0;

@@ -1,4 +1,4 @@
-/* shell_awk.h - Lot 155: a bounded integer awk for the shell, same code
+/* shell_awk.h - Lot 155: a bounded awk for the shell (integer in Lot 155), same code
  * for the console shell and the desktop terminal.
  *
  *   awk [-F C] 'PROGRAM' FILE
@@ -19,9 +19,14 @@
  * getline [var] [< file], print / printf > file and >> file (4 files of
  * 4096 bytes per run, written at the end of the run).
  *
- * Simulated / missing (honest): numbers are 32-bit integers (no floating
- * point), no array parameters, no command pipes (cmd | getline, print |
- * cmd), no close(). Bounds: 64 variables, 256 array elements, SHAWK_STEPS_MAX statements per run,
+ * Lot 156 also: numbers are binary64 (shell_awknum.c on the software
+ * float of wf_jsnum.c): fractions and exponents, ^ ** ^= **=, CONVFMT
+ * and OFMT, printf %f %e %g %d %x %o %c %s with flags, width, precision
+ * and *, sin cos atan2 exp log sqrt rand srand.
+ *
+ * Simulated / missing (honest): no array parameters, no command pipes
+ * (cmd | getline, print | cmd), no close(); a division by zero is an
+ * error (mawk too); print of inf / nan is the C text, not mawk's. Bounds: 64 variables, 256 array elements, SHAWK_STEPS_MAX statements per run,
  * program text 1024 bytes, input FSOPS_FILE_MAX. */
 #ifndef SHELL_AWK_H
 #define SHELL_AWK_H
