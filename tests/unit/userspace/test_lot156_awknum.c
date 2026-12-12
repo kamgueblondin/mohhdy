@@ -12,6 +12,10 @@
 #include "shell_awknum.h"
 
 static double d_of(jf64 v) { double d; memcpy(&d, &v, 8); return d; }
+/* bit equality with a double: the parameter is a real binary64 object,
+ * so the run_all_tests build (-m32 -std=c99, x87, constants evaluated
+ * in long double) compares against the rounded double, not 80 bits */
+static int same_bits(jf64 v, double w) { return memcmp(&v, &w, 8) == 0; }
 static jf64 j_of(double d) { jf64 v; memcpy(&v, &d, 8); return v; }
 
 static char g_a[2048], g_b[2048];
@@ -198,7 +202,7 @@ static void test_prefix_and_looks_num(void) {
     TEST_ASSERT_TRUE(d_of(akn_parse_prefix("0x10", &u)) == 0.0);     TEST_ASSERT_EQUAL(1, u);
     TEST_ASSERT_TRUE(d_of(akn_parse_prefix("-.e3", &u)) == 0.0);     TEST_ASSERT_EQUAL(0, u);
     TEST_ASSERT_TRUE(d_of(akn_parse_prefix("12abc", &u)) == 12.0);   TEST_ASSERT_EQUAL(2, u);
-    TEST_ASSERT_TRUE(d_of(akn_parse_prefix("-3.25e-2x", &u)) == -0.0325); TEST_ASSERT_EQUAL(8, u);
+    TEST_ASSERT_TRUE(same_bits(akn_parse_prefix("-3.25e-2x", &u), -0.0325)); TEST_ASSERT_EQUAL(8, u);
     TEST_ASSERT_EQUAL(0, akn_parse_prefix("abc", &u) != 0);          TEST_ASSERT_EQUAL(0, u);
     TEST_ASSERT_EQUAL(1, akn_looks_num(" 3.0 ", &v));                TEST_ASSERT_TRUE(d_of(v) == 3.0);
     TEST_ASSERT_EQUAL(1, akn_looks_num("1e3", &v));
