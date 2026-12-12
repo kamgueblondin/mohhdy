@@ -624,6 +624,102 @@ static int do_unzip(const fsops_io_t *io, const char *cwd, const char *arch, con
     return 0;
 }
 
+/* ---- Lot 154: zip -d (delete members) ----
+ * zip -d ARCHIVE NAMES...: the members whose name matches one of the
+ * names or wildcards (whole-name glob, a directory with or without its
+ * trailing '/') are removed; the other local records are copied as
+ * they are (data descriptors included) and the central directory is
+ * rewritten with the new offsets. A name that matches nothing is an
+ * error and nothing is written; an archive left empty is refused; a
+ * ZIP64 archive is refused (its 8-byte offsets would need rewriting). */
+static int do_delete(const fsops_io_t *io, const char *cwd, const char *arch, const char *const *names, int nn,
+                     int verbose, shz_out_fn out, shz_out_fn err) {
+    char apath[FSOPS_PATH_MAX], nm[FSOPS_PATH_MAX];
+    zcat_t z;
+    zl_t l;
+    int i, k, pos, len = 0, cd_len = 0, kept = 0, gone = 0, rc;
+    uint8_t *e;
+    if (nn > SHZIP_MAX_PATTERNS) return z_fail(err, "zip", 0, "trop de noms (16 max)");
+    for (i = 0; i < nn; i++) { g_zsel[i] = names[i]; g_zhit[i] = 0; }
+    g_nzsel = nn;
+    if (load_zip(io, cwd, arch, &z, err)) return 1;
+    if (z.zip64) return z_fail(err, "zip", arch, "zip64: suppression non geree");
+    fsops_resolve(cwd, arch, apath, FSOPS_PATH_MAX);
+    pos = z.cd;
+    for (i = 0; i < z.count; i++) {
+        const uint8_t *c = g_zip + pos, *h;
+        unsigned nl, xl, cl, flags, lnl, lxl;
+        uint32_t csize, off;
+        int rec, ce;
+        if (pos + 46 > z.n || get32(c) != 0x02014b50u) return z_fail(err, "zip", arch, "repertoire central corrompu");
+        flags = get16(c + 8);
+        csize = get32(c + 20);
+        nl = get16(c + 28);
+        xl = get16(c + 30);
+        cl = get16(c + 32);
+        off = get32(c + 42);
+        ce = 46 + (int)(nl + xl + cl);
+        if (pos + ce > z.n || nl >= FSOPS_PATH_MAX) return z_fail(err, "zip", arch, "repertoire central corrompu");
+        for (k = 0; k < (int)nl; k++) nm[k] = (char)c[46 + k];
+        nm[k] = 0;
+        if (z_selected(nm)) {
+            gone++;
+            if (verbose) { z_init(&l, "d "); z_str(&l, nm); z_str(&l, "\n"); out(l.s); }
+            pos += ce;
+            continue;
+        }
+        if ((long)off + 30 > (long)z.n) return z_fail(err, "zip", arch, "archive tronquee");
+        h = g_zip + off;
+        if (get32(h) != 0x04034b50u) return z_fail(err, "zip", nm, "en-tete local corrompu");
+        lnl = get16(h + 26);
+        lxl = get16(h + 28);
+        rec = 30 + (int)(lnl + lxl) + (int)csize;
+        if (flags & 8u) {
+            /* a data descriptor follows the data, with or without its signature */
+            int d = (int)off + rec;
+            rec += (d + 4 <= z.n && get32(g_zip + d) == 0x08074b50u) ? 16 : 12;
+        }
+        if ((long)off + rec > (long)z.n) return z_fail(err, "zip", arch, "archive tronquee");
+        if (len + rec > (int)sizeof(g_pack) || cd_len + ce > (int)sizeof(g_cd))
+            return z_fail(err, "zip", arch, "archive trop grande (64 Kio max)");
+        for (k = 0; k < rec; k++) g_pack[len + k] = h[k];
+        for (k = 0; k < ce; k++) g_cd[cd_len + k] = c[k];
+        put32(g_cd + cd_len + 42, (uint32_t)len);
+        len += rec;
+        cd_len += ce;
+        kept++;
+        pos += ce;
+    }
+    if (z_unused(err)) return 1;
+    if (kept == 0) return z_fail(err, "zip", arch, "l'archive serait vide (supprimer le fichier)");
+    if (len + cd_len + 22 > FSOPS_FILE_MAX) return z_fail(err, "zip", arch, "archive trop grande (64 Kio max)");
+    for (k = 0; k < len; k++) g_zip[k] = g_pack[k];
+    for (k = 0; k < cd_len; k++) g_zip[len + k] = g_cd[k];
+    e = g_zip + len + cd_len;
+    put32(e, 0x06054b50u);
+    put16(e + 4, 0);
+    put16(e + 6, 0);
+    put16(e + 8, (unsigned)kept);
+    put16(e + 10, (unsigned)kept);
+    put32(e + 12, (uint32_t)cd_len);
+    put32(e + 16, (uint32_t)len);
+    put16(e + 20, 0);
+    k = len + cd_len + 22;
+    rc = fsops_write(io, apath, (const char *)g_zip, k);
+    if (rc != 0) return z_fail(err, "zip", arch, fsops_strerror(rc));
+    z_init(&l, "zip ok ");
+    z_str(&l, fsops_basename(apath));
+    z_str(&l, " -");
+    z_int(&l, gone);
+    z_str(&l, gone > 1 ? " entrees, " : " entree, ");
+    z_int(&l, kept);
+    z_str(&l, kept > 1 ? " restantes " : " restante ");
+    z_int(&l, k);
+    z_str(&l, " octets\n");
+    out(l.s);
+    return 0;
+}
+
 int shzip_run(const fsops_io_t *io, const char *cwd, int prog, char args[][128], int argc,
               shz_out_fn out, shz_out_fn err) {
     static const char *const usage_zip = "usage zip [-r] [-v] <archive.zip> <chemins...>";
@@ -631,7 +727,7 @@ int shzip_run(const fsops_io_t *io, const char *cwd, int prog, char args[][128],
     static const char *paths[SHZIP_MAX_ENTRIES];
     const char *dir = 0;
     const char *cmd = prog ? "unzip" : "zip";
-    int i, j, np = 0, verbose = 0, mode = 'x', want_d = 0, in_x = 0;
+    int i, j, np = 0, verbose = 0, mode = 'x', want_d = 0, in_x = 0, del = 0;
     if (!io || (prog != SHZIP_ZIP && prog != SHZIP_UNZIP)) return 1;
     g_nzsel = 0;
     g_nzexcl = 0;
@@ -645,6 +741,7 @@ int shzip_run(const fsops_io_t *io, const char *cwd, int prog, char args[][128],
                 char c = a[j];
                 if (c == 'v') verbose = 1;
                 else if (prog == SHZIP_ZIP && c == 'r') {}
+                else if (prog == SHZIP_ZIP && c == 'd') del = 1;
                 else if (prog == SHZIP_UNZIP && (c == 'l' || c == 't' || c == 'p') && mode == 'x') mode = c;
                 else if (prog == SHZIP_UNZIP && c == 'd' && !a[j + 1]) want_d = 1;
                 else return z_fail(err, cmd, 0, prog ? usage_unzip : usage_zip);
@@ -662,6 +759,8 @@ int shzip_run(const fsops_io_t *io, const char *cwd, int prog, char args[][128],
     if (in_x && !g_nzexcl) return z_fail(err, cmd, 0, prog ? usage_unzip : usage_zip);
     if (prog == SHZIP_ZIP) {
         if (np < 2) return z_fail(err, "zip", 0, usage_zip);
+        if (del) return g_nzexcl ? z_fail(err, "zip", 0, usage_zip)
+                                 : do_delete(io, cwd, paths[0], paths + 1, np - 1, verbose, out, err);
         return do_zip(io, cwd, paths[0], paths + 1, np - 1, verbose, out, err);
     }
     if (np < 1 || want_d || (dir && mode != 'x')) return z_fail(err, "unzip", 0, usage_unzip);

@@ -3,7 +3,9 @@
 #include "mockfs.h"
 #include "shell_zip.h"
 #include "shell_gzip.h"
+#include "shell_tar.h"
 #include "osui_files.h"
+#include "lot154_arc.inc"
 
 static osui_files_t F;
 static osui_app_view_t V;
@@ -313,6 +315,203 @@ static void test_info_lists_archives(void) {
     TEST_ASSERT_EQUAL_STRING("/home/dd  dossier", F.status);
 }
 
+
+/* Lot 154: Enter on an archive lists its members in the window; Enter
+ * extracts one with the shell's checks, p previews, Backspace leaves */
+static void arc_tree(void) {
+    char args[2][128] = {"dd.zip", "dd"};
+    char targs[3][128] = {"-czf", "dd.tgz", "dd"};
+    mfs_reset();
+    mfs_add("/home/dd", 1, 0, 0);
+    mfs_add("/home/dd/f.txt", 0, "fichier\nligne 2\n", 16);
+    mfs_add("/home/dd/sub", 1, 0, 0);
+    mfs_add("/home/dd/sub/g.txt", 0, "gee\n", 4);
+    TEST_ASSERT_EQUAL(0, shzip_run(&mfs_io, "/home", SHZIP_ZIP, args, 2, z_sink, z_sink));
+    TEST_ASSERT_EQUAL(0, sht_run(&mfs_io, "/home", targs, 3, z_sink, z_sink));
+    mfs_add("/home/out", 1, 0, 0);
+    mfs_add("/home/bad.zip", 0, "PK not really", 13);
+}
+
+static void test_browse_tar_archive(void) {
+    osui_app_view_t v;
+    int i, found = 0;
+    arc_tree();
+    osui_files_open(&F, &mfs_io, "/home");
+    select_by_name("dd.tgz");
+    TEST_ASSERT_EQUAL(OSUI_FILES_NONE, osui_files_key(&F, '\n'));
+    TEST_ASSERT_EQUAL(OSUI_FILES_ARCHIVE, F.mode);
+    TEST_ASSERT_EQUAL(OSUI_ARC_TAR, F.arc_kind);
+    TEST_ASSERT_EQUAL_STRING("/home/dd.tgz", F.arc);
+    TEST_ASSERT_EQUAL(4, F.n);
+    TEST_ASSERT_EQUAL(4, F.arc_total);
+    TEST_ASSERT_EQUAL_STRING("osui files arc open /home/dd.tgz 4 membres", F.log);
+    TEST_ASSERT_EQUAL(0, strncmp(F.status, "archive: 4 membres, Entree extrait", 34));
+    TEST_ASSERT_EQUAL_STRING("dd", F.aname[0]);
+    TEST_ASSERT_EQUAL(OS_DIRENT_DIR, F.ent[0].flags);
+    for (i = 0; i < F.n; i++) if (strcmp(F.aname[i], "dd/f.txt") == 0) { found = 1; TEST_ASSERT_EQUAL(16, F.ent[i].size); }
+    TEST_ASSERT_TRUE(found);
+    /* the window shows the members and the archive as the last crumb */
+    osui_files_render(&F, &v);
+    TEST_ASSERT_EQUAL_STRING("Fichiers - /home/dd.tgz", v.title);
+    TEST_ASSERT_NOT_NULL(strstr(v.rows[0], "> home > [dd.tgz]"));
+    TEST_ASSERT_EQUAL(0, strncmp(v.rows[2], "+ dd/", 5));
+    /* dd/f.txt: preview, info, then extraction into the current directory */
+    while (strcmp(F.aname[F.sel], "dd/f.txt") != 0) osui_files_key(&F, 31);
+    osui_files_key(&F, 'p');
+    TEST_ASSERT_EQUAL_STRING("dd/f.txt: fichier", F.status);
+    TEST_ASSERT_EQUAL_STRING("osui files arc view dd/f.txt fichier", F.log);
+    osui_files_key(&F, 'i');
+    TEST_ASSERT_EQUAL_STRING("dd/f.txt  fichier 16 octets (archive)", F.status);
+    /* the member exists in /home: the shell's tar refuses */
+    osui_files_key(&F, '\n');
+    TEST_ASSERT_EQUAL_STRING("tar: dd/f.txt: existe deja", F.status);
+    TEST_ASSERT_EQUAL_STRING("osui files arc refused dd/f.txt | tar: dd/f.txt: existe deja", F.log);
+    /* leave, go to /home/out, open ../dd.tgz there and extract dd/sub */
+    osui_files_key(&F, '\b');
+    TEST_ASSERT_EQUAL(OSUI_FILES_BROWSE, F.mode);
+    TEST_ASSERT_EQUAL_STRING("dd.tgz", F.ent[F.sel].name);
+    TEST_ASSERT_EQUAL_STRING("osui files arc close /home/dd.tgz", F.log);
+    TEST_ASSERT_EQUAL(0, osui_files_cd(&F, "/home/out"));
+    TEST_ASSERT_EQUAL(0, osui_files_arc_open(&F, "../dd.tgz"));
+    while (strcmp(F.aname[F.sel], "dd/sub") != 0) osui_files_key(&F, 31);
+    osui_files_key(&F, 'e');
+    TEST_ASSERT_EQUAL_STRING("tar ok 2 entrees extraites dans /home/out", F.status);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/dd/sub/g.txt") >= 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/dd/f.txt") < 0);
+    /* Escape leaves the archive, not the window */
+    TEST_ASSERT_EQUAL(OSUI_FILES_NONE, osui_files_key(&F, 27));
+    TEST_ASSERT_EQUAL(OSUI_FILES_BROWSE, F.mode);
+    TEST_ASSERT_EQUAL(1, F.active);
+}
+
+static void test_browse_zip_archive(void) {
+    arc_tree();
+    osui_files_open(&F, &mfs_io, "/home/out");
+    TEST_ASSERT_EQUAL(0, osui_files_arc_open(&F, "/home/dd.zip"));
+    TEST_ASSERT_EQUAL(OSUI_ARC_ZIP, F.arc_kind);
+    TEST_ASSERT_EQUAL(4, F.n);
+    /* a zip directory with content: the directory and what lies under it */
+    while (strcmp(F.aname[F.sel], "dd/sub") != 0) osui_files_key(&F, 31);
+    TEST_ASSERT_EQUAL(OS_DIRENT_DIR, F.ent[F.sel].flags);
+    osui_files_key(&F, '\n');
+    TEST_ASSERT_EQUAL_STRING("unzip ok 2 entrees extraites dans /home/out", F.status);
+    TEST_ASSERT_TRUE(mfs_find("/home/out/dd/sub/g.txt") >= 0);
+    osui_files_key(&F, 0x12);   /* Home */
+    while (strcmp(F.aname[F.sel], "dd/f.txt") != 0) osui_files_key(&F, 31);
+    osui_files_key(&F, 'p');
+    TEST_ASSERT_EQUAL_STRING("dd/f.txt: fichier", F.status);
+    /* toolbar inside an archive: Info works, the others ask to leave */
+    osui_files_tool(&F, OSUI_FT_INFO);
+    TEST_ASSERT_EQUAL_STRING("dd/f.txt  fichier 16 octets (archive)", F.status);
+    osui_files_tool(&F, OSUI_FT_NEWDIR);
+    TEST_ASSERT_EQUAL(OSUI_FILES_ARCHIVE, F.mode);
+    TEST_ASSERT_EQUAL(0, strncmp(F.status, "dans une archive", 16));
+    osui_files_tool(&F, OSUI_FT_OPEN);
+    TEST_ASSERT_EQUAL_STRING("unzip ok 1 entree extraite dans /home/out", F.status);
+    /* a click on the breadcrumb leaves the archive */
+    osui_files_click(&F, 0, 3, 0);
+    TEST_ASSERT_EQUAL(OSUI_FILES_BROWSE, F.mode);
+}
+
+static void test_browse_errors(void) {
+    arc_tree();
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL(1, osui_files_arc_open(&F, "bad.zip"));
+    TEST_ASSERT_EQUAL(OSUI_FILES_BROWSE, F.mode);
+    TEST_ASSERT_EQUAL(0, strncmp(F.status, "unzip: ", 7));
+    TEST_ASSERT_EQUAL(0, strncmp(F.log, "osui files arc error unzip: ", 28));
+    TEST_ASSERT_EQUAL(1, osui_files_arc_open(&F, "dd"));
+    TEST_ASSERT_EQUAL_STRING("pas une archive: dd", F.status);
+    TEST_ASSERT_EQUAL(OSUI_ARC_TAR, osui_files_arc_kind("a.tar"));
+    TEST_ASSERT_EQUAL(OSUI_ARC_TAR, osui_files_arc_kind("a.tar.gz"));
+    TEST_ASSERT_EQUAL(OSUI_ARC_TAR, osui_files_arc_kind("a.tgz"));
+    TEST_ASSERT_EQUAL(OSUI_ARC_ZIP, osui_files_arc_kind("a.zip"));
+    TEST_ASSERT_EQUAL(OSUI_ARC_NONE, osui_files_arc_kind(".zip"));
+    TEST_ASSERT_EQUAL(OSUI_ARC_NONE, osui_files_arc_kind("a.gz"));
+    /* Enter on a plain file still opens it */
+    select_by_name("dd.zip");
+    osui_files_key(&F, 31);
+    if (strcmp(F.ent[F.sel].name, "dd.tgz") == 0) osui_files_key(&F, 31);
+    TEST_ASSERT_EQUAL(OSUI_ARC_NONE, osui_files_arc_kind(F.ent[F.sel].name));
+    TEST_ASSERT_EQUAL(OS_DIRENT_DIR == F.ent[F.sel].flags ? OSUI_FILES_NONE : OSUI_FILES_OPEN, osui_files_key(&F, '\n'));
+}
+
+
+/* Lot 154: Suppr then o removes a member from the archive (tar --delete,
+ * zip -d); another key cancels */
+static void test_browse_delete_member(void) {
+    arc_tree();
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL(0, osui_files_arc_open(&F, "dd.tgz"));
+    while (strcmp(F.aname[F.sel], "dd/f.txt") != 0) osui_files_key(&F, 31);
+    osui_files_key(&F, 0x14);
+    TEST_ASSERT_EQUAL_STRING("Supprimer de l'archive dd/f.txt ? o = oui", F.status);
+    osui_files_key(&F, 'n');
+    TEST_ASSERT_EQUAL_STRING("suppression annulee", F.status);
+    TEST_ASSERT_EQUAL(4, F.n);
+    osui_files_key(&F, 0x14);
+    osui_files_key(&F, 'o');
+    TEST_ASSERT_EQUAL(0, strncmp(F.status, "tar ok dd.tgz -1 entree, 3 restantes ", 37));
+    TEST_ASSERT_EQUAL(0, strncmp(F.log, "osui files arc delete dd/f.txt | tar ok dd.tgz -1 entree", 56));
+    TEST_ASSERT_EQUAL(3, F.n);
+    TEST_ASSERT_EQUAL(OSUI_FILES_ARCHIVE, F.mode);
+    /* zip: a directory goes with its content (toolbar [Suppr]) */
+    osui_files_key(&F, 27);
+    TEST_ASSERT_EQUAL(0, osui_files_arc_open(&F, "dd.zip"));
+    while (strcmp(F.aname[F.sel], "dd/sub") != 0) osui_files_key(&F, 31);
+    osui_files_tool(&F, OSUI_FT_DELETE);
+    osui_files_key(&F, 'o');
+    TEST_ASSERT_EQUAL(0, strncmp(F.status, "zip ok dd.zip -2 entrees, 2 restantes ", 38));
+    TEST_ASSERT_EQUAL(2, F.n);
+    TEST_ASSERT_EQUAL_STRING("dd", F.aname[0]);
+    TEST_ASSERT_EQUAL_STRING("dd/f.txt", F.aname[1]);
+    /* dd with its content would empty the archive: the shell refuses */
+    osui_files_key(&F, 0x12);
+    osui_files_key(&F, 0x14);
+    osui_files_key(&F, 'o');
+    TEST_ASSERT_EQUAL_STRING("zip: /home/dd.zip: l'archive serait vide (supprimer le fichier)", F.status);
+    TEST_ASSERT_EQUAL(2, F.n);
+    TEST_ASSERT_EQUAL(0, strncmp(F.log, "osui files arc refused ", 23));
+}
+
+
+/* Lot 154: links in a Python pax archive (lot154_arc.inc): the symbolic
+ * link is listed as a link and refused, the hard link is a file member */
+static void test_browse_links(void) {
+    osui_app_view_t v;
+    int i, sl = -1, hl = -1;
+    (void)GNU_TGZ;
+    (void)ZIP64_ZIP;
+    mfs_reset();
+    mfs_add("/home/p.tgz", 0, (const char *)PAX_TGZ, (int)sizeof(PAX_TGZ));
+    osui_files_open(&F, &mfs_io, "/home");
+    TEST_ASSERT_EQUAL(0, osui_files_arc_open(&F, "p.tgz"));
+    TEST_ASSERT_EQUAL(5, F.n);
+    TEST_ASSERT_EQUAL(5, F.arc_total);
+    TEST_ASSERT_NULL(strstr(F.status, "affiches"));
+    for (i = 0; i < F.n; i++) {
+        if (strcmp(F.aname[i], "m154/s") == 0) sl = i;
+        if (strcmp(F.aname[i], "m154/h") == 0) hl = i;
+    }
+    TEST_ASSERT_TRUE(sl >= 0 && hl >= 0);
+    TEST_ASSERT_EQUAL(1, F.alink[sl]);
+    TEST_ASSERT_EQUAL(0, F.alink[hl]);
+    F.sel = sl;
+    osui_files_render(&F, &v);
+    TEST_ASSERT_NOT_NULL(strstr(v.rows[2 + sl], "   lien"));
+    osui_files_key(&F, '\n');
+    TEST_ASSERT_EQUAL_STRING("lien symbolique: le VFS n'en a pas, ignore: m154/s", F.status);
+    osui_files_key(&F, 'p');
+    TEST_ASSERT_EQUAL_STRING("pas un fichier: m154/s", F.status);
+    /* the hard link alone: tar copies the bytes of its target, which
+     * comes earlier in the archive */
+    F.sel = hl;
+    osui_files_key(&F, '\n');
+    TEST_ASSERT_EQUAL_STRING("tar ok 1 entree extraite dans /home", F.status);
+    TEST_ASSERT_EQUAL(10, fsops_read(&mfs_io, "/home/m154/h", F.input, (int)sizeof(F.input)));
+    TEST_ASSERT_EQUAL(0, memcmp(F.input, "alpha 154\n", 10));
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_browse_and_breadcrumbs);
@@ -326,6 +525,11 @@ int main(void) {
     RUN_TEST(test_zip_directory_with_tar);
     RUN_TEST(test_zip_unzips_archive);
     RUN_TEST(test_info_lists_archives);
+    RUN_TEST(test_browse_tar_archive);
+    RUN_TEST(test_browse_zip_archive);
+    RUN_TEST(test_browse_errors);
+    RUN_TEST(test_browse_delete_member);
+    RUN_TEST(test_browse_links);
     unity_print_results();
     unity_cleanup();
     return (unity_stats.tests_failed == 0) ? 0 : 1;

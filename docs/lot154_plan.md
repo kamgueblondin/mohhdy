@@ -74,7 +74,7 @@ PR 313. US-031 stays partial, phase3_complete stays false.
   Python tarfile, a ZIP64 archive made by Python zipfile, vectors in
   the generated lot154_arc.inc).
 
-### Shell: GNU tar member selection (shell_tar.c)
+### Shell: GNU tar member selection, append, compare and delete (shell_tar.c)
 
 - Names after the archive select members in -t and -x: the name
   itself, everything under a directory name (by whole components:
@@ -88,12 +88,28 @@ PR 313. US-031 stays partial, phase3_complete stays false.
   line are kept.
 - -O / --to-stdout prints the selected files to the console instead
   of writing them (nothing is created, existing files do not matter).
+- -r / --append adds paths after the last member (pax and GNU
+  records are skipped to find the end). The whole archive is in
+  memory, so a gzip archive is decompressed, extended and compressed
+  again (GNU tar refuses compressed archives); the bounds of -c apply
+  and the archive cannot be added to itself.
+- --delete removes the selected members with the pax / GNU records
+  that precede them (bytes moved down in place, gzip compressed again
+  when it was); a missing name writes nothing and an archive left
+  empty is refused.
+- -d / --compare / --diff checks every selected member against the
+  file of the same name (under -C DIR when given): "absent du disque",
+  "taille differente", "contenu different", "(n')est (pas) un dossier
+  sur le disque"; the command fails when there is a difference and
+  -v lists the identical members. Long forms --list, --extract and
+  --create are accepted too.
 - The usage line is unchanged; the glob is iterative with one
   backtrack point (cost bounded by pattern length times name length).
 - Proof: test_lot154_arc (test_tar_glob, _select_members, _exclude,
-  _to_stdout), make qemu-lot154 (step_tar_select).
+  _to_stdout, _append, _compare, _delete), make qemu-lot154
+  (step_tar_select).
 
-### Shell: Info-ZIP member selection (shell_zip.c)
+### Shell: Info-ZIP member selection and deletion (shell_zip.c)
 
 - unzip takes member names or wildcards after the archive (whole-name
   match with the same glob as tar; a directory entry is compared
@@ -104,19 +120,57 @@ PR 313. US-031 stays partial, phase3_complete stays false.
   out of a new zip (the roots named on the command line stay).
 - unzip -p prints the selected files to the console (CRC checked,
   nothing written).
+- zip -d ARCHIVE NAMES... removes the matching members: the other
+  local records are copied as they are (data descriptors included)
+  and the central directory is rewritten with the new offsets. A name
+  that matches nothing is an error and nothing is written; an archive
+  left empty is refused; a ZIP64 archive is refused (its 8-byte
+  offsets would need rewriting).
 - Proof: test_lot154_arc (test_unzip_select_members,
-  test_zip_exclude_and_print), make qemu-lot154.
+  test_zip_exclude_and_print, test_zip_delete,
+  test_zip_delete_zip64_refused), make qemu-lot154.
 
-### GUI: archive listing in the file explorer (osui_files.c)
+### Shell: gzip -r, -d, -c and several files (shell_gzip.c)
+
+- gzip -r DIR compresses every file under DIR that does not end in
+  .gz (6 levels, 64 entries a level); gzip -d -r and gunzip -r
+  restore every .gz. A file that fails is reported and the walk goes
+  on; the summary line counts files, skipped names and errors, and the
+  command fails when there was an error. -r on a file is that file.
+- gzip -d is gunzip and takes several files; gzip and gzip -d go on
+  after a failing file. -c with -d (or gunzip -c) prints the
+  decompressed bytes like zcat, nothing written; gzip -c alone stays
+  a usage error (it would print binary data).
+- The Lot 153 forms and usage lines are unchanged ("gunzip a.gz
+  destination" keeps its destination argument).
+- Proof: test_lot154_arc (test_gzip_recursive,
+  test_gzip_several_and_stdout), make qemu-lot154.
+
+### GUI: archive listing and browsing in the file explorer (osui_files.c)
 
 - [Info] (i) on a .tar.gz, .tgz, .tar, .zip or .gz appends the
   summary line of the shell's own listing (tar -tf, unzip -l,
   gzip -l: one code path with the console) to the info line; a
   damaged archive shows the error line instead.
+- Enter on a .tar, .tar.gz, .tgz or .zip browses it in the same
+  window: the members (from the shell's tar -tf / unzip -l) are listed
+  with sizes and kinds, the archive is the last crumb of the
+  breadcrumb and the title. Enter (or e, or a double click) extracts
+  the selected member, a directory with what lies under it, into the
+  current directory through the shell's tar -xf / unzip (no
+  overwrite, no absolute or ".." names); p previews the first line of
+  a file member (tar -O / unzip -p, nothing written); i shows its
+  size; Suppr (or the [Suppr] button) then o removes the member, a
+  directory with its content, through the shell's tar --delete /
+  zip -d and reads the listing again (the shell refuses to empty an
+  archive); Backspace, Left, Escape or a click on the breadcrumb go back
+  to the directory. Up to 64 members are shown (the explorer list
+  bound); the status says when an archive has more.
 - The chat and explorer windows pass the shared chrome check at 2x
   (title, enlargeable buttons, maximize, restore, close).
-- Proof: test_osui_files (test_info_lists_archives), make
-  qemu-lot154.
+- Proof: test_osui_files (test_info_lists_archives,
+  test_browse_tar_archive, test_browse_zip_archive,
+  test_browse_errors, test_browse_delete_member), make qemu-lot154.
 
 ## Tests
 
@@ -130,8 +184,10 @@ PR 313. US-031 stays partial, phase3_complete stays false.
   the server log is checked for the chunk sizes and the cut body.
   Then date, tar -czf / -tvf, gzip -l, zip / unzip -l -v with the RTC
   date; tar -tf with a member name, --to-stdout, a missing name and
-  --exclude=*.gz on creation; unzip -l / -p with a member name and
-  zip -x; then the explorer [Info] on m.tgz and m.zip and the shared
+  --exclude=*.gz on creation; tar -r on the gzip archive and tar -d
+  before and after a change; unzip -l / -p with a member name and
+  zip -x, zip -d; gzip -r, gzip -dc and gunzip -r on a tree; then the explorer [Info] on m.tgz and m.zip, Enter into
+  both archives (info, preview, extraction, refusal, Suppr, leave) and the shared
   chrome of the chat and explorer windows at q=8.
 
 ## Not in this lot (honest)
@@ -145,8 +201,9 @@ PR 313. US-031 stays partial, phase3_complete stays false.
   (they are listed only); no encrypted zip.
 - RequestInit mode, cache, credentials, referrer, integrity and
   keepalive are still shown but not enforced.
-- The 8000 hand-written line target of the lot was not reached
-  (about 5 900 added lines, 77 of them generated).
+- zip -d refuses ZIP64 archives; tar -r on a gzip archive rewrites it
+  whole (the archive is in memory, 64 KiB compressed at most); the
+  explorer lists at most 64 members of an archive.
 - US-068/US-073, US-076, US-080 and US-081 are unchanged and stay
   partial. US-078 and US-097 stay simule.
 

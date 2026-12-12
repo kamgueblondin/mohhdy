@@ -665,6 +665,208 @@ static void test_zip_exclude_and_print(void) {
     TEST_ASSERT_EQUAL(1, zipc(SHZIP_ZIP, "g.zip docs -x"));
 }
 
+
+/* Lot 154: tar -r appends after the last member (plain and gzip) */
+static void test_tar_append(void) {
+    sel_tree();
+    mfs_add("/home/new.txt", 0, "nouveau\n", 8);
+    TEST_ASSERT_EQUAL(0, tar("-cf a.tar docs/a.txt"));
+    TEST_ASSERT_EQUAL(0, tar("-rvf a.tar new.txt docs/deep"));
+    TEST_ASSERT_EQUAL_STRING("a new.txt\na docs/deep/\na docs/deep/c.txt\n"
+                             "tar ok a.tar +3 entrees, 4 au total 4608 octets\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, tar("-tf a.tar"));
+    TEST_ASSERT_EQUAL_STRING("docs/a.txt 6\nnew.txt 8\ndocs/deep/\ndocs/deep/c.txt 6\ntar ok 4 entrees\n", g_outbuf);
+    /* gzip: decompressed, extended, compressed again */
+    TEST_ASSERT_EQUAL(0, tar("-czf a.tgz docs/a.txt"));
+    TEST_ASSERT_EQUAL(0, tar("--append -f a.tgz new.txt"));
+    TEST_ASSERT_EQUAL(0, strncmp(g_outbuf, "tar ok a.tgz +1 entree, 2 au total ", 35));
+    TEST_ASSERT_EQUAL(0, tar("-tf a.tgz"));
+    TEST_ASSERT_EQUAL_STRING("docs/a.txt 6\nnew.txt 8\ntar ok 2 entrees (gzip)\n", g_outbuf);
+    /* --exclude applies to what is appended */
+    TEST_ASSERT_EQUAL(0, tar("-rf a.tar docs/cache --exclude=*.bin"));
+    TEST_ASSERT_EQUAL(0, tar("-tf a.tar docs/cache"));
+    TEST_ASSERT_EQUAL_STRING("docs/cache/\ntar ok 1 entree\n", g_outbuf);
+    /* errors: missing archive, not a tar, the archive itself, no paths */
+    TEST_ASSERT_EQUAL(1, tar("-rf none.tar new.txt"));
+    TEST_ASSERT_EQUAL_STRING("tar: none.tar: fichier introuvable\n", g_errbuf);
+    TEST_ASSERT_EQUAL(1, tar("-rf new.txt docs/a.txt"));
+    TEST_ASSERT_EQUAL_STRING("tar: new.txt: pas une archive tar\n", g_errbuf);
+    TEST_ASSERT_EQUAL(1, tar("-rf a.tar a.tar"));
+    TEST_ASSERT_EQUAL_STRING("tar: a.tar: l'archive ne s'ajoute pas a elle-meme\n", g_errbuf);
+    TEST_ASSERT_EQUAL(1, tar("-rf a.tar"));
+    TEST_ASSERT_EQUAL(1, tar("-rf a.tar absent.txt"));
+    TEST_ASSERT_EQUAL_STRING("tar: absent.txt: fichier introuvable\n", g_errbuf);
+    TEST_ASSERT_EQUAL(1, tar("-rtf a.tar x"));
+}
+
+/* Lot 154: tar -d compares members with the files on disk */
+static void test_tar_compare(void) {
+    sel_tree();
+    TEST_ASSERT_EQUAL(0, tar("-czf d.tgz docs"));
+    TEST_ASSERT_EQUAL(0, tar("-df d.tgz"));
+    TEST_ASSERT_EQUAL_STRING("tar ok 7 entrees identiques dans /home\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, tar("--compare -vf d.tgz docs/a.txt"));
+    TEST_ASSERT_EQUAL_STRING("= docs/a.txt\ntar ok 1 entree identique dans /home\n", g_outbuf);
+    /* change one file, resize another, remove a third */
+    TEST_ASSERT_EQUAL(0, fsops_write(&mfs_io, "/home/docs/a.txt", "ALPHA\n", 6));
+    TEST_ASSERT_EQUAL(0, fsops_write(&mfs_io, "/home/docs/b.log", "longer log\n", 11));
+    TEST_ASSERT_EQUAL(0, fsops_rm(&mfs_io, "/home/docs/deep/c.txt"));
+    TEST_ASSERT_EQUAL(1, tar("--diff -f d.tgz"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "docs/a.txt: contenu different\n"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "docs/b.log: taille differente\n"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "docs/deep/c.txt: absent du disque\n"));
+    TEST_ASSERT_EQUAL_STRING("tar: 3 differences, 4 identiques\n", g_errbuf);
+    /* against another directory (-C): only the selected member */
+    TEST_ASSERT_EQUAL(1, tar("-df d.tgz -C out docs/a.txt"));
+    TEST_ASSERT_EQUAL_STRING("docs/a.txt: absent du disque\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, tar("-xf d.tgz -C out docs/a.txt"));
+    TEST_ASSERT_EQUAL(0, tar("-df d.tgz -C out docs/a.txt"));
+    TEST_ASSERT_EQUAL_STRING("tar ok 1 entree identique dans /home/out\n", g_outbuf);
+    /* a directory member that is a file on disk, and a missing name */
+    TEST_ASSERT_EQUAL(0, fsops_rmdir(&mfs_io, "/home/docs/deep"));
+    TEST_ASSERT_EQUAL(0, fsops_write(&mfs_io, "/home/docs/deep", "x", 1));
+    TEST_ASSERT_EQUAL(1, tar("-df d.tgz docs/deep"));
+    TEST_ASSERT_EQUAL_STRING("docs/deep: n'est pas un dossier sur le disque\n"
+                             "docs/deep/c.txt: absent du disque\n", g_outbuf);
+    TEST_ASSERT_EQUAL(1, tar("-df d.tgz nothere"));
+    TEST_ASSERT_EQUAL_STRING("tar: nothere: introuvable dans l'archive\n", g_errbuf);
+    TEST_ASSERT_EQUAL(1, tar("-dOf d.tgz"));
+}
+
+
+/* Lot 154: zip -d removes members and rewrites the central directory */
+static void test_zip_delete(void) {
+    char back[16];
+    sel_tree();
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_ZIP, "d.zip docs"));
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_ZIP, "-d -v d.zip docs/cache docs/cache/* *.log"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "d docs/cache/\n"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "d docs/cache/x.bin\n"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "d docs/b.log\n"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "zip ok d.zip -3 entrees, 4 restantes "));
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-l d.zip"));
+    TEST_ASSERT_EQUAL_STRING("docs/\ndocs/deep/\ndocs/deep/c.txt 6\ndocs/a.txt 6\nunzip ok 4 entrees\n", g_outbuf);
+    /* the rewritten archive is intact and extracts */
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-t d.zip"));
+    TEST_ASSERT_EQUAL_STRING("unzip ok d.zip intact (4 entrees)\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "d.zip -d out"));
+    TEST_ASSERT_EQUAL(6, fsops_read(&mfs_io, "/home/out/docs/deep/c.txt", back, 16));
+    TEST_ASSERT(memcmp(back, "gamma\n", 6) == 0);
+    /* a name that matches nothing: error, archive unchanged */
+    TEST_ASSERT_EQUAL(1, zipc(SHZIP_ZIP, "-d d.zip docs/a.txt nothere"));
+    TEST_ASSERT_EQUAL_STRING("unzip: nothere: introuvable dans l'archive\n", g_errbuf);
+    TEST_ASSERT_EQUAL(0, zipc(SHZIP_UNZIP, "-l d.zip docs/a.txt"));
+    /* deleting everything is refused; -d with -x is a usage error */
+    TEST_ASSERT_EQUAL(1, zipc(SHZIP_ZIP, "-d d.zip *"));
+    TEST_ASSERT_EQUAL_STRING("zip: d.zip: l'archive serait vide (supprimer le fichier)\n", g_errbuf);
+    TEST_ASSERT_EQUAL(1, zipc(SHZIP_ZIP, "-d d.zip docs/a.txt -x *.txt"));
+    TEST_ASSERT_EQUAL(1, zipc(SHZIP_ZIP, "-d d.zip"));
+    TEST_ASSERT_EQUAL(1, zipc(SHZIP_ZIP, "-d none.zip a"));
+    TEST_ASSERT_NOT_NULL(strstr(g_errbuf, "none.zip: fichier introuvable"));
+}
+
+/* zip -d on a Python-made ZIP64 archive is refused, not corrupted */
+static void test_zip_delete_zip64_refused(void) {
+    int n;
+    mfs_reset();
+    mfs_add("/home/z64.zip", 0, (const char *)ZIP64_ZIP, (int)sizeof(ZIP64_ZIP));
+    TEST_ASSERT_EQUAL(1, zipc(SHZIP_ZIP, "-d z64.zip *"));
+    TEST_ASSERT_EQUAL_STRING("zip: z64.zip: zip64: suppression non geree\n", g_errbuf);
+    TEST_ASSERT_NOT_NULL(file_data("/home/z64.zip", &n));
+    TEST_ASSERT_EQUAL((int)sizeof(ZIP64_ZIP), n);
+}
+
+
+/* Lot 154: gzip -r, -d, -c and several files */
+static void test_gzip_recursive(void) {
+    char back[16];
+    sel_tree();
+    mfs_add("/home/docs/old.gz", 0, "not gzip", 8);
+    TEST_ASSERT_EQUAL(0, gz(SHZ_GZIP, "-r docs"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "gzip ok a.txt.gz 6 -> "));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "gzip ok c.txt.gz 6 -> "));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "gzip ok x.bin.gz 2 -> "));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "gzip ok /home/docs: 4 fichiers, 1 ignore\n"));
+    TEST_ASSERT_TRUE(mfs_find("/home/docs/a.txt") < 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/docs/deep/c.txt.gz") >= 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/docs/cache/x.bin.gz") >= 0);
+    /* gzip -d -r restores them; the fake old.gz fails, the walk goes on */
+    TEST_ASSERT_EQUAL(1, gz(SHZ_GZIP, "-d -r docs"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "gunzip fini /home/docs: 4 fichiers, 1 erreur\n"));
+    TEST_ASSERT_NOT_NULL(strstr(g_errbuf, "gunzip: /home/docs/old.gz: "));
+    TEST_ASSERT_EQUAL(6, fsops_read(&mfs_io, "/home/docs/deep/c.txt", back, 16));
+    TEST_ASSERT(memcmp(back, "gamma\n", 6) == 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/docs/deep/c.txt.gz") < 0);
+    /* -k keeps the sources; gunzip -r is the same as gzip -d -r */
+    TEST_ASSERT_EQUAL(0, fsops_rm(&mfs_io, "/home/docs/old.gz"));
+    TEST_ASSERT_EQUAL(0, gz(SHZ_GZIP, "-rk docs/deep"));
+    TEST_ASSERT_TRUE(mfs_find("/home/docs/deep/c.txt") >= 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/docs/deep/c.txt.gz") >= 0);
+    TEST_ASSERT_EQUAL(0, fsops_rm(&mfs_io, "/home/docs/deep/c.txt"));
+    TEST_ASSERT_EQUAL(0, gz(SHZ_GUNZIP, "-r docs/deep"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "gunzip ok /home/docs/deep: 1 fichier\n"));
+    /* -r on a file is the file itself; on nothing, an error */
+    TEST_ASSERT_EQUAL(0, gz(SHZ_GZIP, "-r docs/a.txt"));
+    TEST_ASSERT_EQUAL(0, strncmp(g_outbuf, "gzip ok a.txt.gz 6 -> ", 22));
+    TEST_ASSERT_EQUAL(1, gz(SHZ_GZIP, "-r nothere"));
+    TEST_ASSERT_EQUAL_STRING("gzip: nothere: fichier introuvable\n", g_errbuf);
+}
+
+static void test_gzip_several_and_stdout(void) {
+    sel_tree();
+    TEST_ASSERT_EQUAL(0, gz(SHZ_GZIP, "docs/a.txt docs/b.log"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "gzip ok a.txt.gz "));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "gzip ok b.log.gz "));
+    /* -dc prints, writes nothing; several files in order */
+    TEST_ASSERT_EQUAL(0, gz(SHZ_GZIP, "-dc docs/a.txt.gz docs/b.log.gz"));
+    TEST_ASSERT_EQUAL_STRING("alpha\nlog\n", g_outbuf);
+    TEST_ASSERT_TRUE(mfs_find("/home/docs/a.txt") < 0);
+    TEST_ASSERT_EQUAL(0, gz(SHZ_GUNZIP, "-c docs/b.log.gz"));
+    TEST_ASSERT_EQUAL_STRING("log\n", g_outbuf);
+    /* gzip -d with several files; one missing: the others are done */
+    TEST_ASSERT_EQUAL(1, gz(SHZ_GZIP, "-d docs/a.txt.gz nothere.gz docs/b.log.gz"));
+    TEST_ASSERT_EQUAL_STRING("gunzip: nothere.gz: fichier introuvable\n", g_errbuf);
+    TEST_ASSERT_TRUE(mfs_find("/home/docs/a.txt") >= 0);
+    TEST_ASSERT_TRUE(mfs_find("/home/docs/b.log") >= 0);
+    /* usage: gzip -c without -d, -l with -r, zcat with two files */
+    TEST_ASSERT_EQUAL(1, gz(SHZ_GZIP, "-c docs/a.txt"));
+    TEST_ASSERT_EQUAL_STRING("gzip: usage gzip [-k] [-l] [-t] <fichier>\n", g_errbuf);
+    TEST_ASSERT_EQUAL(1, gz(SHZ_GZIP, "-lr docs"));
+    TEST_ASSERT_EQUAL(1, gz(SHZ_ZCAT, "a.gz b.gz"));
+    TEST_ASSERT_EQUAL(1, gz(SHZ_GZIP, "-dck docs/a.txt.gz"));
+}
+
+
+/* Lot 154: tar --delete, with the pax records of a Python archive */
+static void test_tar_delete(void) {
+    sel_tree();
+    TEST_ASSERT_EQUAL(0, tar("-cf d.tar docs"));
+    TEST_ASSERT_EQUAL(0, tar("--delete -vf d.tar docs/cache docs/b.log"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "d docs/cache/\n"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "d docs/cache/x.bin\n"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "d docs/b.log\n"));
+    TEST_ASSERT_NOT_NULL(strstr(g_outbuf, "tar ok d.tar -3 entrees, 4 restantes "));
+    TEST_ASSERT_EQUAL(0, tar("-tf d.tar"));
+    TEST_ASSERT_EQUAL_STRING("docs/\ndocs/deep/\ndocs/deep/c.txt 6\ndocs/a.txt 6\ntar ok 4 entrees\n", g_outbuf);
+    TEST_ASSERT_EQUAL(0, tar("-df d.tar"));                    /* what stays is intact */
+    /* pax records go with their member; the gzip archive stays gzip */
+    mfs_add("/home/p.tgz", 0, (const char *)PAX_TGZ, (int)sizeof(PAX_TGZ));
+    TEST_ASSERT_EQUAL(0, tar("--delete -f p.tgz " LONG115 " m154/s"));
+    TEST_ASSERT_EQUAL(0, tar("-tvf p.tgz"));
+    TEST_ASSERT_EQUAL_STRING("drwxr-x--- alice/staff         0 2023-11-14 22:13 m154/\n"
+                             "-rw-r--r-- bob/users        10 2023-11-14 22:13 m154/a.txt\n"
+                             "hrw-r--r-- bob/users         0 2023-11-14 22:13 m154/h link to m154/a.txt\n"
+                             "tar ok 3 entrees (gzip)\n", g_outbuf);
+    /* errors: a missing name (nothing written), everything, no names */
+    TEST_ASSERT_EQUAL(1, tar("--delete -f d.tar docs/a.txt nothere"));
+    TEST_ASSERT_EQUAL_STRING("tar: nothere: introuvable dans l'archive\n", g_errbuf);
+    TEST_ASSERT_EQUAL(0, tar("-tf d.tar docs/a.txt"));
+    TEST_ASSERT_EQUAL(1, tar("--delete -f d.tar *"));
+    TEST_ASSERT_EQUAL_STRING("tar: d.tar: l'archive serait vide (supprimer le fichier)\n", g_errbuf);
+    TEST_ASSERT_EQUAL(1, tar("--delete -f d.tar"));
+    TEST_ASSERT_EQUAL(1, tar("--delete -tf d.tar x"));
+}
+
 int main(void) {
     unity_init();
     RUN_TEST(test_days_and_epoch);
@@ -687,6 +889,13 @@ int main(void) {
     RUN_TEST(test_tar_to_stdout);
     RUN_TEST(test_unzip_select_members);
     RUN_TEST(test_zip_exclude_and_print);
+    RUN_TEST(test_tar_append);
+    RUN_TEST(test_tar_compare);
+    RUN_TEST(test_zip_delete);
+    RUN_TEST(test_zip_delete_zip64_refused);
+    RUN_TEST(test_gzip_recursive);
+    RUN_TEST(test_gzip_several_and_stdout);
+    RUN_TEST(test_tar_delete);
     unity_print_results();
     unity_cleanup();
     return unity_stats.tests_failed == 0 ? 0 : 1;

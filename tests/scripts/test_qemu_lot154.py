@@ -17,10 +17,17 @@
    tar -czf / -tvf, gzip -l and zip / unzip -l -v show that date, the
    modes and the owners of new archives (shell_arcmeta.c); tar selects
    members by name or glob, prints one with -O and honours --exclude;
-   unzip selects members and prints them with -p, zip -x excludes.
+   unzip selects members and prints them with -p, zip -x excludes;
+   tar -r appends to the gzip archive and tar -d compares it with the disk;
+   zip -d removes a member; gzip -r / -dc / gunzip -r on a tree.
 3. The desktop at 2x (q=8): the chat window's shared chrome, then the
    explorer in /t154: i on m.tgz and on m.zip appends the summary of
    the shell's own listing (tar -tf, unzip -l) to the info line; then
+   Enter on m.zip and m.tgz browses them in the window (members listed
+   by the shell's tar -tf / unzip -l), i shows a member, p previews
+   m154/a.txt, Enter extracts it into /t154 and refuses a second time,
+   Suppr then o removes it from m.tgz (tar --delete),
+   Backspace and Escape leave the archive; then
    the explorer's shared chrome (test_qemu_lot88_chrome.window_chrome:
    enlargeable title and buttons, maximize, restore, close).
 """
@@ -117,6 +124,16 @@ def step_archives(mon, proc):
     say("tar -tvf, gzip -l and unzip -l -v show the RTC date %s, modes and owners of new archives" % day)
 
 
+def gui_key(mon, proc, name, marker, label):
+    start = len(g.log_text())
+    g.send_key(mon, name)
+    if marker:
+        g.wait_for(proc, marker, g.CMD_TIMEOUT, start)
+        say("%s -> %s" % (label, marker))
+    else:
+        time.sleep(0.4)
+
+
 def info_key(mon, proc, key, marker, label):
     start = len(g.log_text())
     if key:
@@ -141,6 +158,25 @@ def step_gui(qmp, mon, proc):
     g.wait_for(proc, " | tar ok 2 entrees (gzip)", g.CMD_TIMEOUT)
     info_key(mon, proc, "down", "osui files info /t154/m.zip  fichier", "explorer [Info] on m.zip")
     g.wait_for(proc, " | unzip ok 3 entrees", g.CMD_TIMEOUT)
+    # Enter on m.zip browses it; i on a member; Backspace leaves
+    gui_key(mon, proc, "ret", "osui files arc open /t154/m.zip 3 membres", "explorer Enter on m.zip")
+    gui_key(mon, proc, "down", "", "member down")
+    gui_key(mon, proc, "i", "osui files arc info m154/", "explorer [Info] on a zip member")
+    gui_key(mon, proc, "backspace", "osui files arc close /t154/m.zip", "explorer leaves m.zip")
+    # m.tgz (m154/, m154/a.txt): preview and extract a.txt into /t154
+    gui_key(mon, proc, "up", "", "up to m.tgz")
+    gui_key(mon, proc, "ret", "osui files arc open /t154/m.tgz 2 membres", "explorer Enter on m.tgz")
+    gui_key(mon, proc, "down", "", "member down")
+    gui_key(mon, proc, "p", "osui files arc view m154/a.txt metadata lot154", "explorer preview of m154/a.txt")
+    gui_key(mon, proc, "ret", "osui files arc extract m154/a.txt | tar ok 1 entree extraite dans /t154",
+            "explorer extracts m154/a.txt")
+    gui_key(mon, proc, "ret", "osui files arc refused m154/a.txt | tar: m154/a.txt: existe deja",
+            "explorer refuses to overwrite m154/a.txt")
+    # Suppr then o: the member leaves the archive (the shell's tar --delete)
+    gui_key(mon, proc, "delete", "", "Suppr on m154/a.txt")
+    gui_key(mon, proc, "o", "osui files arc delete m154/a.txt | tar ok m.tgz -1 entree, 1 restante ",
+            "explorer removes m154/a.txt from m.tgz")
+    gui_key(mon, proc, "esc", "osui files arc close /t154/m.tgz", "explorer leaves m.tgz")
     files = chrome.window_chrome(qmp, mon, proc, "app", dock=docks[FILES_DOCK])
     if files["q"] != 8 or chat["q"] != 8:
         raise RuntimeError("explorer chrome scale q=%d, chat q=%d (want 8 at 2x)" % (files["q"], chat["q"]))
@@ -163,13 +199,32 @@ def step_tar_select(mon, proc):
     out = lw.run(mon, proc, "tar -tf /x154/x.tgz", "tar ok 2 entrees (gzip)", 30, fail=["[ERROR]"])
     refuse(out, ["a.txt.gz"], "tar --exclude")
     say("tar selected one member, printed it with --to-stdout, refused a missing name and excluded *.gz on creation")
+    lw.run(mon, proc, "write /x154/n.txt append lot154", "write ok", 20)
+    lw.run(mon, proc, "tar -rf /x154/x.tgz /x154/n.txt", "tar ok x.tgz +1 entree, 3 au total ", 30, fail=["[ERROR]"])
+    lw.run(mon, proc, "tar -df /x154/x.tgz -C /", "tar ok 3 entrees identiques dans /", 30, fail=["[ERROR]"])
+    lw.run(mon, proc, "write /x154/n.txt changed", "write ok", 20)
+    out = lw.run(mon, proc, "tar -df /x154/x.tgz -C /", "tar: 1 difference, 2 identiques", 30)
+    need(out, ["x154/n.txt: taille differente"], "tar -d after a change")
+    say("tar -r appended to a gzip archive; tar -d found it identical, then the changed file")
     out = lw.run(mon, proc, "unzip -l /t154/m.zip m154/a.txt", "unzip ok 1 entree", 30, fail=["[ERROR]"])
     need(out, ["m154/a.txt 16"], "unzip -l with a member name")
     lw.run(mon, proc, "unzip -p /t154/m.zip m154/a.txt", "metadata lot154", 30, fail=["[ERROR]"])
     lw.run(mon, proc, "zip /x154/y.zip /m154 -x *.gz", "zip ok y.zip 2 entrees", 30, fail=["[ERROR]"])
     out = lw.run(mon, proc, "unzip -l /x154/y.zip", "unzip ok 2 entrees", 30, fail=["[ERROR]"])
     refuse(out, ["a.txt.gz"], "zip -x")
-    say("unzip selected and printed one member (-p); zip -x left *.gz out")
+    lw.run(mon, proc, "zip -d /x154/y.zip m154/a.txt", "zip ok y.zip -1 entree, 1 restante ", 30, fail=["[ERROR]"])
+    out = lw.run(mon, proc, "unzip -l /x154/y.zip", "unzip ok 1 entree", 30, fail=["[ERROR]"])
+    refuse(out, ["m154/a.txt"], "zip -d")
+    say("unzip selected and printed one member (-p); zip -x left *.gz out; zip -d removed a member")
+    lw.run(mon, proc, "mkdir /x154/g", "mkdir ok", 20)
+    lw.run(mon, proc, "write /x154/g/one.txt gzip tree one", "write ok", 20)
+    lw.run(mon, proc, "mkdir /x154/g/sub", "mkdir ok", 20)
+    lw.run(mon, proc, "write /x154/g/sub/two.txt gzip tree two", "write ok", 20)
+    lw.run(mon, proc, "gzip -r /x154/g", "gzip ok /x154/g: 2 fichiers", 30, fail=["[ERROR]"])
+    lw.run(mon, proc, "gzip -dc /x154/g/sub/two.txt.gz", "gzip tree two", 30, fail=["[ERROR]"])
+    lw.run(mon, proc, "gunzip -r /x154/g", "gunzip ok /x154/g: 2 fichiers", 30, fail=["[ERROR]"])
+    lw.run(mon, proc, "cat /x154/g/sub/two.txt", "gzip tree two", 20)
+    say("gzip -r compressed a tree, gzip -dc printed one file, gunzip -r restored the tree")
 
 
 def boot(hp):

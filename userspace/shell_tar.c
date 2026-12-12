@@ -846,6 +846,204 @@ static int do_extract(const fsops_io_t *io, const char *cwd, const char *arch, c
     return 0;
 }
 
+/* ---- Lot 154: append (-r) and compare (-d) ---- */
+
+/* the offset of the end-of-archive blocks: every header is skipped with
+ * its data (pax and GNU long-name records too); -1 when a header runs
+ * past the end. *count gets the members (record headers not counted). */
+static int tar_end(int len, int *count) {
+    int pos = 0;
+    *count = 0;
+    while (pos + 512 <= len && !all_zero(g_tar + pos)) {
+        const uint8_t *h = g_tar + pos;
+        long size = sht_num(h + 124, 12);
+        char t = (char)h[156];
+        if (size < 0 || size > len) return -1;
+        if (t != 'x' && t != 'g' && t != 'L' && t != 'K') (*count)++;
+        pos += 512 + (int)((size + 511) & ~511L);
+        if (pos > len) return -1;
+    }
+    return pos;
+}
+
+/* tar -rf ARCHIVE PATHS...: the paths are added after the last member.
+ * The whole archive is in memory, so a gzip archive is decompressed,
+ * extended and compressed again (GNU tar refuses compressed archives;
+ * the bounds are those of -c). */
+static int do_append(const fsops_io_t *io, const char *cwd, const char *arch, const char *const *paths, int np,
+                     int verbose, shz_out_fn out, shz_out_fn err) {
+    char apath[FSOPS_PATH_MAX], path[FSOPS_PATH_MAX], name[FSOPS_PATH_MAX];
+    tw_t w;
+    int i, size, rc, gz, len, end, had;
+    const uint8_t *data;
+    tl_t l;
+    fsops_resolve(cwd, arch, apath, FSOPS_PATH_MAX);
+    len = load(io, cwd, arch, &gz, err);
+    if (len < 0) return 1;
+    end = tar_end(len, &had);
+    if (end < 0) return t_fail(err, arch, "archive tronquee");
+    if (end == 0 && len > 0 && !all_zero(g_tar)) return t_fail(err, arch, "pas une archive tar");
+    w.io = io; w.len = end; w.entries = had; w.verbose = verbose; w.out = out; w.err = err;
+    for (i = 0; i < np; i++) {
+        fsops_resolve(cwd, paths[i], path, FSOPS_PATH_MAX);
+        if (path[0] == '/' && path[1] == 0) return t_fail(err, paths[i], "la racine ne s'archive pas");
+        if (path[0] && !t_ends(path, "/") && t_len(path) == t_len(apath)) {
+            int same = 1, k;
+            for (k = 0; path[k]; k++) if (path[k] != apath[k]) { same = 0; break; }
+            if (same) return t_fail(err, paths[i], "l'archive ne s'ajoute pas a elle-meme");
+        }
+        entry_name(cwd, path, name, FSOPS_PATH_MAX);
+        if (!name[0] || !sht_safe_name(name)) return t_fail(err, paths[i], "chemin refuse");
+        if (add_path(&w, path, name, 1)) return 1;
+    }
+    t_zero(g_tar + w.len, 1024);
+    w.len += 1024;
+    data = g_tar;
+    size = w.len;
+    if (gz) {
+        size = shz_gzip_member(g_tar, w.len, 0, g_gz, (int)sizeof(g_gz));
+        if (size < 0) return t_fail(err, arch, "archive compressee trop grande (64 Kio max)");
+        data = g_gz;
+    }
+    if (size > FSOPS_FILE_MAX) return t_fail(err, arch, gz ? "archive compressee trop grande (64 Kio max)"
+                                                       : "archive trop grande (64 Kio max, essayer -z)");
+    rc = fsops_write(io, apath, (const char *)data, size);
+    if (rc != 0) return t_fail(err, arch, fsops_strerror(rc));
+    t_init(&l, "tar ok ");
+    t_str(&l, fsops_basename(apath));
+    t_str(&l, " +");
+    t_int(&l, w.entries - had);
+    t_str(&l, w.entries - had > 1 ? " entrees, " : " entree, ");
+    t_int(&l, w.entries);
+    t_str(&l, " au total ");
+    t_int(&l, size);
+    t_str(&l, " octets\n");
+    out(l.s);
+    return 0;
+}
+
+/* tar -df ARCHIVE [-C DIR] [NAMES...]: every selected member against the
+ * file of the same name (GNU --compare). A difference is one line; the
+ * command fails when there is one. */
+static int do_compare(const fsops_io_t *io, const char *cwd, const char *arch, const char *dir, int verbose,
+                      shz_out_fn out, shz_out_fn err) {
+    char base[FSOPS_PATH_MAX], path[FSOPS_PATH_MAX];
+    int gz, len = load(io, cwd, arch, &gz, err), pos = 0, r, same = 0, diff = 0, n, k;
+    os_dirent_t st;
+    te_t e;
+    tl_t l;
+    if (len < 0) return 1;
+    fsops_resolve(cwd, dir ? dir : ".", base, FSOPS_PATH_MAX);
+    meta_reset();
+    while ((r = next_entry(len, &pos, &e, arch, err)) == 1) {
+        const char *why = 0;
+        if (!selected(e.name)) continue;
+        if (e.type != '0' && e.type != '7' && e.type != '5') continue;
+        if (t_len(base) + 1 + t_len(e.name) >= FSOPS_PATH_MAX) why = "nom trop long pour le VFS";
+        else {
+            fsops_join(path, FSOPS_PATH_MAX, base, e.name);
+            if (!io->stat || io->stat(path, &st) != 0) why = "absent du disque";
+            else if (e.type == '5') { if (st.flags != OS_DIRENT_DIR) why = "n'est pas un dossier sur le disque"; }
+            else if (st.flags == OS_DIRENT_DIR) why = "est un dossier sur le disque";
+            else if ((long)st.size != e.size) why = "taille differente";
+            else {
+                n = fsops_read(io, path, (char *)g_file, FSOPS_FILE_MAX);
+                if (n < 0) why = fsops_strerror(n);
+                else if ((long)n != e.size) why = "taille differente";
+                else {
+                    for (k = 0; k < n; k++) if (g_file[k] != g_tar[e.data + k]) break;
+                    if (k < n) why = "contenu different";
+                }
+            }
+        }
+        if (why) {
+            t_init(&l, e.name);
+            t_str(&l, ": ");
+            t_str(&l, why);
+            t_str(&l, "\n");
+            out(l.s);
+            diff++;
+        } else {
+            same++;
+            if (verbose) { t_init(&l, "= "); t_str(&l, e.name); t_str(&l, "\n"); out(l.s); }
+        }
+    }
+    if (r < 0 || report_unused(err)) return 1;
+    if (diff) {
+        t_init(&l, "tar: ");
+        t_int(&l, diff);
+        t_str(&l, diff > 1 ? " differences, " : " difference, ");
+        t_int(&l, same);
+        t_str(&l, same > 1 ? " identiques" : " identique");
+        err(l.s);
+        return 1;
+    }
+    t_init(&l, "tar ok ");
+    t_int(&l, same);
+    t_str(&l, same > 1 ? " entrees identiques" : " entree identique");
+    t_str(&l, " dans ");
+    t_str(&l, base);
+    t_str(&l, "\n");
+    out(l.s);
+    return 0;
+}
+
+/* tar --delete -f ARCHIVE NAMES...: the selected members are removed
+ * with the pax / GNU records that precede them; the other bytes are
+ * moved down in place (a member is only ever copied to a lower
+ * offset), then the archive is compressed again when it was. A name
+ * that matches nothing is an error and nothing is written; an archive
+ * left empty is refused. */
+static int do_delete(const fsops_io_t *io, const char *cwd, const char *arch, int verbose,
+                     shz_out_fn out, shz_out_fn err) {
+    char apath[FSOPS_PATH_MAX];
+    int gz, len = load(io, cwd, arch, &gz, err), pos = 0, start, r, w = 0, kept = 0, gone = 0, size, rc, k;
+    const uint8_t *data;
+    te_t e;
+    tl_t l;
+    if (len < 0) return 1;
+    fsops_resolve(cwd, arch, apath, FSOPS_PATH_MAX);
+    meta_reset();
+    for (;;) {
+        start = pos;
+        r = next_entry(len, &pos, &e, arch, err);
+        if (r != 1) break;
+        if (selected(e.name)) {
+            gone++;
+            if (verbose) { t_init(&l, "d "); t_str(&l, e.name); if (e.type == '5') t_str(&l, "/"); t_str(&l, "\n"); out(l.s); }
+            continue;
+        }
+        for (k = 0; k < pos - start; k++) g_tar[w + k] = g_tar[start + k];
+        w += pos - start;
+        kept++;
+    }
+    if (r < 0 || report_unused(err)) return 1;
+    if (!kept) return t_fail(err, arch, "l'archive serait vide (supprimer le fichier)");
+    t_zero(g_tar + w, 1024);
+    w += 1024;
+    data = g_tar;
+    size = w;
+    if (gz) {
+        size = shz_gzip_member(g_tar, w, 0, g_gz, (int)sizeof(g_gz));
+        if (size < 0) return t_fail(err, arch, "archive compressee trop grande (64 Kio max)");
+        data = g_gz;
+    }
+    if (size > FSOPS_FILE_MAX) return t_fail(err, arch, "archive trop grande (64 Kio max)");
+    rc = fsops_write(io, apath, (const char *)data, size);
+    if (rc != 0) return t_fail(err, arch, fsops_strerror(rc));
+    t_init(&l, "tar ok ");
+    t_str(&l, fsops_basename(apath));
+    t_str(&l, " -");
+    t_int(&l, gone);
+    t_str(&l, gone > 1 ? " entrees, " : " entree, ");
+    t_int(&l, kept);
+    t_str(&l, kept > 1 ? " restantes " : " restante ");
+    t_int(&l, size);
+    t_str(&l, " octets\n");
+    out(l.s);
+    return 0;
+}
+
 int sht_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc, shz_out_fn out, shz_out_fn err) {
     static const char *const usage = "usage tar -c[z]f|-tf|-xf <archive> [chemins...] [-C dossier] [-v]";
     static const char *paths[SHT_MAX_ENTRIES];
@@ -867,7 +1065,21 @@ int sht_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc, s
         if (a[0] == '-' && a[1] == '-') {
             /* GNU long forms: --directory[=]DIR, --exclude[=]PATTERN, --to-stdout */
             static const char kw[] = "--directory", kx[] = "--exclude", ko[] = "--to-stdout";
-            int jx;
+            static const char *const longmode[] = {"--append", "--compare", "--diff", "--list", "--extract", "--create",
+                                                   "--delete"};
+            static const char modechar[] = {'r', 'd', 'd', 't', 'x', 'c', 'D'};
+            int jx, lm, hit = 0;
+            for (lm = 0; lm < 7; lm++) {
+                const char *m = longmode[lm];
+                for (jx = 0; m[jx] && a[jx] == m[jx]; jx++) {}
+                if (!m[jx] && !a[jx]) {
+                    if (mode && mode != modechar[lm]) return t_fail(err, 0, usage);
+                    mode = modechar[lm];
+                    hit = 1;
+                    break;
+                }
+            }
+            if (hit) continue;
             for (jx = 0; kx[jx] && a[jx] == kx[jx]; jx++) {}
             if (!kx[jx]) {
                 if (a[jx] == '=' && a[jx + 1]) {
@@ -889,7 +1101,7 @@ int sht_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc, s
         if (a[0] == '-' && a[1]) {
             for (j = 1; a[j]; j++) {
                 char c = a[j];
-                if (c == 'c' || c == 't' || c == 'x') {
+                if (c == 'c' || c == 't' || c == 'x' || c == 'r' || c == 'd') {
                     if (mode && mode != c) return t_fail(err, 0, usage);
                     mode = c;
                 } else if (c == 'z') gz = 1;
@@ -905,14 +1117,17 @@ int sht_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc, s
         paths[np++] = a;
     }
     if (!mode || !arch || want_f || want_c || want_x) return t_fail(err, 0, usage);
-    if (mode == 'c') {
+    if (mode == 'c' || mode == 'r') {
         if (np == 0 || dir || to_out) return t_fail(err, 0, usage);
+        if (mode == 'r') return do_append(io, cwd, arch, paths, np, verbose, out, err);
         return do_create(io, cwd, arch, paths, np, gz, verbose, out, err);
     }
     /* -t / -x: the names after the archive select members */
     for (i = 0; i < np; i++) { g_sel[i] = paths[i]; g_hit[i] = 0; }
     g_nsel = np;
     if (mode == 't') return (dir || to_out) ? t_fail(err, 0, usage) : do_list(io, cwd, arch, verbose, out, err);
+    if (mode == 'D') return (!np || dir || to_out) ? t_fail(err, 0, usage) : do_delete(io, cwd, arch, verbose, out, err);
+    if (mode == 'd') return to_out ? t_fail(err, 0, usage) : do_compare(io, cwd, arch, dir, verbose, out, err);
     if (to_out && dir) return t_fail(err, 0, usage);
     return do_extract(io, cwd, arch, dir, verbose, to_out, out, err);
 }

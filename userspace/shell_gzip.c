@@ -267,10 +267,74 @@ static int do_zcat(const fsops_io_t *io, const char *cwd, const char *arg, shz_o
     return 0;
 }
 
+/* ---- Lot 154: gzip -r, -d, -c and several files ----
+ * gzip -r DIR compresses every file under DIR (6 levels, 64 entries a
+ * level, the shell's VFS bounds) that does not end in .gz; gzip -d -r
+ * (or gunzip -r) restores every .gz. A file that fails is reported
+ * and the walk goes on; the command fails when one did. */
+#define SHZ_DEPTH 6
+#define SHZ_FILES 16
+#define SHZ_LIST 64
+
+typedef struct {
+    const fsops_io_t *io;
+    int unzip, keep, done, skipped, failed;
+    shz_out_fn out, err;
+} zr_t;
+
+static int recurse(zr_t *r, const char *dir, int depth) {
+    static os_dirent_t levels[SHZ_DEPTH + 1][SHZ_LIST + 1];
+    char path[FSOPS_PATH_MAX];
+    os_dirent_t *ents;
+    int n, i;
+    if (depth > SHZ_DEPTH) { fail(r->err, r->unzip ? "gunzip" : "gzip", dir, "trop profond (6 niveaux max)"); r->failed++; return 0; }
+    ents = levels[depth];
+    n = fsops_list(r->io, dir, ents, SHZ_LIST + 1);
+    if (n < 0) { fail(r->err, r->unzip ? "gunzip" : "gzip", dir, fsops_strerror(n)); r->failed++; return 0; }
+    if (n > SHZ_LIST) { fail(r->err, r->unzip ? "gunzip" : "gzip", dir, "trop d'entrees (64 max)"); r->failed++; return 0; }
+    for (i = 0; i < n; i++) {
+        fsops_join(path, FSOPS_PATH_MAX, dir, ents[i].name);
+        if (ents[i].flags == OS_DIRENT_DIR) { recurse(r, path, depth + 1); continue; }
+        if (r->unzip ? !has_gz(path) : has_gz(path)) { r->skipped++; continue; }
+        if ((r->unzip ? do_gunzip(r->io, "/", path, 0, r->keep, r->out, r->err)
+                      : do_gzip(r->io, "/", path, r->keep, r->out, r->err)) != 0) r->failed++;
+        else r->done++;
+    }
+    return 0;
+}
+
+static int do_recursive(const fsops_io_t *io, const char *cwd, const char *arg, int unzip, int keep,
+                        shz_out_fn out, shz_out_fn err) {
+    char dir[FSOPS_PATH_MAX];
+    os_dirent_t st;
+    zr_t r;
+    line_t l;
+    const char *cmd = unzip ? "gunzip" : "gzip";
+    fsops_resolve(cwd, arg, dir, FSOPS_PATH_MAX);
+    if (!io->stat || io->stat(dir, &st) != 0) return fail(err, cmd, arg, "fichier introuvable");
+    if (st.flags != OS_DIRENT_DIR) {
+        /* -r on a file: the file itself, as GNU gzip */
+        return unzip ? do_gunzip(io, cwd, arg, 0, keep, out, err) : do_gzip(io, cwd, arg, keep, out, err);
+    }
+    r.io = io; r.unzip = unzip; r.keep = keep; r.done = 0; r.skipped = 0; r.failed = 0; r.out = out; r.err = err;
+    recurse(&r, dir, 0);
+    l_init(&l, unzip ? "gunzip " : "gzip ");
+    l_str(&l, r.failed ? "fini " : "ok ");
+    l_str(&l, dir);
+    l_str(&l, ": ");
+    l_int(&l, r.done);
+    l_str(&l, r.done > 1 ? " fichiers" : " fichier");
+    if (r.skipped) { l_str(&l, ", "); l_int(&l, r.skipped); l_str(&l, r.skipped > 1 ? " ignores" : " ignore"); }
+    if (r.failed) { l_str(&l, ", "); l_int(&l, r.failed); l_str(&l, r.failed > 1 ? " erreurs" : " erreur"); }
+    l_str(&l, "\n");
+    out(l.s);
+    return r.failed ? 1 : 0;
+}
+
 int shz_run(const fsops_io_t *io, const char *cwd, int prog, char args[][128], int argc,
             shz_out_fn out, shz_out_fn err) {
-    int i, keep = 0, list = 0, test = 0, nfiles = 0;
-    const char *files[2] = {0, 0};
+    int i, keep = 0, list = 0, test = 0, nfiles = 0, rec = 0, dec = 0, tostd = 0, bad = 0;
+    const char *files[SHZ_FILES];
     static const char *const usage[3] = {
         "usage gzip [-k] [-l] [-t] <fichier>",
         "usage gunzip [-k] <fichier.gz> [destination]",
@@ -286,17 +350,46 @@ int shz_run(const fsops_io_t *io, const char *cwd, int prog, char args[][128], i
                 if (a[j] == 'k' && prog != SHZ_ZCAT) keep = 1;
                 else if (a[j] == 'l' && prog == SHZ_GZIP) list = 1;
                 else if (a[j] == 't' && prog == SHZ_GZIP) test = 1;
+                /* Lot 154: -r (directories), -d (gzip -d is gunzip), -c (to the console) */
+                else if (a[j] == 'r' && prog != SHZ_ZCAT) rec = 1;
+                else if (a[j] == 'd' && prog == SHZ_GZIP) dec = 1;
+                else if (a[j] == 'c' && prog != SHZ_ZCAT) tostd = 1;
                 else return fail(err, names[prog], 0, usage[prog]);
             }
             continue;
         }
-        if (nfiles >= 2) return fail(err, names[prog], 0, usage[prog]);
+        if (nfiles >= SHZ_FILES) return fail(err, names[prog], 0, usage[prog]);
         files[nfiles++] = a;
     }
-    if (nfiles == 0 || (nfiles == 2 && prog != SHZ_GUNZIP) || (list && test)) return fail(err, names[prog], 0, usage[prog]);
-    if (prog == SHZ_ZCAT) return do_zcat(io, cwd, files[0], out, err);
-    if (prog == SHZ_GUNZIP) return do_gunzip(io, cwd, files[0], files[1], keep, out, err);
+    if (dec) prog = SHZ_GUNZIP;   /* the messages say gunzip, as the work is gunzip's */
+    if (nfiles == 0 || (list && test) || ((list || test) && (rec || dec || tostd || nfiles > 1)))
+        return fail(err, names[prog], 0, usage[prog]);
+    if (tostd) {
+        /* -c: the decompressed bytes to the console (zcat); gzip -c alone
+         * would print binary data, so it needs -d */
+        if (prog != SHZ_GUNZIP || rec || keep) return fail(err, names[prog], 0, usage[prog]);
+        for (i = 0; i < nfiles; i++) if (do_zcat(io, cwd, files[i], out, err) != 0) bad = 1;
+        return bad;
+    }
+    if (prog == SHZ_ZCAT) {
+        if (nfiles > 1) return fail(err, names[prog], 0, usage[prog]);
+        return do_zcat(io, cwd, files[0], out, err);
+    }
+    if (rec) {
+        for (i = 0; i < nfiles; i++) if (do_recursive(io, cwd, files[i], prog == SHZ_GUNZIP, keep, out, err) != 0) bad = 1;
+        return bad;
+    }
+    if (prog == SHZ_GUNZIP) {
+        /* the Lot 153 form "gunzip a.gz [destination]"; gzip -d takes several files */
+        if (!dec) {
+            if (nfiles > 2) return fail(err, names[prog], 0, usage[prog]);
+            return do_gunzip(io, cwd, files[0], nfiles == 2 ? files[1] : 0, keep, out, err);
+        }
+        for (i = 0; i < nfiles; i++) if (do_gunzip(io, cwd, files[i], 0, keep, out, err) != 0) bad = 1;
+        return bad;
+    }
     if (list) return do_list(io, cwd, files[0], out, err);
     if (test) return do_test(io, cwd, files[0], out, err);
-    return do_gzip(io, cwd, files[0], keep, out, err);
+    for (i = 0; i < nfiles; i++) if (do_gzip(io, cwd, files[i], keep, out, err) != 0) bad = 1;
+    return bad;
 }

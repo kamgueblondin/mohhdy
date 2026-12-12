@@ -26,9 +26,15 @@
   Names too long for the VFS are refused, not cut. tar selects
   members by name or glob in -t and -x, honours --exclude and prints
   members with -O / --to-stdout; unzip selects members, prints them
-  with -p and excludes with -x, as does zip -x on creation.
+  with -p and excludes with -x, as does zip -x on creation; tar -r
+  appends (gzip archives too), tar -d compares with the disk and
+  tar --delete removes members;
+  zip -d removes members (not in ZIP64 archives); gzip -r / gunzip -r
+  walk a tree, gzip -d takes several files and -dc prints.
 - GUI: the explorer's [Info] on an archive appends the summary of the
-  shell's own listing (same code as the console); chat and explorer
+  shell's own listing (same code as the console); Enter on an archive
+  browses its members in the window (extract or remove one member,
+  preview, info, leave); chat and explorer
   pass the shared chrome check at 2x.
 - Proof: make test-all (test_lot154_gc, _sb, _zstream, _zjs, _upload,
   _page, _arc, test_osui_files), make test-gc-stress, make
