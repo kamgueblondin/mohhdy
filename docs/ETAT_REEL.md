@@ -42,8 +42,11 @@
   base32 (shell_sum.c, checked against coreutils).
 - Shell pipelines (cmd1 | cmd2, 8 stages, 16 KiB per stage, /dev/stdin),
   tee, awk print | cmd, and bc (shell_bc.c: 200 digits, POSIX scale
-  rules, if / while / for, functions). Spawned programs are not
-  captured in pipelines yet.
+  rules, if / while / for, functions, arrays, ibase / obase, and bc -l
+  with s c a l e j). bc is checked against GNU bc 1.07.1 (all rows
+  equal; at scale 1 to 5 the -l rows use the double value, since GNU
+  bc -l drops digits there). Spawned programs are not captured in
+  pipelines yet.
 - Premier ecart pour le Lot 157 : programmes lances (ELF) dans les
   pipelines (entree et sortie capturees).
 - GUI: chat, status pane, explorer and full-screen browser pass the

@@ -237,7 +237,36 @@ ibase / obase from 2 to 16 (bc digit and fraction rules). test_lot156_bc.c check
 against an exact Python model of those rules (fractions) plus fixed
 cases; test_lot156_pipe.c checks the cutting (bash word lists), the
 input rule and tee. QEMU types awk | tr | tee | tac, awk print | tac
-with close, cat | md5sum and printf | bc.
+with close, cat | md5sum, printf | bc and printf | bc -l.
+
+bc -l (or cmd | bc -l) starts at scale 20 and adds the math library:
+s(x) sine, c(x) cosine, a(x) arctangent, l(x) natural log, e(x)
+exponential and j(n,x) Bessel function of integer order. The code is
+written for this shell (not a copy of GNU libmath.b): each function
+works at a wider scale (guard digits plus what the argument reduction or
+the result size costs), then truncates to the scale. pi comes from
+Machin's formula; s reduces by 2 pi; c is s(x + pi/2); a halves its
+argument with x / (1 + sqrt(1 + x^2)); e halves, sums the series and
+squares back, and e(-x) is 1 / e(x) (0 when far below 10^-scale); l
+takes square roots down to 2 and sums 2 atanh((x-1)/(x+1)), l(1/x) is
+-l(x), and l(x <= 0) is 1 - 10^scale as in GNU bc. A define of the same
+name replaces a library function. Bounds: the working scale stays at
+most 170 and a result must fit in 200 digits, else "argument trop
+grand (bibliotheque -l)" (e(x) up to about x = 180 at scale 20).
+
+GNU bc 1.07.1 is now on the build box as the oracle. All 404 earlier
+random and fixed bc rows were run through it, which found five
+differences, now fixed: lines are cut at 68 characters plus the
+backslash (not 69); quit stops bc as it is read, so the statements
+before it on the same line do not run; x++ and ++x as statements print
+their value; a single-digit constant keeps its value whatever ibase is
+(ibase = 2; 7 is 7); a define after ; on the same line was used in two
+test rows, which GNU rejects, so those rows now put define on its own
+line. test_lot156_bc.c adds 240 generated bc -l rows checked against
+GNU bc -l at scale 10 to 50 (all equal), 12 fixed GNU cases, and 40
+rows at scale 1 to 5 checked against the truncated double value,
+because GNU bc -l itself drops digits at those scales (c(-49) at scale
+1 gives .4 where the value is .30).
 
 ## 5. QEMU proof
 
@@ -254,7 +283,7 @@ of every window type. LOT156_ONLY=shell, atoms or gui runs one step.
   not into the stage buffer, and get no standard input.
 - The historical cat, wc, grep, sort, head and tail keep their small
   bounds (1 KiB or 32 lines of 128 bytes) and output forms, also in
-  pipelines. bc has arrays (128 elements, index 0 to 2047) and ibase / obase 2 to 16 (fractions in base 10 input only), but no -l library. rand is a small LCG, not mawk's
+  pipelines. bc has arrays (128 elements, index 0 to 2047) and ibase / obase 2 to 16 (fractions in base 10 input only), and the -l library (s c a l e j, bounded working scale). rand is a small LCG, not mawk's
   generator, so rand sequences differ from mawk.
 - The 64 KiB VFS file and archive bounds are unchanged.
 - RequestInit mode, credentials, cache, referrer and keepalive are not
