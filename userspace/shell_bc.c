@@ -10,6 +10,23 @@ static int g_scale;
 static bcn_t g_var[26];
 static int g_steps;
 static int g_skip;       /* parsing a branch or a loop body that does not run */
+static int g_jump;       /* 1 break, 2 continue, 3 return: the rest is skipped */
+static bcn_t g_retval;
+/* define f(params) { auto locals; ... return (e) }: one letter names, the
+ * body is parsed again at each call; params and autos are saved and
+ * restored around the call (bc's dynamic scoping) */
+#define SHBC_FUNCS 26
+#define SHBC_FN_PARAMS 6
+#define SHBC_DEPTH 24
+#define SHBC_ARGSTK (SHBC_FN_PARAMS * 3 * SHBC_DEPTH)
+typedef struct { const char *body; int np, na; char p[SHBC_FN_PARAMS]; char a[SHBC_FN_PARAMS]; } bcfn_t;
+static bcfn_t g_fn[SHBC_FUNCS];
+static int g_depth;
+/* the args and saved values of calls in progress (static: the Ring 3
+ * stack stays small however deep the calls go) */
+static bcn_t g_argstk[SHBC_ARGSTK];
+static int g_argtop;
+static int statement(void);
 
 static void bz(bcn_t *a) { int i; a->neg = 0; a->scale = 0; a->n = 0; for (i = 0; i < SHBC_DIGITS; i++) a->d[i] = 0; }
 static void norm(bcn_t *a) {
@@ -285,6 +302,10 @@ static void skip_sp(void) {
 }
 
 static int expr(bcn_t *r);
+static int rel(bcn_t *r);
+static int expect_c(char c, const char *m);
+static void skip_nl(void);
+static int keyword(const char *w);
 static int word_is(const char *s, int len, const char *w) {
     int i;
     for (i = 0; i < len; i++) if (s[i] != w[i]) return 0;
@@ -307,6 +328,65 @@ static int number(bcn_t *r) {
     r->scale = sc;
     norm(r);
     return 0;
+}
+
+static int call_body(char nm, bcfn_t *f, bcn_t *args, bcn_t *save, int *pn, int old, bcn_t *r);
+/* f(args): the body runs with the params and autos bound, then they get
+ * their old values back */
+static int call(char nm, bcn_t *r) {
+    bcfn_t *f = &g_fn[nm - 'a'];
+    bcn_t *args, *save;
+    int n = 0, old = g_skip, base = g_argtop, rc;
+    if (base + 3 * SHBC_FN_PARAMS > SHBC_ARGSTK) { g_err = "appels trop profonds (24)"; return -1; }
+    args = &g_argstk[base];
+    save = &g_argstk[base + SHBC_FN_PARAMS];
+    g_argtop += 3 * SHBC_FN_PARAMS;
+    rc = call_body(nm, f, args, save, &n, old, r);
+    g_argtop = base;
+    return rc;
+}
+
+static int call_body(char nm, bcfn_t *f, bcn_t *args, bcn_t *save, int *pn, int old, bcn_t *r) {
+    const char *back;
+    int n = 0, i;
+    (void)nm; (void)pn;
+    g_p += 2;                                     /* the name and ( */
+    for (;;) {
+        skip_sp();
+        if (*g_p == ')') { g_p++; break; }
+        if (n >= SHBC_FN_PARAMS) { g_err = "trop d'arguments"; return -1; }
+        if (rel(&args[n]) < 0) return -1;
+        n++;
+        skip_sp();
+        if (*g_p == ',') g_p++;
+        else if (*g_p != ')') { g_err = "')' attendu"; return -1; }
+    }
+    bz(r);
+    if (g_skip) return 0;
+    if (!f->body) { g_err = "fonction non definie"; return -1; }
+    if (n != f->np) { g_err = "nombre d'arguments invalide"; return -1; }
+    if (g_depth >= SHBC_DEPTH) { g_err = "appels trop profonds (24)"; return -1; }
+    for (i = 0; i < f->np; i++) save[i] = g_var[f->p[i] - 'a'];
+    for (i = 0; i < f->na; i++) save[SHBC_FN_PARAMS + i] = g_var[f->a[i] - 'a'];
+    for (i = 0; i < f->np; i++) g_var[f->p[i] - 'a'] = args[i];
+    for (i = 0; i < f->na; i++) bz(&g_var[f->a[i] - 'a']);
+    back = g_p;
+    g_p = f->body;
+    g_depth++;
+    for (;;) {
+        skip_nl();
+        if (g_err) break;
+        if (*g_p == '}' || !*g_p) break;
+        if (statement() < 0) break;
+    }
+    g_depth--;
+    if (g_jump == 3) { *r = g_retval; }
+    g_jump = 0;
+    g_skip = old;
+    for (i = 0; i < f->np; i++) g_var[f->p[i] - 'a'] = save[i];
+    for (i = 0; i < f->na; i++) g_var[f->a[i] - 'a'] = save[SHBC_FN_PARAMS + i];
+    g_p = back;
+    return g_err ? -1 : 0;
 }
 
 static int primary(bcn_t *r) {
@@ -350,6 +430,7 @@ static int primary(bcn_t *r) {
             return 0;
         }
         if (len != 1) { g_err = "nom inconnu (variables: une lettre)"; return -1; }
+        if (q[0] == '(') return call(s[0], r);
         g_p++;
         *r = g_var[s[0] - 'a'];
         return 0;
@@ -504,13 +585,13 @@ static int statement(void) {
         if (cond(&ok) < 0) return -1;
         g_skip = old || !ok;
         if (statement() < 0) return -1;
-        g_skip = old;
+        g_skip = old || g_jump;
         save = g_p;
         skip_nl();
         if (keyword("else")) {
             g_skip = old || ok;
             if (statement() < 0) return -1;
-            g_skip = old;
+            g_skip = old || g_jump;
         } else g_p = save;
         return 0;
     }
@@ -521,9 +602,10 @@ static int statement(void) {
             if (cond(&ok) < 0) return -1;
             g_skip = old || !ok;
             if (statement() < 0) return -1;
-            g_skip = old;
+            if (g_jump == 1 || g_jump == 2) { if (g_jump == 1) ok = 0; g_jump = 0; }
+            g_skip = old || g_jump;
             end = g_p;
-            if (!ok) break;
+            if (!ok || g_jump) break;
             if (++g_steps > SHBC_STEPS_MAX) { g_err = "calcul trop long"; return -1; }
         }
         g_p = end;
@@ -551,14 +633,15 @@ static int statement(void) {
             skip_sp();
             if (*g_p != ')' && simple_statement() < 0) { g_noprint--; return -1; }
             g_noprint--;
-            g_skip = old;
+            g_skip = old || g_jump;
             if (expect_c(')', "')' attendu") < 0) return -1;
             pb = g_p;
             g_skip = old || !ok;
             if (statement() < 0) return -1;
-            g_skip = old;
+            if (g_jump == 1 || g_jump == 2) { if (g_jump == 1) ok = 0; g_jump = 0; }
+            g_skip = old || g_jump;
             end = g_p;
-            if (!ok) break;
+            if (!ok || g_jump) break;
             g_p = pi;
             g_noprint++;
             skip_sp();
@@ -568,6 +651,66 @@ static int statement(void) {
             (void)pb;
         }
         g_p = end;
+        return 0;
+    }
+    if (keyword("break") || keyword("continue")) {
+        if (!g_skip) { g_jump = g_p[-1] == 'k' ? 1 : 2; g_skip = 1; }
+        return 0;
+    }
+    if (keyword("return")) {
+        bcn_t v;
+        bz(&v);
+        skip_sp();
+        if (*g_p == '(') { g_p++; if (rel(&v) < 0) return -1; if (expect_c(')', "')' attendu") < 0) return -1; }
+        else if (*g_p && *g_p != '\n' && *g_p != ';' && *g_p != '}') { if (rel(&v) < 0) return -1; }
+        if (!g_skip) {
+            if (!g_depth) { g_err = "return hors d'une fonction"; return -1; }
+            g_retval = v; g_jump = 3; g_skip = 1;
+        }
+        return 0;
+    }
+    if (keyword("define")) {
+        bcfn_t f;
+        char nm;
+        int depth = 0;
+        skip_sp();
+        nm = *g_p;
+        if (nm < 'a' || nm > 'z' || (g_p[1] >= 'a' && g_p[1] <= 'z')) { g_err = "nom de fonction: une lettre"; return -1; }
+        g_p++;
+        f.np = f.na = 0;
+        if (expect_c('(', "'(' attendu") < 0) return -1;
+        for (;;) {
+            skip_sp();
+            if (*g_p == ')') { g_p++; break; }
+            if (*g_p < 'a' || *g_p > 'z' || f.np >= SHBC_FN_PARAMS) { g_err = "parametre invalide"; return -1; }
+            f.p[f.np++] = *g_p++;
+            skip_sp();
+            if (*g_p == ',') g_p++;
+        }
+        skip_nl();
+        if (*g_p != '{') { g_err = "'{' attendu"; return -1; }
+        g_p++;
+        skip_nl();
+        if (keyword("auto")) {
+            for (;;) {
+                skip_sp();
+                if (*g_p < 'a' || *g_p > 'z' || f.na >= SHBC_FN_PARAMS) { g_err = "auto invalide"; return -1; }
+                f.a[f.na++] = *g_p++;
+                skip_sp();
+                if (*g_p != ',') break;
+                g_p++;
+            }
+        }
+        f.body = g_p;
+        /* find the closing brace (strings and comments kept whole) */
+        for (; *g_p; g_p++) {
+            if (*g_p == '"') { g_p++; while (*g_p && *g_p != '"') g_p++; if (!*g_p) break; continue; }
+            if (*g_p == '{') depth++;
+            if (*g_p == '}') { if (!depth) break; depth--; }
+        }
+        if (*g_p != '}') { g_err = "'}' attendu"; return -1; }
+        g_p++;
+        if (!g_skip) g_fn[nm - 'a'] = f;
         return 0;
     }
     if (keyword("print")) {
@@ -646,7 +789,8 @@ static int simple_statement(void) {
 
 int shbc_exec(const char *prog, char *out, int cap, const char **msg) {
     int i;
-    g_err = 0; g_scale = 0; g_steps = 0; g_skip = 0; g_noprint = 0;
+    g_err = 0; g_scale = 0; g_steps = 0; g_skip = 0; g_noprint = 0; g_jump = 0; g_depth = 0; g_argtop = 0;
+    for (i = 0; i < SHBC_FUNCS; i++) g_fn[i].body = 0;
     for (i = 0; i < 26; i++) bz(&g_var[i]);
     g_ob.p = out; g_ob.cap = cap; g_ob.len = 0; g_ob.over = 0;
     if (cap > 0) out[0] = 0;
