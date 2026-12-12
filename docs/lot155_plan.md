@@ -125,6 +125,7 @@ expr typed into the guest shell on /x155.
   references are covered by the host test. awk is covered by the host
   test only: its QEMU step (a program with braces) printed nothing and
   was removed pending a root-cause check of brace typing in the guest.
+  printf is host-tested only: the key injector cannot type %.
 
 ## First gap for Lot 156
 

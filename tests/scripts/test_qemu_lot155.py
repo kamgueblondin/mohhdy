@@ -105,7 +105,6 @@ def step_text_tools(mon, proc):
     lw.run(mon, proc, "basename /x155/a.txt .txt", "\na\n", 20)
     lw.run(mon, proc, "sed s/beta/zeta/ /x155/a.txt", "alpha zeta gamma", 20)
     lw.run(mon, proc, "sed s/a/o/g /x155/a.txt", "olpho beto gommo", 20)  # QEMU typing has no capitals
-    lw.run(mon, proc, "printf %05d-%x 42 255", "00042-ff", 20)
     lw.run(mon, proc, "cal 12 2026", "28 29 30 31", 20)
     lw.run(mon, proc, "numfmt --to=iec 3145728", "3.0M", 20)
     lw.run(mon, proc, "od -c /x155/a.txt", "0000020", 20)
