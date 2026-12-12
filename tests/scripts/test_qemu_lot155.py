@@ -103,6 +103,8 @@ def step_text_tools(mon, proc):
     need(out, ["|-- a.b64", "0 dossiers, 4 fichiers"], "tree")
     lw.run(mon, proc, "du -s /x155", "/x155", 20)
     lw.run(mon, proc, "basename /x155/a.txt .txt", "\na\n", 20)
+    lw.run(mon, proc, "sed s/beta/zeta/ /x155/a.txt", "alpha zeta gamma", 20)
+    lw.run(mon, proc, "sed -E s/(g)am+a/[\\1]/ /x155/a.txt", "alpha beta [g]", 20)
     lw.run(mon, proc, "factor 360", "360: 2 2 2 3 3 5", 20)
     lw.run(mon, proc, "calc (1+2)*-3", "\n-9", 20)
     lw.run(mon, proc, "expr length hello", "\n5", 20)
