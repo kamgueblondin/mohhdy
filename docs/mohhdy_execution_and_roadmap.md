@@ -17,7 +17,7 @@ kernel rights model is unchanged. A 3 MiB chunked upload takes about
 (diff -u, cmp, seq, tr, base64, xxd and others) and file tools (find,
 du, tree, basename, dirname, realpath), sed with a hand-written POSIX
 regex engine, expr, calc, factor, printf, od, strings, cal, column, join
-and numfmt, one code path for console and GUI terminal. US-031 partial, phase3_complete=false. First gap for
+and numfmt, an integer awk, one code path for console and GUI terminal. US-031 partial, phase3_complete=false. First gap for
 Lot 156: JavaScript atom collection. /lot155/app.html
 (`make qemu-lot155`, CI job lot155-relay-ring-apps2x), host
 tests test_lot155_*.c, docs/lot155_plan.md.

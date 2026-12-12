@@ -85,12 +85,24 @@ year is required because the shell does not read the clock for it),
 column -t, join (sorted input is checked) and numfmt --to/--from=iec.
 Host tests test_lot155_calc.c and test_lot155_more.c.
 
-## 6. QEMU proof
+## 6. Integer awk (done, partial awk)
+
+userspace/shell_awk.c: awk [-F C] PROGRAM FILE with BEGIN / END,
+/RE/ and expression patterns, print, printf (the shell printf), if,
+while, for, next, exit, assignments, fields ($N, NF, NR, $N = v
+rebuilds $0), POSIX comparison rules (numeric-looking fields compare as
+numbers, string constants as strings), ~ and !~ (the sed regex engine),
+length, substr, index, toupper, tolower. Not available (honest):
+floating point (numbers are 32-bit integers, overflow is an error),
+arrays, user functions, getline and output redirection. Bounded to
+500000 steps. Host test test_lot155_awk.c.
+
+## 7. QEMU proof
 
 make qemu-lot155 (tests/scripts/test_qemu_lot155.py, CI job
 lot155-relay-ring-apps2x, timeout 15 min): the 3 MiB upload and
 240 KiB download, then diff -u, cmp, seq, tr, base64, find, tree, du,
-basename, sed (BRE and ERE), printf, cal, numfmt, od, factor, calc and
+basename, sed, awk, printf, cal, numfmt, od, factor, calc and
 expr typed into the guest shell on /x155.
 
 ## Not done in Lot 155 (honest list)
@@ -101,7 +113,8 @@ expr typed into the guest shell on /x155.
 - JS intern table (atom) collection, RequestInit enforcement (mode,
   credentials, cache, integrity) and the 64 KiB VFS / archive bounds
   are unchanged.
-- The added code is below the 8000-line target of the brief.
+- In QEMU the shell steps type sed in BRE form only; ERE, groups and
+  back references are covered by the host test.
 
 ## First gap for Lot 156
 
