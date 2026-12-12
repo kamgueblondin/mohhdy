@@ -239,6 +239,10 @@ run_test_body() {
         extra_src="$extra_src $BASE_DIR/userspace/shell_split.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
+    if [ "$(basename "$test_file")" = "test_lot156_awk.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_awk.c $BASE_DIR/userspace/shell_sed.c $BASE_DIR/userspace/shell_more.c $BASE_DIR/userspace/fsops.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
     if [ "$(basename "$test_file")" = "test_lot155_awk.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_awk.c $BASE_DIR/userspace/shell_sed.c $BASE_DIR/userspace/shell_more.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"
@@ -316,7 +320,7 @@ run_test_body() {
             extra_src="$extra_src $BASE_DIR/userspace/wf_jsnum.c $BASE_DIR/userspace/wf_jsrt.c $BASE_DIR/userspace/wf_jsparse.c $BASE_DIR/userspace/wf_jsrun.c $BASE_DIR/userspace/wf_jslib.c $BASE_DIR/userspace/wf_jslib2.c $BASE_DIR/userspace/wf_jsre.c $BASE_DIR/userspace/wf_jsco.c $BASE_DIR/userspace/wf_jssym.c $BASE_DIR/userspace/wf_jsweak.c $BASE_DIR/userspace/wf_jsproxy.c $BASE_DIR/userspace/wf_jsu16.c $BASE_DIR/userspace/wf_jsgc.c $BASE_DIR/userspace/wf_jsatom.c $BASE_DIR/userspace/wf_jstyped.c $BASE_DIR/userspace/wf_jstext.c $BASE_DIR/userspace/wf_jsintl.c $BASE_DIR/userspace/wf_jstz.c $BASE_DIR/userspace/wf_jscrypto.c $BASE_DIR/userspace/wf_jsblob.c $BASE_DIR/userspace/wf_jssubtle.c $BASE_DIR/userspace/wf_jsbn.c $BASE_DIR/userspace/wf_jsec.c $BASE_DIR/userspace/wf_jsed.c $BASE_DIR/userspace/wf_jsrsa.c $BASE_DIR/userspace/wf_jsasn1.c $BASE_DIR/userspace/wf_jsstream.c $BASE_DIR/userspace/wf_jsabort.c $BASE_DIR/userspace/wf_jsiter.c $BASE_DIR/userspace/wf_deflate.c $BASE_DIR/userspace/wf_zstream.c $BASE_DIR/userspace/wf_inflate.c"
             cflags="$cflags -I$BASE_DIR/userspace"
             ;;
-        test_lot113_dom.c)
+        test_lot113_dom.c|test_lot156_sri.c)
             extra_src="$extra_src $BASE_DIR/userspace/wf_jsnum.c $BASE_DIR/userspace/wf_jsrt.c $BASE_DIR/userspace/wf_jsparse.c $BASE_DIR/userspace/wf_jsrun.c $BASE_DIR/userspace/wf_jslib.c $BASE_DIR/userspace/wf_jslib2.c $BASE_DIR/userspace/wf_jsre.c $BASE_DIR/userspace/wf_jsco.c $BASE_DIR/userspace/wf_jssym.c $BASE_DIR/userspace/wf_jsweak.c $BASE_DIR/userspace/wf_jsproxy.c $BASE_DIR/userspace/wf_jsu16.c $BASE_DIR/userspace/wf_jsgc.c $BASE_DIR/userspace/wf_jsatom.c $BASE_DIR/userspace/wf_jstyped.c $BASE_DIR/userspace/wf_jstext.c $BASE_DIR/userspace/wf_jsintl.c $BASE_DIR/userspace/wf_jstz.c $BASE_DIR/userspace/wf_jscrypto.c $BASE_DIR/userspace/wf_jsblob.c $BASE_DIR/userspace/wf_jssubtle.c $BASE_DIR/userspace/wf_jsbn.c $BASE_DIR/userspace/wf_jsec.c $BASE_DIR/userspace/wf_jsed.c $BASE_DIR/userspace/wf_jsrsa.c $BASE_DIR/userspace/wf_jsasn1.c $BASE_DIR/userspace/wf_jsstream.c $BASE_DIR/userspace/wf_jsabort.c $BASE_DIR/userspace/wf_jsiter.c $BASE_DIR/userspace/wf_deflate.c $BASE_DIR/userspace/wf_zstream.c $BASE_DIR/userspace/wf_inflate.c $BASE_DIR/userspace/wf_jsdom.c $BASE_DIR/userspace/wf_jsmo.c $BASE_DIR/userspace/wf_entity.c $BASE_DIR/userspace/wf_jsnet.c $BASE_DIR/userspace/wf_jssri.c $BASE_DIR/userspace/wf_jsapi.c $BASE_DIR/userspace/wf_jshist.c $BASE_DIR/userspace/wf_http.c $BASE_DIR/userspace/wf_jsweb.c $BASE_DIR/userspace/umalloc.c"
             cflags="$cflags -I$BASE_DIR/userspace"
             ;;

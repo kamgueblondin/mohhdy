@@ -65,7 +65,8 @@ enum {
     T_WHILE, T_FOR, T_NEXT, T_EXIT, T_LBRACE, T_RBRACE, T_LPAREN, T_RPAREN, T_SEMI, T_NL, T_COMMA,
     T_DOLLAR, T_ASSIGN, T_ADDA, T_SUBA, T_MULA, T_DIVA, T_MODA, T_INC, T_DEC, T_PLUS, T_MINUS, T_MUL,
     T_DIV, T_MOD, T_LT, T_LE, T_GT, T_GE, T_EQ, T_NE, T_MATCH, T_NOMATCH, T_AND, T_OR, T_NOT,
-    T_QUEST, T_COLON
+    T_QUEST, T_COLON,
+    T_LBRACK, T_RBRACK, T_IN, T_DELETE   /* Lot 156: arrays */
 };
 
 typedef struct { int t; long num; char s[VSTR]; } tok_t;
@@ -77,7 +78,7 @@ typedef struct {
     int prev_value; /* last token could end a value: '/' is division */
 } lex_t;
 
-static const char *const g_funcs[5] = { "length", "substr", "index", "toupper", "tolower" };
+static const char *const g_funcs[6] = { "length", "substr", "index", "toupper", "tolower", "split" };
 
 static void lex_next(lex_t *L) {
     const char *p = L->p;
@@ -110,7 +111,9 @@ static void lex_next(lex_t *L) {
         else if (!ak_strcmp(t->s, "for")) t->t = T_FOR;
         else if (!ak_strcmp(t->s, "next")) t->t = T_NEXT;
         else if (!ak_strcmp(t->s, "exit")) t->t = T_EXIT;
-        else for (i = 0; i < 5; i++) if (!ak_strcmp(t->s, g_funcs[i])) { t->t = T_FUNC; t->num = i; }
+        else if (!ak_strcmp(t->s, "in")) { t->t = T_IN; L->prev_value = 0; }
+        else if (!ak_strcmp(t->s, "delete")) { t->t = T_DELETE; L->prev_value = 0; }
+        else for (i = 0; i < 6; i++) if (!ak_strcmp(t->s, g_funcs[i])) { t->t = T_FUNC; t->num = i; }
         return;
     }
     if (*p == '"') {
@@ -180,6 +183,8 @@ static void lex_next(lex_t *L) {
             case '!': t->t = T_NOT; break;
             case '?': t->t = T_QUEST; break;
             case ':': t->t = T_COLON; break;
+            case '[': t->t = T_LBRACK; break;
+            case ']': t->t = T_RBRACK; L->prev_value = 1; break;
             default: L->err = "caractere inattendu"; t->t = T_EOF; L->p = p; return;
             }
         }
@@ -191,7 +196,8 @@ static void lex_next(lex_t *L) {
 enum {
     N_NUM, N_STR, N_RE, N_VAR, N_FIELD, N_ASSIGN, N_PREINC, N_POSTINC, N_BIN, N_CONCAT, N_MATCH,
     N_AND, N_OR, N_NOT, N_NEG, N_COND, N_CALL,
-    N_PRINT, N_PRINTF, N_IF, N_WHILE, N_FOR, N_BLOCK, N_NEXT, N_EXIT, N_EXPR
+    N_PRINT, N_PRINTF, N_IF, N_WHILE, N_FOR, N_BLOCK, N_NEXT, N_EXIT, N_EXPR,
+    N_ELEM, N_IN, N_FORIN, N_DELETE   /* Lot 156: arrays */
 };
 
 #define NODES_MAX 1024
@@ -211,6 +217,13 @@ static int g_pl;
 static char g_var_name[SHAWK_VARS_MAX][32];
 static val_t g_var[SHAWK_VARS_MAX];
 static int g_nvar;
+
+/* Lot 156: associative arrays (bounded pool shared by every array) */
+typedef struct { int used, arr; char key[SHAWK_KEY_MAX]; val_t v; } elem_t;
+static elem_t g_el[SHAWK_ELEMS_MAX];
+static int g_nel;
+static const char *g_rerr;
+static void arr_reset(void) { g_nel = 0; }
 
 typedef struct { int kind; int pattern; int action; } rule_t; /* kind 0 normal, 1 BEGIN, 2 END */
 static rule_t g_rules[32];
@@ -251,6 +264,23 @@ static void skip_only_nl(void) { while (TK == T_NL) lex_next(&g_L); }
 static int p_expr(int no_gt);
 static int p_ternary(int no_gt);
 
+/* Lot 156: [expr, expr...] after an array name: the subscript list */
+static int p_subscripts(void) {
+    int first = -1, last = -1;
+    lex_next(&g_L);
+    for (;;) {
+        int e = p_expr(0);
+        if (e < 0) return -1;
+        if (last < 0) first = e; else g_n[last].next = e;
+        last = e;
+        if (!accept(T_COMMA)) break;
+    }
+    if (expect(T_RBRACK) < 0) return -1;
+    return first;
+}
+
+static int is_lvalue(int x) { return g_n[x].k == N_VAR || g_n[x].k == N_FIELD || g_n[x].k == N_ELEM; }
+
 static int p_primary(int no_gt) {
     int x;
     switch (TK) {
@@ -260,7 +290,28 @@ static int p_primary(int no_gt) {
     case T_LPAREN:
         lex_next(&g_L);
         x = p_expr(0);
-        if (x < 0 || expect(T_RPAREN) < 0) return -1;
+        if (x < 0) return -1;
+        if (TK == T_COMMA) {
+            /* Lot 156: (i, j) in array: a grouped subscript list */
+            int last = x, y, v;
+            while (accept(T_COMMA)) {
+                y = p_expr(0);
+                if (y < 0) return -1;
+                g_n[last].next = y;
+                last = y;
+            }
+            if (expect(T_RPAREN) < 0) return -1;
+            if (TK != T_IN) { g_L.err = "liste (a, b) hors de in"; return -1; }
+            lex_next(&g_L);
+            if (TK != T_NAME) { g_L.err = "nom de tableau attendu apres in"; return -1; }
+            v = var_index(g_L.tok.s);
+            if (v < 0) return -1;
+            lex_next(&g_L);
+            y = nnew(N_IN); if (y < 0) return -1;
+            g_n[y].a = x; g_n[y].num = v;
+            return y;
+        }
+        if (expect(T_RPAREN) < 0) return -1;
         return x;
     case T_DOLLAR: {
         int e;
@@ -278,6 +329,13 @@ static int p_primary(int no_gt) {
         x = nnew(N_VAR); if (x < 0) return -1;
         g_n[x].num = v;
         lex_next(&g_L);
+        if (TK == T_LBRACK) {
+            /* Lot 156: a[i] or a[i, j] (subscripts joined by SUBSEP) */
+            int sub = p_subscripts();
+            if (sub < 0) return -1;
+            g_n[x].k = N_ELEM;
+            g_n[x].a = sub;
+        }
         return x;
     }
     case T_FUNC: {
@@ -299,7 +357,7 @@ static int p_primary(int no_gt) {
             if (expect(T_RPAREN) < 0) return -1;
         }
         {
-            static const int lo[5] = { 0, 2, 2, 1, 1 }, hi[5] = { 1, 3, 2, 1, 1 };
+            static const int lo[6] = { 0, 2, 2, 1, 1, 2 }, hi[6] = { 1, 3, 2, 1, 1, 3 };
             if (nargs < lo[f] || nargs > hi[f]) { g_L.err = "nombre d'arguments invalide"; return -1; }
         }
         g_n[x].c = nargs;
@@ -310,7 +368,7 @@ static int p_primary(int no_gt) {
         lex_next(&g_L);
         e = p_primary(no_gt);
         if (e < 0) return -1;
-        if (g_n[e].k != N_VAR && g_n[e].k != N_FIELD) { g_L.err = "++ ou -- sur une non-variable"; return -1; }
+        if (!is_lvalue(e)) { g_L.err = "++ ou -- sur une non-variable"; return -1; }
         x = nnew(N_PREINC); if (x < 0) return -1;
         g_n[x].a = e; g_n[x].num = op;
         return x;
@@ -334,7 +392,7 @@ static int p_primary(int no_gt) {
 static int p_postfix(int no_gt) {
     int x = p_primary(no_gt);
     if (x < 0) return -1;
-    if ((TK == T_INC || TK == T_DEC) && (g_n[x].k == N_VAR || g_n[x].k == N_FIELD)) {
+    if ((TK == T_INC || TK == T_DEC) && is_lvalue(x)) {
         int y = nnew(N_POSTINC);
         if (y < 0) return -1;
         g_n[y].a = x; g_n[y].num = TK == T_INC ? 1 : -1;
@@ -414,13 +472,29 @@ static int p_match(int no_gt) {
     }
     return x;
 }
-static int p_and(int no_gt) {
+/* Lot 156: (expr) in array, between ~ and && (POSIX precedence) */
+static int p_in(int no_gt) {
     int x = p_match(no_gt);
+    while (x >= 0 && TK == T_IN) {
+        int y, v;
+        lex_next(&g_L);
+        if (TK != T_NAME) { g_L.err = "nom de tableau attendu apres in"; return -1; }
+        v = var_index(g_L.tok.s);
+        if (v < 0) return -1;
+        lex_next(&g_L);
+        y = nnew(N_IN); if (y < 0) return -1;
+        g_n[y].a = x; g_n[y].num = v;
+        x = y;
+    }
+    return x;
+}
+static int p_and(int no_gt) {
+    int x = p_in(no_gt);
     while (x >= 0 && TK == T_AND) {
         int y, a;
         lex_next(&g_L);
         skip_only_nl();
-        y = p_match(no_gt);
+        y = p_in(no_gt);
         if (y < 0) return -1;
         a = nnew(N_AND); if (a < 0) return -1;
         g_n[a].a = x; g_n[a].b = y;
@@ -462,7 +536,7 @@ static int p_expr(int no_gt) {
     if (x < 0) return -1;
     if (TK == T_ASSIGN || TK == T_ADDA || TK == T_SUBA || TK == T_MULA || TK == T_DIVA || TK == T_MODA) {
         int op = TK, y, a;
-        if (g_n[x].k != N_VAR && g_n[x].k != N_FIELD) { g_L.err = "affectation a une non-variable"; return -1; }
+        if (!is_lvalue(x)) { g_L.err = "affectation a une non-variable"; return -1; }
         lex_next(&g_L);
         y = p_expr(no_gt);
         if (y < 0) return -1;
@@ -592,6 +666,28 @@ static int p_stmt(void) {
         int i = -1, c = -1, s = -1, a;
         lex_next(&g_L);
         if (expect(T_LPAREN) < 0) return -1;
+        if (TK == T_NAME) {
+            /* Lot 156: for (key in array) */
+            const char *sp = g_L.p;
+            tok_t st = g_L.tok;
+            int pv = g_L.prev_value, kv = var_index(g_L.tok.s), av;
+            if (kv < 0) return -1;
+            lex_next(&g_L);
+            if (TK == T_IN) {
+                lex_next(&g_L);
+                if (TK != T_NAME) { g_L.err = "nom de tableau attendu apres in"; return -1; }
+                av = var_index(g_L.tok.s);
+                if (av < 0) return -1;
+                lex_next(&g_L);
+                if (expect(T_RPAREN) < 0) return -1;
+                a = p_simple_or_block();
+                if (a < 0) return -1;
+                x = nnew(N_FORIN); if (x < 0) return -1;
+                g_n[x].num = kv; g_n[x].c = av; g_n[x].d = a;
+                return x;
+            }
+            g_L.p = sp; g_L.tok = st; g_L.prev_value = pv;
+        }
         if (TK != T_SEMI) { i = p_expr(0); if (i < 0) return -1; }
         if (expect(T_SEMI) < 0) return -1;
         if (TK != T_SEMI) { c = p_expr(0); if (c < 0) return -1; }
@@ -602,6 +698,20 @@ static int p_stmt(void) {
         if (a < 0) return -1;
         x = nnew(N_FOR); if (x < 0) return -1;
         g_n[x].a = i; g_n[x].b = c; g_n[x].c = s; g_n[x].d = a;
+        return x;
+    }
+    case T_DELETE: {
+        /* Lot 156: delete a[i] or delete a (every element) */
+        int v;
+        lex_next(&g_L);
+        if (TK != T_NAME) { g_L.err = "nom de tableau attendu apres delete"; return -1; }
+        v = var_index(g_L.tok.s);
+        if (v < 0) return -1;
+        lex_next(&g_L);
+        x = nnew(N_DELETE); if (x < 0) return -1;
+        g_n[x].num = v;
+        if (TK == T_LBRACK) { g_n[x].a = p_subscripts(); if (g_n[x].a < 0) return -1; }
+        if (end_stmt() < 0) return -1;
         return x;
     }
     case T_NEXT:
@@ -628,6 +738,7 @@ static int p_stmt(void) {
 
 static int parse_program(const char *src) {
     g_nn = 0; g_pl = 0; g_nvar = 0; g_nrules = 0;
+    arr_reset();
     g_L.p = src; g_L.err = 0; g_L.prev_value = 0;
     var_index("NR");
     var_index("NF");
@@ -661,7 +772,6 @@ static int g_fs_at[FIELDS_MAX + 1], g_fs_len[FIELDS_MAX + 1];
 static int g_nf;
 static char g_fsep;
 static long g_steps;
-static const char *g_rerr;
 static int g_exit, g_exit_code, g_next;
 
 typedef struct { char *p; int cap, len, over; } ob_t;
@@ -763,8 +873,97 @@ static int re_match(const char *re, const char *s) {
     return rc == 1;
 }
 
+/* Lot 156: elements key -> value of every array, in creation order */
+static void key_of(int sub, char *key) {
+    int k = 0, first = 1;
+    key[0] = 0;
+    for (; sub >= 0 && !g_rerr; sub = g_n[sub].next) {
+        val_t v;
+        char s[VSTR];
+        int i;
+        eval(sub, &v);
+        vstr(&v, s);
+        if (!first && k < SHAWK_KEY_MAX - 1) key[k++] = '\034';     /* SUBSEP */
+        for (i = 0; s[i] && k < SHAWK_KEY_MAX - 1; i++) key[k++] = s[i];
+        first = 0;
+    }
+    key[k] = 0;
+}
+
+static int el_find(int arr, const char *key) {
+    int i;
+    for (i = 0; i < g_nel; i++)
+        if (g_el[i].used && g_el[i].arr == arr && !ak_strcmp(g_el[i].key, key)) return i;
+    return -1;
+}
+
+static int el_get(int arr, const char *key) {
+    int i = el_find(arr, key);
+    if (i >= 0) return i;
+    for (i = 0; i < g_nel; i++) if (!g_el[i].used) break;
+    if (i == g_nel) {
+        if (g_nel >= SHAWK_ELEMS_MAX) { g_rerr = "tableaux pleins (borne de 256 elements)"; return -1; }
+        g_nel++;
+    }
+    g_el[i].used = 1;
+    g_el[i].arr = arr;
+    ak_copy(g_el[i].key, key, SHAWK_KEY_MAX);
+    set_str(&g_el[i].v, "");
+    return i;
+}
+
+static void el_clear(int arr) {
+    int i;
+    for (i = 0; i < g_nel; i++) if (g_el[i].arr == arr) g_el[i].used = 0;
+}
+
+/* split(s, a [, sep]): a[1..n]; sep one character, or blanks by default */
+static long do_split(const char *s, int arr, const char *sep) {
+    long n = 0;
+    int i = 0;
+    char piece[VSTR], key[16];
+    int blanks = !sep || !sep[0] || (sep[0] == ' ' && !sep[1]);
+    el_clear(arr);
+    if (blanks) {
+        for (;;) {
+            int k = 0;
+            while (s[i] == ' ' || s[i] == '\t' || s[i] == '\n') i++;
+            if (!s[i]) break;
+            while (s[i] && s[i] != ' ' && s[i] != '\t' && s[i] != '\n') { if (k < VSTR - 1) piece[k++] = s[i]; i++; }
+            piece[k] = 0;
+            fmt_long(++n, key);
+            k = el_get(arr, key);
+            if (k < 0) return n - 1;
+            set_str(&g_el[k].v, piece);
+            g_el[k].v.strnum = looks_num(piece, &g_el[k].v.num);
+        }
+        return n;
+    }
+    if (!s[0]) return 0;
+    for (;;) {
+        int k = 0, e;
+        while (s[i] && s[i] != sep[0]) { if (k < VSTR - 1) piece[k++] = s[i]; i++; }
+        piece[k] = 0;
+        fmt_long(++n, key);
+        e = el_get(arr, key);
+        if (e < 0) return n - 1;
+        set_str(&g_el[e].v, piece);
+        g_el[e].v.strnum = looks_num(piece, &g_el[e].v.num);
+        if (!s[i]) break;
+        i++;
+    }
+    return n;
+}
+
 static void assign_to(int target, const val_t *v) {
     if (g_n[target].k == N_VAR) g_var[g_n[target].num] = *v;
+    else if (g_n[target].k == N_ELEM) {
+        char key[SHAWK_KEY_MAX];
+        int e;
+        key_of(g_n[target].a, key);
+        e = g_rerr ? -1 : el_get((int)g_n[target].num, key);
+        if (e >= 0) g_el[e].v = *v;
+    }
     else {
         val_t idx;
         char s[VSTR];
@@ -812,6 +1011,20 @@ static void eval(int x, val_t *out) {
     case N_STR: set_str(out, g_pool + n->str); break;
     case N_RE: set_num(out, re_match(g_pool + n->str, g_rec)); break;
     case N_VAR: *out = g_var[n->num]; break;
+    case N_ELEM: {
+        char key[SHAWK_KEY_MAX];
+        int e;
+        key_of(n->a, key);
+        e = g_rerr ? -1 : el_get((int)n->num, key);
+        if (e >= 0) *out = g_el[e].v;
+        break;
+    }
+    case N_IN: {
+        char key[SHAWK_KEY_MAX];
+        key_of(n->a, key);
+        set_num(out, el_find((int)n->num, key) >= 0);
+        break;
+    }
     case N_FIELD: eval(n->a, &a); get_field(vnum(&a), out); break;
     case N_ASSIGN:
         eval(n->b, &b);
@@ -870,6 +1083,18 @@ static void eval(int x, val_t *out) {
     case N_CALL: {
         char s[VSTR], t[VSTR];
         int f = (int)n->num, len, i;
+        if (f == 5) {
+            /* Lot 156: split(s, a [, sep]) */
+            int an = g_n[n->a].next, sn = g_n[an].next;
+            char sep[VSTR];
+            eval(n->a, &a);
+            vstr(&a, s);
+            if (g_n[an].k != N_VAR) { g_rerr = "split: le deuxieme argument doit etre un tableau"; break; }
+            if (sn >= 0) { eval(sn, &b); vstr(&b, sep); }
+            else { sep[0] = g_fsep; sep[1] = 0; }
+            set_num(out, do_split(s, (int)g_n[an].num, sep));
+            break;
+        }
         if (n->a >= 0) { eval(n->a, &a); vstr(&a, s); }
         else ak_copy(s, g_rec, VSTR);
         len = ak_strlen(s);
@@ -975,6 +1200,28 @@ static void exec(int x) {
                 exec(n->d);
                 if (g_rerr || g_exit || g_next) break;
                 if (n->c >= 0) eval(n->c, &v);
+            }
+            break;
+        case N_FORIN: {
+            /* Lot 156: the keys present when the loop starts, in creation order */
+            int idx[SHAWK_ELEMS_MAX], cnt = 0, q;
+            for (q = 0; q < g_nel; q++) if (g_el[q].used && g_el[q].arr == (int)n->c) idx[cnt++] = q;
+            for (q = 0; q < cnt; q++) {
+                if (!g_el[idx[q]].used || g_el[idx[q]].arr != (int)n->c) continue;   /* deleted meanwhile */
+                set_str(&g_var[n->num], g_el[idx[q]].key);
+                exec(n->d);
+                if (g_rerr || g_exit || g_next) break;
+            }
+            break;
+        }
+        case N_DELETE:
+            if (n->a < 0) el_clear((int)n->num);
+            else {
+                char key[SHAWK_KEY_MAX];
+                int e;
+                key_of(n->a, key);
+                e = el_find((int)n->num, key);
+                if (e >= 0) g_el[e].used = 0;
             }
             break;
         case N_BLOCK: exec(n->a); break;

@@ -21,6 +21,8 @@
 #include "fsops.h"
 
 #define SHAWK_VARS_MAX 64
+#define SHAWK_ELEMS_MAX 256   /* Lot 156: array elements, all arrays together */
+#define SHAWK_KEY_MAX 48      /* bytes of a subscript (SUBSEP joined) */
 #define SHAWK_STEPS_MAX 500000
 #define SHAWK_OUT_MAX 65536
 
