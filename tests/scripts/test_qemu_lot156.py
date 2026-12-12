@@ -140,6 +140,8 @@ def step_shell(mon, proc):
     need(out, ["1267650600228229401496703205376", "3.142"], "printf | bc")
     out = lw.run(mon, proc, "printf 'a[3] = 9\\na[4] = 16\\nobase = 16\\na[3] + a[4]\\n255\\n' | bc", "FF", 60)
     in_order(out, ["19", "FF"], "bc arrays and obase")
+    out = lw.run(mon, proc, "printf 's(1)\\nl(2)\\ne(1)\\n' | bc -l", "2.718281828", 90)
+    in_order(out, [".84147098480789650665", ".69314718055994530941", "2.71828182845904523536"], "bc -l math library")
     out = lw.run(mon, proc, "cat /x156/n.txt | md5sum", "dacc7f5e", 60)
     need(out, ["dacc7f5e49b08dfd8dc38e1ee3238723  /dev/stdin"], "cat | md5sum")
     out = lw.run(mon, proc, "printf '%.2f|%e|' 3.14159 1234.5", "3.14|", 60)
