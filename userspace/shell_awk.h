@@ -10,11 +10,12 @@
  * integer and string constants, variables, $N fields (NR NF), string
  * concatenation, + - * / %, comparisons (numeric when both sides look
  * like numbers, else string), ~ !~, && || !, ?:, and the functions
- * length, substr, index, toupper, tolower.
+ * length, substr, index, toupper, tolower. Lot 156: associative arrays
+ * (a[k], a[i, j] with SUBSEP, (k) in a, for (k in a), delete, split).
  *
  * Simulated / missing (honest): numbers are 32-bit integers (no floating
- * point), no arrays, no user functions, no getline, no output
- * redirection. Bounds: 64 variables, SHAWK_STEPS_MAX statements per run,
+ * point), no user functions, no getline, no output
+ * redirection. Bounds: 64 variables, 256 array elements, SHAWK_STEPS_MAX statements per run,
  * program text 1024 bytes, input FSOPS_FILE_MAX. */
 #ifndef SHELL_AWK_H
 #define SHELL_AWK_H

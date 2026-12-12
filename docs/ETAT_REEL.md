@@ -24,6 +24,9 @@
   Limit: the guest hook follows the redirect before the check. mode,
   credentials, cache, referrer and keepalive stay simulated (kept, not
   applied).
+- Shell awk: associative arrays (a[k], SUBSEP, in, for-in, delete,
+  split), bounded to 256 elements, host test test_lot156_awk.c checked
+  against mawk. Still integer-only, with no user functions.
 - GUI: chat, status pane, explorer and full-screen browser pass the
   shared chrome at 2x (q=8): maximize, resize, minimize, restore from
   the dock and close.

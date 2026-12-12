@@ -86,7 +86,25 @@ minimize, restore from the dock and close, all at the same chrome scale
 (q=8). Until Lot 155 only the chat, editor and explorer were checked at
 2x.
 
-## 4. QEMU proof
+## 4. awk associative arrays (done)
+
+userspace/shell_awk.c (one code path for the console shell and the GUI
+terminal) gains arrays:
+
+- a[k] and a[i, j] (the subscripts are joined by SUBSEP, \034);
+- (k) in a, and (i, j) in a;
+- for (k in a), over the keys present when the loop starts;
+- delete a[k] and delete a;
+- split(s, a [, sep]), where sep is one character or blanks by default.
+
+Elements are created on reference, as in POSIX awk. All arrays share
+one bounded pool of 256 elements, and a key holds at most 47 bytes.
+When the pool is full, the program fails with "tableaux pleins (borne
+de 256 elements)"; it never gives a wrong answer. Deleted elements are
+reused. Host test test_lot156_awk.c: 18 programs checked against mawk
+1.3.4, plus the bound and syntax errors.
+
+## 5. QEMU proof
 
 make qemu-lot156 (tests/scripts/test_qemu_lot156.py, CI job
 lot156-atoms-chrome2x, timeout 15 min) runs the 200000-key page, the
@@ -95,8 +113,9 @@ of every window type.
 
 ## Not done in Lot 156 (honest list)
 
-- awk is still integer-only, with no arrays, user functions, getline or
-  redirections. Its QEMU step (braces) has not been root-caused.
+- awk is still integer-only, with no user functions, getline or
+  redirections. Its QEMU step (braces) has not been root-caused, so the
+  arrays are tested on the host only.
 - The 64 KiB VFS file and archive bounds are unchanged.
 - RequestInit mode, credentials, cache, referrer and keepalive are not
   applied (see section 2).
