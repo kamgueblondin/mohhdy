@@ -7,6 +7,20 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
+### Lot 155 (12 December 2026, base 96a774f, PR 314)
+
+First gap of Lot 154 closed: the guest network send path. One relay
+send now carries up to 8192 bytes, copied once into the kernel relay
+ring and sent by the Ring 3 network worker in 1460-byte segments; the
+kernel rights model is unchanged. A 3 MiB chunked upload takes about
+3.7 s in QEMU (was about 95 s for 1.5 MiB). The shell gains text tools
+(diff -u, cmp, seq, tr, base64, xxd and others) and file tools (find,
+du, tree, basename, dirname, realpath), one code path for console and
+GUI terminal. US-031 partial, phase3_complete=false. First gap for
+Lot 156: JavaScript atom collection. /lot155/app.html
+(`make qemu-lot155`, CI job lot155-relay-ring-apps2x), host
+tests test_lot155_*.c, docs/lot155_plan.md.
+
 ### Lot 154 (12 December 2026, base 1769b82, PR 313)
 
 US-031 web compatibility plus shell and GUI archives: garbage
