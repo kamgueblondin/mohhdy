@@ -1,6 +1,7 @@
 /* shell_tar.c - Lot 153: tar (see shell_tar.h). */
 #include "shell_tar.h"
 #include "wf_deflate.h"
+#include "shell_arcmeta.h"
 
 static uint8_t g_tar[SHT_TAR_MAX];
 static uint8_t g_file[FSOPS_FILE_MAX];
@@ -65,6 +66,29 @@ unsigned sht_checksum(const uint8_t *h) {
     return s;
 }
 
+/* Lot 154: 1 when every part of name fits a VFS directory entry
+ * (OS_NAME_MAX with its NUL) */
+int sht_fits_vfs(const char *name) {
+    int i = 0, start;
+    while (name[i]) {
+        start = i;
+        while (name[i] && name[i] != '/') i++;
+        if (i - start >= OS_NAME_MAX) return 0;
+        if (name[i] == '/') i++;
+    }
+    return 1;
+}
+
+/* Lot 154: every part of name fits a VFS entry name (OS_NAME_MAX - 1) */
+int sht_name_fits(const char *name) {
+    int run = 0;
+    for (; *name; name++) {
+        if (*name == '/') run = 0;
+        else if (++run >= OS_NAME_MAX) return 0;
+    }
+    return 1;
+}
+
 int sht_safe_name(const char *name) {
     int i = 0, start;
     if (!name || !name[0] || name[0] == '/') return 0;
@@ -121,7 +145,7 @@ static int add_header(tw_t *w, const char *name, int dir, unsigned long size) {
     put_octal(h + 108, 8, 0);
     put_octal(h + 116, 8, 0);
     put_octal(h + 124, 12, size);
-    put_octal(h + 136, 12, 0);
+    put_octal(h + 136, 12, (unsigned long)sham_now());   /* Lot 154: the RTC time (0 without a clock) */
     h[156] = (uint8_t)(dir ? '5' : '0');
     put_str(h + 257, 6, "ustar");
     h[263] = '0';
@@ -273,10 +297,19 @@ static int load(const fsops_io_t *io, const char *cwd, const char *arch, int *wa
     return n;
 }
 
+/* Lot 154: names as long as ustar (155 + 1 + 100) and pax records allow,
+ * so a listing shows them whole; extraction refuses what the VFS cannot
+ * hold (FSOPS_PATH_MAX) instead of cutting it */
+#define TE_NAME_MAX 260
 typedef struct {
-    char name[FSOPS_PATH_MAX];
+    char name[TE_NAME_MAX];
+    char link[TE_NAME_MAX];      /* Lot 154: the target of a link (types '1' and '2') */
+    char uname[33], gname[33];
     char type;
     long size;
+    long mtime;                  /* seconds since 1970, from the header or a pax record */
+    unsigned mode;
+    long uid, gid;
     int data;     /* offset of the data in g_tar */
 } te_t;
 
@@ -286,13 +319,134 @@ static int all_zero(const uint8_t *p) {
     return 1;
 }
 
-/* the next entry at *pos: 1 found, 0 end of archive, -1 error (reported) */
+/* Lot 154: a numeric field: octal, or GNU base-256 (the first byte has
+ * its high bit set: a big-endian binary number in the rest). -1 when
+ * malformed or over 2^31. */
+long sht_num(const uint8_t *f, int n) {
+    long v = 0;
+    int i;
+    if (n <= 0) return -1;
+    if (!(f[0] & 0x80)) return sht_octal(f, n);
+    if (f[0] & 0x40) return -1;                  /* negative */
+    if ((f[0] & 0x3f) != 0) return -1;
+    for (i = 1; i < n; i++) {
+        if (v > 0x007fffffL) return -1;
+        v = (v << 8) | f[i];
+    }
+    return v;
+}
+
+/* pax extended header records (POSIX.1-2001): "LEN key=value\n". The
+ * keys the guest uses: path, linkpath, size, mtime, uid, gid, uname,
+ * gname. A global header ('g') sets defaults for every later entry, a
+ * local one ('x') for the next entry only. */
+typedef struct {
+    char path[TE_NAME_MAX], link[TE_NAME_MAX], uname[33], gname[33];
+    long size, mtime, uid, gid;
+    unsigned has;                /* PX_* bits */
+} pax_t;
+#define PX_PATH 1u
+#define PX_LINK 2u
+#define PX_SIZE 4u
+#define PX_MTIME 8u
+#define PX_UID 16u
+#define PX_GID 32u
+#define PX_UNAME 64u
+#define PX_GNAME 128u
+
+static int key_is(const uint8_t *k, int n, const char *want) {
+    int i;
+    for (i = 0; i < n && want[i]; i++) if (k[i] != (uint8_t)want[i]) return 0;
+    return i == n && want[i] == 0;
+}
+
+static void copy_val(char *dst, int cap, const uint8_t *v, int n) {
+    int i;
+    for (i = 0; i < n && i < cap - 1; i++) dst[i] = (char)v[i];
+    dst[i] = 0;
+}
+
+/* a decimal value; a fraction (mtime=1700000000.25) is cut; -1 when bad */
+static long dec_val(const uint8_t *v, int n) {
+    long r = 0;
+    int i, digits = 0;
+    for (i = 0; i < n && v[i] != '.'; i++) {
+        if (v[i] < '0' || v[i] > '9' || r > 0x0ccccccbL) return -1;
+        r = r * 10 + (v[i] - '0');
+        digits++;
+    }
+    return digits ? r : -1;
+}
+
+/* parses the records of d[0..n) into px; 0 ok, -1 malformed */
+static int pax_parse(const uint8_t *d, long n, pax_t *px) {
+    long pos = 0;
+    while (pos < n) {
+        long len = 0, i = pos, ks, ke, ve;
+        while (i < n && d[i] >= '0' && d[i] <= '9') {
+            if (len > 100000) return -1;
+            len = len * 10 + (d[i] - '0');
+            i++;
+        }
+        if (i >= n || d[i] != ' ' || len <= 0 || pos + len > n || d[pos + len - 1] != '\n') {
+            if (d[pos] == 0) return 0;               /* NUL padding after the records */
+            return -1;
+        }
+        ks = i + 1;
+        for (ke = ks; ke < pos + len - 1 && d[ke] != '='; ke++) {}
+        if (ke >= pos + len - 1) return -1;
+        ve = pos + len - 1;
+        {
+            const uint8_t *k = d + ks, *v = d + ke + 1;
+            int kn = (int)(ke - ks), vn = (int)(ve - ke - 1);
+            long x;
+            if (key_is(k, kn, "path")) { copy_val(px->path, (int)sizeof(px->path), v, vn); px->has |= PX_PATH; }
+            else if (key_is(k, kn, "linkpath")) { copy_val(px->link, (int)sizeof(px->link), v, vn); px->has |= PX_LINK; }
+            else if (key_is(k, kn, "uname")) { copy_val(px->uname, (int)sizeof(px->uname), v, vn); px->has |= PX_UNAME; }
+            else if (key_is(k, kn, "gname")) { copy_val(px->gname, (int)sizeof(px->gname), v, vn); px->has |= PX_GNAME; }
+            else if (key_is(k, kn, "size")) { if ((x = dec_val(v, vn)) < 0) return -1; px->size = x; px->has |= PX_SIZE; }
+            else if (key_is(k, kn, "mtime")) { if ((x = dec_val(v, vn)) < 0) return -1; px->mtime = x; px->has |= PX_MTIME; }
+            else if (key_is(k, kn, "uid")) { if ((x = dec_val(v, vn)) < 0) return -1; px->uid = x; px->has |= PX_UID; }
+            else if (key_is(k, kn, "gid")) { if ((x = dec_val(v, vn)) < 0) return -1; px->gid = x; px->has |= PX_GID; }
+        }
+        pos += len;
+    }
+    return 0;
+}
+
+static void pax_apply(const pax_t *px, te_t *e) {
+    if (px->has & PX_PATH) copy_val(e->name, (int)sizeof(e->name), (const uint8_t *)px->path, t_len(px->path));
+    if (px->has & PX_LINK) copy_val(e->link, (int)sizeof(e->link), (const uint8_t *)px->link, t_len(px->link));
+    if (px->has & PX_UNAME) copy_val(e->uname, (int)sizeof(e->uname), (const uint8_t *)px->uname, t_len(px->uname));
+    if (px->has & PX_GNAME) copy_val(e->gname, (int)sizeof(e->gname), (const uint8_t *)px->gname, t_len(px->gname));
+    if (px->has & PX_MTIME) e->mtime = px->mtime;
+    if (px->has & PX_UID) e->uid = px->uid;
+    if (px->has & PX_GID) e->gid = px->gid;
+}
+
+/* the walk state: pax records and GNU long names wait for the entry
+ * they describe */
+typedef struct {
+    pax_t local, global;
+    char longname[TE_NAME_MAX], longlink[TE_NAME_MAX];
+    int has_long, has_longlink;
+} tw_meta_t;
+static tw_meta_t g_meta;
+
+static void meta_reset(void) {
+    uint8_t *p = (uint8_t *)&g_meta;
+    int i;
+    for (i = 0; i < (int)sizeof(g_meta); i++) p[i] = 0;
+}
+
+/* the next entry at *pos: 1 found, 0 end of archive, -1 error (reported).
+ * Call meta_reset() before the first entry of a walk. */
 static int next_entry(int len, int *pos, te_t *e, const char *arch, shz_out_fn err) {
     for (;;) {
         const uint8_t *h;
         unsigned want;
         long sum, size;
-        int k = 0, i, skip_meta;
+        int k = 0, i;
         if (*pos + 512 > len) {
             if (*pos == len) return 0;    /* no end blocks: accepted, as GNU tar does */
             t_fail(err, arch, "archive tronquee");
@@ -306,40 +460,105 @@ static int next_entry(int len, int *pos, te_t *e, const char *arch, shz_out_fn e
             t_fail(err, arch, *pos == 0 ? "pas une archive tar" : "archive corrompue (somme de controle)");
             return -1;
         }
-        size = sht_octal(h + 124, 12);
+        size = sht_num(h + 124, 12);
+        if (g_meta.local.has & PX_SIZE) size = g_meta.local.size;
+        else if (g_meta.global.has & PX_SIZE) size = g_meta.global.size;
         if (size < 0 || size > SHT_TAR_MAX) { t_fail(err, arch, "taille d'entree invalide"); return -1; }
         e->type = (char)(h[156] ? h[156] : '0');
-        skip_meta = e->type == 'x' || e->type == 'g' || e->type == 'L' || e->type == 'K';
         if (h[345] && h[257] == 'u' && h[258] == 's' && h[259] == 't' && h[260] == 'a' && h[261] == 'r') {
-            for (i = 0; i < 155 && h[345 + i] && k < FSOPS_PATH_MAX - 2; i++) e->name[k++] = (char)h[345 + i];
+            for (i = 0; i < 155 && h[345 + i] && k < TE_NAME_MAX - 2; i++) e->name[k++] = (char)h[345 + i];
             e->name[k++] = '/';
         }
-        for (i = 0; i < 100 && h[i] && k < FSOPS_PATH_MAX - 1; i++) e->name[k++] = (char)h[i];
+        for (i = 0; i < 100 && h[i] && k < TE_NAME_MAX - 1; i++) e->name[k++] = (char)h[i];
         e->name[k] = 0;
+        for (i = 0; i < 100 && h[157 + i] && i < TE_NAME_MAX - 1; i++) e->link[i] = (char)h[157 + i];
+        e->link[i] = 0;
+        copy_val(e->uname, (int)sizeof(e->uname), h + 265, 32);
+        copy_val(e->gname, (int)sizeof(e->gname), h + 297, 32);
+        e->mode = (unsigned)(sht_num(h + 100, 8) & 07777);
+        e->uid = sht_num(h + 108, 8);
+        e->gid = sht_num(h + 116, 8);
+        e->mtime = sht_num(h + 136, 12);
+        if (e->mtime < 0) e->mtime = 0;
         e->size = size;
         e->data = *pos + 512;
         if ((long)e->data + size > len) { t_fail(err, arch, "archive tronquee"); return -1; }
         *pos = e->data + (int)((size + 511) & ~511L);
-        if (skip_meta) continue;
+        if (e->type == 'x' || e->type == 'g') {
+            pax_t *px = e->type == 'x' ? &g_meta.local : &g_meta.global;
+            if (e->type == 'x') { uint8_t *p = (uint8_t *)px; int j; for (j = 0; j < (int)sizeof(*px); j++) p[j] = 0; }
+            if (pax_parse(g_tar + e->data, size, px) != 0) { t_fail(err, arch, "en-tete pax invalide"); return -1; }
+            continue;
+        }
+        if (e->type == 'L' || e->type == 'K') {      /* GNU long name / long link name */
+            char *dst = e->type == 'L' ? g_meta.longname : g_meta.longlink;
+            copy_val(dst, TE_NAME_MAX, g_tar + e->data, (int)size);
+            if (e->type == 'L') g_meta.has_long = 1;
+            else g_meta.has_longlink = 1;
+            continue;
+        }
+        pax_apply(&g_meta.global, e);
+        pax_apply(&g_meta.local, e);
+        if (g_meta.has_long) copy_val(e->name, (int)sizeof(e->name), (const uint8_t *)g_meta.longname, t_len(g_meta.longname));
+        if (g_meta.has_longlink) copy_val(e->link, (int)sizeof(e->link), (const uint8_t *)g_meta.longlink, t_len(g_meta.longlink));
+        { uint8_t *p = (uint8_t *)&g_meta.local; int j; for (j = 0; j < (int)sizeof(g_meta.local); j++) p[j] = 0; }
+        g_meta.has_long = g_meta.has_longlink = 0;
+        k = t_len(e->name);
         if (e->type == '5' || (k > 0 && e->name[k - 1] == '/')) {
             e->type = '5';
             while (k > 0 && e->name[k - 1] == '/') e->name[--k] = 0;
         }
+        if (e->type == '1' || e->type == '2') e->size = 0;   /* a link has no data of its own */
         return 1;
     }
 }
 
-static int do_list(const fsops_io_t *io, const char *cwd, const char *arch, shz_out_fn out, shz_out_fn err) {
+/* Lot 154: one line of tar -tvf, as GNU tar prints it:
+ * "-rw-r--r-- root/root        12 2026-12-06 09:30 z153/dd/b.txt" */
+static void long_line(tl_t *l, const te_t *e) {
+    char m[11], when[17];
+    int i, w;
+    sham_mode_str(e->type == '7' ? '0' : e->type, e->mode, m);
+    sham_fmt_time(e->mtime, when);
+    t_init(l, m);
+    t_str(l, " ");
+    if (e->uname[0]) t_str(l, e->uname); else t_int(l, e->uid < 0 ? 0 : e->uid);
+    t_str(l, "/");
+    if (e->gname[0]) t_str(l, e->gname); else t_int(l, e->gid < 0 ? 0 : e->gid);
+    {
+        long v = e->size;
+        w = 1;
+        while (v >= 10) { v /= 10; w++; }
+    }
+    t_str(l, " ");
+    for (i = w; i < 9; i++) t_str(l, " ");
+    t_int(l, e->size);
+    t_str(l, " ");
+    t_str(l, when);
+    t_str(l, " ");
+    t_str(l, e->name);
+    if (e->type == '5') t_str(l, "/");
+    if (e->type == '2') { t_str(l, " -> "); t_str(l, e->link); }
+    if (e->type == '1') { t_str(l, " link to "); t_str(l, e->link); }
+    t_str(l, "\n");
+}
+
+static int do_list(const fsops_io_t *io, const char *cwd, const char *arch, int verbose, shz_out_fn out,
+                   shz_out_fn err) {
     int gz, len = load(io, cwd, arch, &gz, err), pos = 0, r, n = 0;
     te_t e;
     tl_t l;
     if (len < 0) return 1;
+    meta_reset();
     while ((r = next_entry(len, &pos, &e, arch, err)) == 1) {
-        t_init(&l, e.name);
-        if (e.type == '5') t_str(&l, "/");
-        else if (e.type == '0' || e.type == '7') { t_str(&l, " "); t_int(&l, e.size); }
-        else { t_str(&l, " (type "); l.s[l.n++] = e.type; l.s[l.n] = 0; t_str(&l, " ignore)"); }
-        t_str(&l, "\n");
+        if (verbose) long_line(&l, &e);
+        else {
+            t_init(&l, e.name);
+            if (e.type == '5') t_str(&l, "/");
+            else if (e.type == '0' || e.type == '7') { t_str(&l, " "); t_int(&l, e.size); }
+            else { t_str(&l, " (type "); l.s[l.n++] = e.type; l.s[l.n] = 0; t_str(&l, " ignore)"); }
+            t_str(&l, "\n");
+        }
         out(l.s);
         n++;
     }
@@ -374,10 +593,34 @@ static int make_dirs(const fsops_io_t *io, const char *base, const char *rel, in
     return 0;
 }
 
+static int str_eq(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+static void quiet(const char *s) { (void)s; }
+
+/* Lot 154: the regular member named `name` before position `before`
+ * (the target of a hard link, as GNU tar resolves it); 1 found, 0 not.
+ * The walk state of the caller is kept. */
+static int find_member(int len, int before, const char *name, te_t *out) {
+    static tw_meta_t saved;
+    static te_t m;
+    int pos = 0, found = 0, r;
+    saved = g_meta;
+    meta_reset();
+    while (pos < before && (r = next_entry(len, &pos, &m, "", quiet)) == 1) {
+        if ((m.type == '0' || m.type == '7') && str_eq(m.name, name)) { *out = m; found = 1; }
+    }
+    g_meta = saved;
+    return found;
+}
+
 static int do_extract(const fsops_io_t *io, const char *cwd, const char *arch, const char *dir, int verbose,
                       shz_out_fn out, shz_out_fn err) {
+    static te_t target;
     char base[FSOPS_PATH_MAX], path[FSOPS_PATH_MAX];
-    int gz, len = load(io, cwd, arch, &gz, err), pos, r, n = 0, skipped = 0, rc;
+    int gz, len = load(io, cwd, arch, &gz, err), pos, r, n = 0, skipped = 0, rc, at;
     os_dirent_t st;
     te_t e;
     tl_t l;
@@ -386,32 +629,67 @@ static int do_extract(const fsops_io_t *io, const char *cwd, const char *arch, c
     if (!io->stat || io->stat(base, &st) != 0 || st.flags != OS_DIRENT_DIR)
         return t_fail(err, dir ? dir : base, "dossier de destination introuvable");
     /* first pass: every name is checked and no file exists yet, so a bad
-     * archive writes nothing */
+     * archive writes nothing; a hard link needs its target earlier in
+     * the archive (Lot 154) */
     pos = 0;
-    while ((r = next_entry(len, &pos, &e, arch, err)) == 1) {
-        if (e.type != '0' && e.type != '7' && e.type != '5') continue;
+    meta_reset();
+    for (;;) {
+        at = pos;
+        r = next_entry(len, &pos, &e, arch, err);
+        if (r != 1) break;
+        if (e.type != '0' && e.type != '7' && e.type != '5' && e.type != '1') continue;
         if (!sht_safe_name(e.name)) return t_fail(err, e.name, "chemin refuse (absolu ou ..)");
+        if (t_len(base) + 1 + t_len(e.name) >= FSOPS_PATH_MAX || !sht_fits_vfs(e.name))
+            return t_fail(err, e.name, "nom trop long pour le VFS");
         if (e.size > FSOPS_FILE_MAX) return t_fail(err, e.name, "fichier trop grand (64 Kio max)");
+        if (e.type == '1') {
+            if (!sht_safe_name(e.link)) return t_fail(err, e.name, "lien refuse (cible absolue ou ..)");
+            if (!find_member(len, at, e.link, &target)) return t_fail(err, e.name, "lien sans cible dans l'archive");
+        }
         fsops_join(path, FSOPS_PATH_MAX, base, e.name);
         if (e.type != '5' && io->stat && io->stat(path, &st) == 0) return t_fail(err, e.name, "existe deja");
     }
     if (r < 0) return 1;
     pos = 0;
-    while ((r = next_entry(len, &pos, &e, arch, err)) == 1) {
-        if (e.type != '0' && e.type != '7' && e.type != '5') {
+    meta_reset();
+    for (;;) {
+        const uint8_t *data;
+        long size;
+        at = pos;
+        r = next_entry(len, &pos, &e, arch, err);
+        if (r != 1) break;
+        if (e.type != '0' && e.type != '7' && e.type != '5' && e.type != '1') {
             skipped++;
+            if (verbose && e.type == '2') {
+                /* the VFS has no symbolic links */
+                t_init(&l, "s ");
+                t_str(&l, e.name);
+                t_str(&l, " -> ");
+                t_str(&l, e.link);
+                t_str(&l, " (lien symbolique ignore)\n");
+                out(l.s);
+            }
             continue;
         }
         if (make_dirs(io, base, e.name, e.type == '5', err)) return 1;
+        data = g_tar + e.data;
+        size = e.size;
+        if (e.type == '1') {
+            /* a hard link: the VFS has no links, the target's bytes are copied */
+            if (!find_member(len, at, e.link, &target)) return t_fail(err, e.name, "lien sans cible dans l'archive");
+            data = g_tar + target.data;
+            size = target.size;
+        }
         if (e.type != '5') {
             fsops_join(path, FSOPS_PATH_MAX, base, e.name);
-            rc = fsops_write(io, path, (const char *)g_tar + e.data, (int)e.size);
+            rc = fsops_write(io, path, (const char *)data, (int)size);
             if (rc != 0) return t_fail(err, e.name, fsops_strerror(rc));
         }
         if (verbose) {
             t_init(&l, "x ");
             t_str(&l, e.name);
             if (e.type == '5') t_str(&l, "/");
+            if (e.type == '1') { t_str(&l, " (copie de "); t_str(&l, e.link); t_str(&l, ")"); }
             t_str(&l, "\n");
             out(l.s);
         }
@@ -471,6 +749,6 @@ int sht_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc, s
         return do_create(io, cwd, arch, paths, np, gz, verbose, out, err);
     }
     if (np) return t_fail(err, 0, usage);
-    if (mode == 't') return dir ? t_fail(err, 0, usage) : do_list(io, cwd, arch, out, err);
+    if (mode == 't') return dir ? t_fail(err, 0, usage) : do_list(io, cwd, arch, verbose, out, err);
     return do_extract(io, cwd, arch, dir, verbose, out, err);
 }

@@ -39,6 +39,7 @@ int shell_collab_line(const char* line);
 #include "fsops.h"
 #include "shell_gzip.h"
 #include "shell_tar.h"
+#include "shell_arcmeta.h"
 #include "shell_zip.h"
 #include "promptmessage.h"
 #include "grpcwire.h"
@@ -5501,6 +5502,12 @@ static int sys_rtc_utc(char out[16]) {
 }
 /* Lot 89: the same clock for the desk (autofill dates) */
 int shell_rtc_utc(char out[16]) { return sys_rtc_utc(out); }
+/* Lot 154: the time of new gzip, tar and zip archives (shell_arcmeta.c) */
+static long shell_arch_clock(void) {
+    char utc[16];
+    if (sys_rtc_utc(utc) != 0) return 0;
+    return sham_epoch_utc14(utc);
+}
 
 /* Real wall clock (CMOS RTC through SYS_RTC_UTC); it used to print a fixed
  * date built from the tick counter. */
@@ -8108,6 +8115,7 @@ void main() {
     // Initialiser le contexte du shell
     init_shell_context(&shell_ctx);
     g_live_ctx = &shell_ctx;
+    sham_set_clock(shell_arch_clock);
     osui_gui_set_ide_ops(shell_ide_load, shell_ide_save, shell_ide_exec);
     osui_gui_set_web_fetch(shell_fetch_page);
     {

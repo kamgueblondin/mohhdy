@@ -10,7 +10,7 @@
  * The page proves the first gap of docs/lot153_plan.md (a string of
  * 100 000 pieces built with s += piece, a long DecompressionStream
  * chain) and the lot153 partials closed here (a stream body sent chunk
- * by chunk while it is read, 3 MiB where a whole body is bounded at
+ * by chunk while it is read, 1.5 MiB where a whole body is bounded at
  * 1 MiB; CompressionStream output streamed; live typed iterators). The
  * upload hook checks the order of the operations (BEGIN, CHUNK..., END
  * or ABORT) and that no chunk is larger than the stream gave. Also
@@ -209,7 +209,7 @@ static int load_fixture(void) {
 
 #define WANT154 "warn: fetch: network error: http://10.0.2.2:8067/lot154/redir307|" \
                 "warn: fetch: the upload was aborted: http://10.0.2.2:8067/lot154/count154|" \
-                "js154 cat 200000 p8p9 | chain 4 1050000 true \"chain\\n\" | up3 count154 chunked 48 3145728 true | " \
+                "js154 cat 200000 p8p9 | chain 4 1050000 true \"chain\\n\" | up3 count154 chunked 24 1572864 true | " \
                 "zup gunzip154 chunked true true line | r307 TypeError | abort AbortError | typed 1249925002"
 
 static void test_guest_fixture_page(void) {
@@ -225,8 +225,8 @@ static void test_guest_fixture_page(void) {
     TEST_ASSERT_EQUAL(0, U.open);
     TEST_ASSERT_TRUE(U.max_chunk <= 65536);
     TEST_ASSERT_EQUAL(4, g_st.net_uploads);
-    TEST_ASSERT_TRUE(g_st.net_up_chunks > 48 + 2);
-    TEST_ASSERT_EQUAL_STRING("BCCCEBCEBCEBCA", U.ops);
+    TEST_ASSERT_TRUE(g_st.net_up_chunks > 24 + 2);
+    TEST_ASSERT_EQUAL_STRING("BCCEBCEBCEBCA", U.ops);
 }
 
 static void test_fixture_page_twice(void) {

@@ -2,9 +2,11 @@
 #include "shell_zip.h"
 #include "shell_tar.h"      /* sht_safe_name: the one name check of extraction */
 #include "wf_deflate.h"
+#include "shell_arcmeta.h"
 
-#define ZIP_DOS_DATE 0x0021u   /* 1980-01-01 */
-#define ZIP_DOS_TIME 0u
+/* Lot 154: the RTC time of the archive (1980-01-01 00:00 without a clock) */
+#define ZIP_DOS_DATE sham_dos_date(sham_now())
+#define ZIP_DOS_TIME sham_dos_time(sham_now())
 
 static uint8_t g_zip[FSOPS_FILE_MAX + 4096];
 static uint8_t g_cd[SHZIP_MAX_ENTRIES * (46 + FSOPS_PATH_MAX)];
@@ -212,9 +214,46 @@ typedef struct {
     uint32_t crc, csize, usize;
     int data;      /* offset of the member data in g_zip */
     int dir;
+    /* Lot 154: metadata */
+    unsigned dos_date, dos_time;
+    unsigned mode;             /* unix st_mode when made by unix (0 otherwise) */
+    int link;                  /* a symbolic link (unix S_IFLNK): its data is the target */
+    int zip64;                 /* sizes or offset came from a ZIP64 extra field */
 } ze_t;
 
-typedef struct { int n, cd, count; } zcat_t;
+typedef struct { int n, cd, count, zip64; } zcat_t;
+
+static uint32_t get64lo(const uint8_t *p, int *over) {
+    if (get32(p + 4) != 0) *over = 1;          /* past 4 GiB: far over the 64 KiB bound */
+    return get32(p);
+}
+
+/* Lot 154: the ZIP64 end of central directory (APPNOTE 4.3.14 and
+ * 4.3.15): the locator just before the classic end record points to
+ * it. 0 none, 1 read into z, -1 error reported. */
+static int open_zip64(int n, int p, zcat_t *z, const char *arch, shz_out_fn err) {
+    int over = 0;
+    uint32_t off, cd_size, cd_off, count;
+    const uint8_t *r;
+    if (p < 20 || get32(g_zip + p - 20) != 0x07064b50u) return 0;
+    if (get32(g_zip + p - 16) != 0 || get32(g_zip + p - 4) > 1) { z_fail(err, "unzip", arch, "archive multi-volume non geree"); return -1; }
+    off = get64lo(g_zip + p - 12, &over);
+    if (over || (long)off + 56 > (long)(p - 20)) { z_fail(err, "unzip", arch, "zip64: fin de repertoire invalide"); return -1; }
+    r = g_zip + off;
+    if (get32(r) != 0x06064b50u) { z_fail(err, "unzip", arch, "zip64: fin de repertoire invalide"); return -1; }
+    if (get32(r + 16) != 0 || get32(r + 20) != 0) { z_fail(err, "unzip", arch, "archive multi-volume non geree"); return -1; }
+    count = get64lo(r + 32, &over);
+    cd_size = get64lo(r + 40, &over);
+    cd_off = get64lo(r + 48, &over);
+    if (over) { z_fail(err, "unzip", arch, "zip64: archive trop grande"); return -1; }
+    if (count > SHZIP_MAX_ENTRIES) { z_fail(err, "unzip", arch, "trop d'entrees (64 max)"); return -1; }
+    if ((long)cd_off + (long)cd_size > (long)off) { z_fail(err, "unzip", arch, "archive tronquee"); return -1; }
+    z->count = (int)count;
+    z->cd = (int)cd_off;
+    z->n = n;
+    z->zip64 = 1;
+    return 1;
+}
 
 /* finds the end record and the central directory of g_zip[0..n) */
 static int open_zip(int n, zcat_t *z, const char *arch, shz_out_fn err) {
@@ -224,11 +263,17 @@ static int open_zip(int n, zcat_t *z, const char *arch, shz_out_fn err) {
     for (p = n - 22; p >= 0 && p >= n - 22 - 65535; p--)
         if (get32(g_zip + p) == 0x06054b50u && p + 22 + (int)get16(g_zip + p + 20) == n) break;
     if (p < 0 || p < n - 22 - 65535) return z_fail(err, "unzip", arch, "pas une archive zip");
+    z->zip64 = 0;
+    {
+        int r64 = open_zip64(n, p, z, arch, err);
+        if (r64 < 0) return 1;
+        if (r64 == 1) return 0;
+    }
     if (get16(g_zip + p + 4) != 0 || get16(g_zip + p + 6) != 0) return z_fail(err, "unzip", arch, "archive multi-volume non geree");
     z->count = (int)get16(g_zip + p + 10);
     cd_size = get32(g_zip + p + 12);
     cd_off = get32(g_zip + p + 16);
-    if (z->count == 0xffff || cd_off == 0xffffffffu) return z_fail(err, "unzip", arch, "zip64 non gere");
+    if (z->count == 0xffff || cd_off == 0xffffffffu) return z_fail(err, "unzip", arch, "zip64: localisateur absent");
     if (z->count > SHZIP_MAX_ENTRIES) return z_fail(err, "unzip", arch, "trop d'entrees (64 max)");
     if ((long)cd_off + (long)cd_size > (long)p) return z_fail(err, "unzip", arch, "archive tronquee");
     z->cd = (int)cd_off;
@@ -236,27 +281,58 @@ static int open_zip(int n, zcat_t *z, const char *arch, shz_out_fn err) {
     return 0;
 }
 
+/* Lot 154: the ZIP64 extended information extra field (header 0x0001,
+ * APPNOTE 4.5.3): the 8-byte values for the fields set to 0xffffffff,
+ * in the order usize, csize, offset. 0 ok, -1 malformed or too big. */
+static int zip64_extra(const uint8_t *x, unsigned xl, ze_t *e, uint32_t *off) {
+    unsigned p = 0;
+    while (p + 4 <= xl) {
+        unsigned id = get16(x + p), sz = get16(x + p + 2), q = p + 4;
+        int over = 0;
+        if (p + 4 + sz > xl) return -1;
+        if (id == 0x0001u) {
+            if (e->usize == 0xffffffffu) { if (q + 8 > p + 4 + sz) return -1; e->usize = get64lo(x + q, &over); q += 8; }
+            if (e->csize == 0xffffffffu) { if (q + 8 > p + 4 + sz) return -1; e->csize = get64lo(x + q, &over); q += 8; }
+            if (*off == 0xffffffffu) { if (q + 8 > p + 4 + sz) return -1; *off = get64lo(x + q, &over); q += 8; }
+            if (over) return -1;
+            e->zip64 = 1;
+            return 0;
+        }
+        p += 4 + sz;
+    }
+    return 0;
+}
+
 /* reads entry i (central directory walk at *pos); 0 ok, 1 error reported */
 static int read_entry(zcat_t *z, int *pos, ze_t *e, const char *arch, shz_out_fn err) {
     const uint8_t *c = g_zip + *pos, *h;
     unsigned nl, xl, cl, lnl, lxl, k;
+    uint32_t off;
     if (*pos + 46 > z->n || get32(c) != 0x02014b50u) return z_fail(err, "unzip", arch, "repertoire central corrompu");
     e->flags = get16(c + 8);
     e->method = get16(c + 10);
+    e->dos_time = get16(c + 12);
+    e->dos_date = get16(c + 14);
     e->crc = get32(c + 16);
     e->csize = get32(c + 20);
     e->usize = get32(c + 24);
     nl = get16(c + 28);
     xl = get16(c + 30);
     cl = get16(c + 32);
+    e->mode = c[5] == 3 ? (unsigned)(get32(c + 38) >> 16) : 0;    /* made by unix: st_mode in the high half */
+    e->zip64 = 0;
+    off = get32(c + 42);
     if (*pos + 46 + (int)(nl + xl + cl) > z->n) return z_fail(err, "unzip", arch, "repertoire central corrompu");
     for (k = 0; k < nl && k < FSOPS_PATH_MAX - 1; k++) e->name[k] = (char)c[46 + k];
     e->name[k] = 0;
     if (nl >= FSOPS_PATH_MAX) return z_fail(err, "unzip", e->name, "nom trop long");
-    e->dir = nl > 0 && e->name[nl - 1] == '/';
-    if (e->csize == 0xffffffffu || e->usize == 0xffffffffu) return z_fail(err, "unzip", e->name, "zip64 non gere");
+    e->dir = (nl > 0 && e->name[nl - 1] == '/') || (e->mode & 0170000u) == 0040000u;
+    e->link = (e->mode & 0170000u) == 0120000u;
+    if ((e->csize == 0xffffffffu || e->usize == 0xffffffffu || off == 0xffffffffu) &&
+        (zip64_extra(c + 46 + nl, xl, e, &off) != 0 || e->csize == 0xffffffffu || e->usize == 0xffffffffu ||
+         off == 0xffffffffu))
+        return z_fail(err, "unzip", e->name, "zip64: champ etendu invalide ou trop grand");
     {
-        uint32_t off = get32(c + 42);
         if ((long)off + 30 > (long)z->n) return z_fail(err, "unzip", arch, "archive tronquee");
         h = g_zip + off;
         if (get32(h) != 0x04034b50u) return z_fail(err, "unzip", e->name, "en-tete local corrompu");
@@ -268,6 +344,46 @@ static int read_entry(zcat_t *z, int *pos, ze_t *e, const char *arch, shz_out_fn
     *pos += 46 + (int)(nl + xl + cl);
     while (e->dir && nl > 0 && e->name[nl - 1] == '/') e->name[--nl] = 0;
     return 0;
+}
+
+/* Lot 154: one line of unzip -lv, close to Info-ZIP's columns:
+ * " Length Method    Size Cmpr       Date  Time   CRC-32 Mode       Name" */
+static void z_pad(zl_t *l, long v, int w) {
+    long t = v < 0 ? -v : v;
+    int d = 1;
+    while (t >= 10) { t /= 10; d++; }
+    while (d++ < w) z_str(l, " ");
+    z_int(l, v);
+}
+
+static void long_line(zl_t *l, const ze_t *e, const char *target) {
+    static const char hx[] = "0123456789abcdef";
+    char m[11], when[17], crc[9];
+    long t = sham_from_dos(e->dos_date, e->dos_time);
+    int i;
+    unsigned mode = e->mode ? e->mode : (e->dir ? 0040755u : 0100644u);
+    sham_mode_str(sham_type_of_mode(mode), mode & 07777u, m);
+    if (t < 0) t = 315532800L;
+    sham_fmt_time(t, when);
+    for (i = 0; i < 8; i++) crc[i] = hx[(e->crc >> (28 - 4 * i)) & 15u];
+    crc[8] = 0;
+    z_init(l, "");
+    z_pad(l, (long)e->usize, 8);
+    z_str(l, e->method == 8 ? "  Defl:N" : e->method == 0 ? "  Stored" : "  Other ");
+    z_pad(l, (long)e->csize, 8);
+    z_pad(l, e->usize ? (long)(e->usize > e->csize ? (e->usize - e->csize) * 100u / e->usize : 0) : 0, 4);
+    z_str(l, "% ");
+    z_str(l, when);
+    z_str(l, " ");
+    z_str(l, crc);
+    z_str(l, " ");
+    z_str(l, m);
+    z_str(l, " ");
+    z_str(l, e->name);
+    if (e->dir) z_str(l, "/");
+    if (e->link && target) { z_str(l, " -> "); z_str(l, target); }
+    if (e->zip64) z_str(l, " (zip64)");
+    z_str(l, "\n");
 }
 
 /* decodes member e into g_data; 0 ok, 1 error reported */
@@ -314,17 +430,30 @@ static int do_unzip(const fsops_io_t *io, const char *cwd, const char *arch, con
     zcat_t z;
     ze_t e;
     os_dirent_t st;
-    int i, pos, rc, k;
+    int i, pos, rc, k, skipped = 0;
     zl_t l;
     if (load_zip(io, cwd, arch, &z, err)) return 1;
     if (mode == 'l') {
+        static char target[FSOPS_PATH_MAX];
         pos = z.cd;
+        if (verbose) out("  Length   Method    Size Cmpr  Date       Time  CRC-32   Mode       Name\n");
         for (i = 0; i < z.count; i++) {
             if (read_entry(&z, &pos, &e, arch, err)) return 1;
-            z_init(&l, e.name);
-            if (e.dir) z_str(&l, "/");
-            else { z_str(&l, " "); z_int(&l, (long)e.usize); }
-            z_str(&l, "\n");
+            target[0] = 0;
+            if (e.link) {
+                /* Lot 154: the target of a symbolic link is its data */
+                if (inflate_entry(&e, err, "unzip")) return 1;
+                for (k = 0; k < (int)e.usize && k < FSOPS_PATH_MAX - 1; k++) target[k] = (char)g_data[k];
+                target[k] = 0;
+            }
+            if (verbose) long_line(&l, &e, target);
+            else {
+                z_init(&l, e.name);
+                if (e.dir) z_str(&l, "/");
+                else if (e.link) { z_str(&l, " -> "); z_str(&l, target); }
+                else { z_str(&l, " "); z_int(&l, (long)e.usize); }
+                z_str(&l, "\n");
+            }
             out(l.s);
         }
         z_init(&l, "unzip ok ");
@@ -344,8 +473,11 @@ static int do_unzip(const fsops_io_t *io, const char *cwd, const char *arch, con
         if (read_entry(&z, &pos, &e, arch, err)) return 1;
         if (mode == 'x' && (!sht_safe_name(e.name) || has_backslash(e.name)))
             return z_fail(err, "unzip", e.name, "chemin refuse (absolu ou ..)");
+        if (mode == 'x' && !e.link && !sht_name_fits(e.name))
+            return z_fail(err, "unzip", e.name, "nom trop long pour le VFS");
+        if (mode == 'x' && !sht_fits_vfs(e.name)) return z_fail(err, "unzip", e.name, "nom trop long pour le VFS");
         if (!e.dir && inflate_entry(&e, err, "unzip")) return 1;
-        if (mode == 'x') {
+        if (mode == 'x' && !e.link) {
             fsops_join(path, FSOPS_PATH_MAX, base, e.name);
             if (io->stat && io->stat(path, &st) == 0) {
                 if (!e.dir) return z_fail(err, "unzip", e.name, "existe deja");
@@ -365,6 +497,20 @@ static int do_unzip(const fsops_io_t *io, const char *cwd, const char *arch, con
     pos = z.cd;
     for (i = 0; i < z.count; i++) {
         if (read_entry(&z, &pos, &e, arch, err)) return 1;
+        if (e.link) {
+            /* Lot 154: the VFS has no symbolic links: listed, not written */
+            skipped++;
+            if (inflate_entry(&e, err, "unzip")) return 1;
+            if (verbose) {
+                z_init(&l, "s ");
+                z_str(&l, e.name);
+                z_str(&l, " -> ");
+                for (k = 0; k < (int)e.usize && k < 200; k++) { char c2[2]; c2[0] = (char)g_data[k]; c2[1] = 0; z_str(&l, c2); }
+                z_str(&l, " (lien symbolique ignore)\n");
+                out(l.s);
+            }
+            continue;
+        }
         /* every parent directory, then the entry */
         for (k = 0; e.name[k]; k++) {
             sub[k] = e.name[k];
@@ -391,9 +537,10 @@ static int do_unzip(const fsops_io_t *io, const char *cwd, const char *arch, con
         }
     }
     z_init(&l, "unzip ok ");
-    z_int(&l, z.count);
-    z_str(&l, z.count > 1 ? " entrees extraites dans " : " entree extraite dans ");
+    z_int(&l, z.count - skipped);
+    z_str(&l, z.count - skipped > 1 ? " entrees extraites dans " : " entree extraite dans ");
     z_str(&l, base);
+    if (skipped) { z_str(&l, " ("); z_int(&l, skipped); z_str(&l, skipped > 1 ? " ignorees)" : " ignoree)"); }
     z_str(&l, "\n");
     out(l.s);
     return 0;

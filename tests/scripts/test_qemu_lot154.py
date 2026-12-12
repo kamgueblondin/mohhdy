@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""QEMU contract of Lot 154 (US-031), one boot at scale 8 (2x).
+
+1. With "web-js on", /lot154/app.html (tests/fixtures/lot154/app.html,
+   served by scripts/lot67_web_server.py) builds a string of 100 000
+   pieces with s += piece (the engine collects inside the run), chains
+   four DecompressionStream('gzip') on a file the server gzipped four
+   times (1 050 000 bytes out), streams 1.5 MiB to the server chunk by
+   chunk (Transfer-Encoding: chunked, over the 1 MiB a whole body may
+   be), streams CompressionStream output that the server gunzips with
+   Python, sees a 307 refuse a stream body, aborts an upload in the
+   middle and reads a typed array live with for-of. web-read shows the
+   line test_lot154_page.c checks on the host; the server log shows the
+   chunk sizes it received (at most 64 KiB each) and the aborted body
+   cut before its last chunk.
+"""
+from __future__ import print_function
+
+import os
+import re
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "..", "scripts"))
+LOGS = os.path.join(HERE, "..", "..", "test_logs")
+os.environ.setdefault("OSUI_GUI_LOG", os.path.join(LOGS, "qemu-lot154-serial.log"))
+os.environ.setdefault("OSUI_GUI_MON_SOCK", "/tmp/mohhdy-lot154-mon.sock")
+os.environ.setdefault("OSUI_GUI_QMP_SOCK", "/tmp/mohhdy-lot154-qmp.sock")
+os.environ.setdefault("OVERLAY_DISK", os.path.join(LOGS, "qemu-lot154-overlay.img"))
+import test_qemu_osui_gui as g  # noqa: E402
+import test_qemu_lot67_web as lw  # noqa: E402
+import test_qemu_lot88 as l88  # noqa: E402  (boot, stop, need, refuse, keep_log)
+import test_qemu_lot88_chrome as chrome  # noqa: E402
+
+ROOT = g.ROOT
+SRV_LOG = os.path.join(g.LOG_DIR, "lot154-web-server.log")
+need, refuse = l88.need, l88.refuse
+lw.ALIASES.update({"(": "shift-9", ")": "shift-0", "[": "bracket_left", "]": "bracket_right", ",": "comma",
+                   "'": "apostrophe", ">": "shift-dot", "+": "shift-equal", "!": "shift-1"})
+lw.ALIASES.update({"\\": "backslash", "*": "shift-8", "{": "shift-bracket_left", "}": "shift-bracket_right"})
+
+# test_lot154_page.c WANT154 without the console warnings (web-read shows
+# the paragraph the page wrote)
+WANT_PAGE = ('js154 cat 200000 p8p9 | chain 4 1050000 true "chain\\n" | up3 count154 chunked 24 1572864 true | '
+             'zup gunzip154 chunked true true line | r307 TypeError | abort AbortError | typed 1249925002')
+
+
+def say(msg):
+    print("[lot154] %s" % msg, flush=True)
+
+
+def server_log():
+    with open(SRV_LOG, "r", errors="replace") as fh:
+        return fh.read()
+
+
+def step_page_js(mon, proc, u):
+    t0 = time.monotonic()
+    lw.run(mon, proc, "web-js on", "osui web-js on", 20)
+    lw.run(mon, proc, "web-open %s/lot154/app.html" % u, "osui web page sections", 400, fail=["error="])
+    read = lw.run(mon, proc, "web-read", "end154", 60)
+    need(read, [WANT_PAGE], "web-read of the Lot 154 page")
+    refuse(read, ["js154 wait", "js154 fail"], "web-read of the Lot 154 page")
+    out = lw.run(mon, proc, "web-js status", "osui web-js on", 20)
+    need(out, [" failed 0"], "web-js status after the Lot 154 page")
+    log = server_log()
+    need(log, ["POST /lot154/count154 ctype=application/octet-stream chunked chunks=24 bytes=1572864 max=65536 complete=True",
+               "POST /lot154/redir307 ctype=None chunked chunks=1 bytes=1 max=1 complete=True"], "server log of the uploads")
+    m = re.search(r"POST /lot154/gunzip154 ctype=None chunked chunks=(\d+) bytes=(\d+) max=(\d+) complete=True", log)
+    if not m or int(m.group(1)) < 2 or int(m.group(3)) > 65536:
+        raise RuntimeError("gunzip154 upload not streamed in chunks: %r" % (m.group(0) if m else None))
+    m2 = re.search(r"POST /lot154/count154 ctype=None chunked chunks=(\d+) bytes=\d+ max=\d+ complete=False", log)
+    if not m2:
+        raise RuntimeError("the aborted upload did not reach the server as a cut body")
+    say("100 000-piece concat, 4-stage DecompressionStream chain, 1.5 MiB chunked upload (24 x 64 KiB), streamed "
+        "CompressionStream upload (%s chunks), 307 refused, abort mid-body (%s chunks, no last chunk), typed for-of "
+        "in %.1fs" % (m.group(1), m2.group(1), time.monotonic() - t0))
+
+
+def step_archives(mon, proc):
+    """Lot 154 archive metadata: new archives carry the RTC time; tar -tvf
+    and unzip -l -v list modes, owners and dates (shell_arcmeta.c)."""
+    out = lw.run(mon, proc, "date", "date ok ", 20)
+    m = re.search(r"date ok (\d{4}-\d{2}-\d{2}) ", out)
+    if not m:
+        raise RuntimeError("date: no RTC date in %r" % out[-300:])
+    day = m.group(1)
+    lw.run(mon, proc, "mkdir /m154", "mkdir ok", 20)
+    lw.run(mon, proc, "write /m154/a.txt metadata lot154", "write ok", 20)
+    lw.run(mon, proc, "mkdir /t154", "mkdir ok", 20)
+    lw.run(mon, proc, "tar -czf /t154/m.tgz /m154", "tar ok m.tgz 2 entrees ", 30, fail=["[ERROR]"])
+    out = lw.run(mon, proc, "tar -tvf /t154/m.tgz", "tar ok 2 entrees (gzip)", 30, fail=["[ERROR]"])
+    need(out, ["drwxr-xr-x root/root         0 %s " % day, "-rw-r--r-- root/root        16 %s " % day,
+               " m154/a.txt"], "tar -tvf of a new archive")
+    lw.run(mon, proc, "gzip -k /m154/a.txt", "gzip ok a.txt.gz", 20, fail=["[ERROR]"])
+    out = lw.run(mon, proc, "gzip -l /m154/a.txt.gz", "nom a.txt", 20, fail=["[ERROR]"])
+    need(out, ["nom a.txt date %s " % day], "gzip -l MTIME")
+    lw.run(mon, proc, "zip /t154/m.zip /m154", "zip ok m.zip ", 30, fail=["[ERROR]"])
+    out = lw.run(mon, proc, "unzip -l -v /t154/m.zip", "unzip ok 3 entrees", 30, fail=["[ERROR]"])
+    need(out, ["Length   Method", " %s " % day, "-rw-r--r-- m154/a.txt", "drwxr-xr-x m154/"], "unzip -l -v")
+    say("tar -tvf, gzip -l and unzip -l -v show the RTC date %s, modes and owners of new archives" % day)
+
+
+def boot(hp):
+    proc, mon, qmp = l88.boot(8, hp)
+    try:
+        g.wait_for(proc, "net-driver stack ring3 ready", g.CMD_TIMEOUT)
+        time.sleep(0.5)
+        u = "http://10.0.2.2:%d" % hp
+        step_page_js(mon, proc, u)
+        step_archives(mon, proc)
+    finally:
+        l88.stop(proc, mon, qmp)
+        l88.keep_log("qemu-lot154-serial-2x.log")
+
+
+def main():
+    if not os.path.isfile(os.path.join(lw.PKI, "test_ca.pem")):
+        subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "lot67_gen_pki.py"), lw.PKI], check=True)
+    os.makedirs(g.LOG_DIR, exist_ok=True)
+    hp = 31000 + os.getpid() % 9000
+    srv_log = open(SRV_LOG, "w")
+    srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "scripts", "lot67_web_server.py"), lw.PKI,
+                            str(hp), str(hp + 1)], stdout=srv_log, stderr=subprocess.STDOUT)
+    t0 = time.monotonic()
+    try:
+        boot(hp)
+        say("lot154 qemu ok in %.1fs" % (time.monotonic() - t0))
+        return 0
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(timeout=5)
+        except Exception:
+            srv.kill()
+        srv_log.close()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:  # noqa: BLE001
+        print("[lot154] FAIL: %s" % exc, flush=True)
+        sys.exit(1)

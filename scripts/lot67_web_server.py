@@ -1243,17 +1243,21 @@ class H(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            # Lot 154: a streamed fetch body; the same routes answer it as a
+            # whole body (Lot 153's echo153 and unzip153 included)
             body, sizes = self._read_chunked()
             print(f"POST {self.path} ctype={self.headers.get('Content-Type')} chunked chunks={len(sizes)} "
                   f"bytes={sum(sizes)} max={max(sizes) if sizes else 0} complete={body is not None}", flush=True)
             if body is None:
                 self.close_connection = True
                 return
-            self._lot154(self.path, body, sizes)
-            return
-        n = int(self.headers.get("Content-Length", "0") or "0")
-        body = self.rfile.read(n) if n > 0 else b""
-        print(f"POST {self.path} ctype={self.headers.get('Content-Type')} body={body!r}", flush=True)
+            if self.path.startswith("/lot154/"):
+                self._lot154(self.path, body, sizes)
+                return
+        else:
+            n = int(self.headers.get("Content-Length", "0") or "0")
+            body = self.rfile.read(n) if n > 0 else b""
+            print(f"POST {self.path} ctype={self.headers.get('Content-Type')} body={body!r}", flush=True)
         if self.path == "/lot114/echo114":
             # Lot 114: the XMLHttpRequest POST of /lot114/app.html
             self._send(200, ("echo114 %s %s" % (self.headers.get("Content-Type"), body.decode("utf-8", "replace"))).encode(),

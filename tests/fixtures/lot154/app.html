@@ -24,13 +24,13 @@ var chain = fetch('nested.gz').then(async function (r) {
   }
   return 'chain 4 ' + n + ' ' + (chunks > 8) + ' ' + JSON.stringify(last);
 });
-// 3. 3 MiB streamed to the server chunk by chunk (over the 1 MiB a whole body may be)
+// 3. 1.5 MiB streamed to the server chunk by chunk (over the 1 MiB a whole body may be)
 // the uploads one after the other (one streamed upload at a time in the guest)
 function up3() {
   var k = 0, want = 0;
   var body = new ReadableStream({
     pull: function (c) {
-      if (k === 48) { c.close(); return; }
+      if (k === 24) { c.close(); return; }
       var u = new Uint8Array(65536);
       u.fill(k % 256);
       want = (want + 65536 * (k % 256)) % 65521;

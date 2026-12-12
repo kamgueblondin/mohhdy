@@ -1,5 +1,6 @@
 /* shell_gzip.c - Lot 153: gzip, gunzip and zcat (see shell_gzip.h). */
 #include "shell_gzip.h"
+#include "shell_arcmeta.h"
 #include "wf_deflate.h"
 
 static uint8_t g_plain[FSOPS_FILE_MAX];
@@ -54,6 +55,11 @@ int shz_gzip_member(const uint8_t *in, int n, const char *name, uint8_t *out, in
     static const uint8_t base[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3};
     if (n < 0 || cap < 18 + nl + 1) return -1;
     for (k = 0; k < 10; k++) out[p++] = base[k];
+    {
+        /* Lot 154: MTIME from the RTC (0 "no time" without a clock) */
+        uint32_t t = (uint32_t)sham_now();
+        for (k = 0; k < 4; k++) out[4 + k] = (uint8_t)(t >> (8 * k));
+    }
     if (nl) {
         out[3] = 8;   /* FNAME */
         for (k = 0; k < nl; k++) out[p++] = (uint8_t)name[k];
@@ -170,6 +176,17 @@ static int do_list(const fsops_io_t *io, const char *cwd, const char *arg, shz_o
     l_int(&l, ratio(plain, packed));
     l_str(&l, "% nom ");
     l_str(&l, name[0] ? name : "-");
+    {
+        /* Lot 154: the MTIME of the header (RFC 1952), when it has one */
+        long t = (long)((uint32_t)g_packed[4] | ((uint32_t)g_packed[5] << 8) | ((uint32_t)g_packed[6] << 16) |
+                        ((uint32_t)g_packed[7] << 24));
+        if (t > 0) {
+            char when[17];
+            sham_fmt_time(t, when);
+            l_str(&l, " date ");
+            l_str(&l, when);
+        }
+    }
     l_str(&l, "\n");
     out(l.s);
     return 0;
