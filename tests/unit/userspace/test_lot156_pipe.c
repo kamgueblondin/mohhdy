@@ -62,7 +62,7 @@ static const wantcase_t k_want[] = {
     { "sed -E 's/a/b/'", 1 }, { "cut -d , -f 2", 1 }, { "cut -d , -f 2 f", 0 },
     { "tr a-z A-Z", 1 }, { "tr -d x", 1 }, { "tr a-z A-Z f", 0 }, { "tr x", 0 },
     { "md5sum", 1 }, { "base32 -w 10", 1 }, { "expand -t 4", 1 }, { "cat /dev/stdin", 0 },
-    { "uniq -c", 1 }, { "tee out.txt", 0 }, { "ls", 0 }, { "echo hi", 0 }, { "fold -w 5", 1 },
+    { "uniq -c", 1 }, { "tee out.txt", 0 }, { "ls", 0 }, { "echo hi", 0 }, { "fold -w 5", 1 }, { "bc", 1 }, { "bc p.bc", 0 },
 };
 
 static void test_wants_input(void) {

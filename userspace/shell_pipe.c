@@ -102,7 +102,7 @@ static const filt_t k_filters[] = {
     { "md5sum", 0, "" }, { "sha1sum", 0, "" }, { "sha256sum", 0, "" }, { "sha512sum", 0, "" },
     { "sha384sum", 0, "" }, { "b2sum", 0, "" }, { "cksum", 0, "" }, { "crc32", 0, "" },
     { "base64", 0, "" }, { "base32", 0, "-w" }, { "xxd", 0, "-s -l" }, { "od", 0, "" },
-    { "strings", 0, "" }, { "expand", 0, "-t" }, { "unexpand", 0, "-t" }, { "column", 0, "-s" },
+    { "strings", 0, "" }, { "bc", 0, "" }, { "expand", 0, "-t" }, { "unexpand", 0, "-t" }, { "column", 0, "-s" },
 };
 
 /* 1 when opt is one of the blank-separated words of vals */

@@ -47,6 +47,7 @@ int shell_collab_line(const char* line);
 #include "shell_split.h"
 #include "shell_sum.h"
 #include "shell_pipe.h"
+#include "shell_bc.h"
 #include "shell_tar.h"
 #include "shell_arcmeta.h"
 #include "shell_zip.h"
@@ -3734,7 +3735,7 @@ static int is_builtin(const char* cmd) {
         "uniq", "cut", "tr", "nl", "tac", "rev", "seq", "diff", "cmp", "sha256sum", "crc32", "base64", "xxd", "fold", "paste", "comm",
         "find", "du", "tree", "basename", "dirname", "realpath",
         "expr", "calc", "factor", "sed",
-        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort", "md5sum", "sha1sum", "cksum", "expand", "unexpand", "base32", "sha512sum", "sha384sum", "b2sum", "tee",
+        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort", "md5sum", "sha1sum", "cksum", "expand", "unexpand", "base32", "sha512sum", "sha384sum", "b2sum", "tee", "bc",
         "logout", "reboot", "shutdown",
         "aistats", "aimode", "aihelp", "aitest",
         "session-new", "session-use", "session-status", "session-list", "session-end",
@@ -7675,6 +7676,10 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         return 1;
     } else if (strcmp(command, "gzip") == 0) {
         cmd_gz(ctx, SHZ_GZIP, args, arg_count);
+        return 1;
+    } else if (strcmp(command, "bc") == 0) {
+        /* Lot 156: bc FICHIER, or cmd | bc (shell_bc.c) */
+        ctx->last_rc = shbc_run(&shell_fs_io, ctx->current_dir, args, arg_count, print_string, shz_print_err);
         return 1;
     } else if (strcmp(command, "tee") == 0) {
         /* Lot 156: tee [-a] FICHIER... in a pipeline (shell_pipe.c) */

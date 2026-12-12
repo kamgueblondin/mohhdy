@@ -1,0 +1,496 @@
+/* Lot 156: bc (see shell_bc.h). A number is a sign, SHBC_DIGITS decimal
+ * digits (least significant first) and a scale: the count of digits
+ * after the point. Results are truncated, never rounded, as in bc. */
+#include "shell_bc.h"
+
+typedef struct { int neg, scale, n; unsigned char d[SHBC_DIGITS]; } bcn_t;   /* n: used digits */
+
+static const char *g_err;
+static int g_scale;
+static bcn_t g_var[26];
+static int g_steps;
+
+static void bz(bcn_t *a) { int i; a->neg = 0; a->scale = 0; a->n = 0; for (i = 0; i < SHBC_DIGITS; i++) a->d[i] = 0; }
+static void norm(bcn_t *a) {
+    while (a->n > a->scale && a->n > 0 && a->d[a->n - 1] == 0) a->n--;
+    if (a->n < a->scale) a->n = a->scale;
+    {
+        int i, z = 1;
+        for (i = 0; i < a->n; i++) if (a->d[i]) { z = 0; break; }
+        if (z) a->neg = 0;
+    }
+}
+static int is_zero(const bcn_t *a) { int i; for (i = 0; i < a->n; i++) if (a->d[i]) return 0; return 1; }
+
+/* a with its scale changed to s (truncating or adding zeros) */
+static int rescale(bcn_t *a, int s) {
+    int i, sh = s - a->scale;
+    if (sh > 0) {
+        if (a->n + sh > SHBC_DIGITS) { g_err = "nombre trop long (200 chiffres)"; return -1; }
+        for (i = a->n - 1; i >= 0; i--) a->d[i + sh] = a->d[i];
+        for (i = 0; i < sh; i++) a->d[i] = 0;
+        a->n += sh;
+    } else if (sh < 0) {
+        sh = -sh;
+        for (i = 0; i + sh < a->n; i++) a->d[i] = a->d[i + sh];
+        for (; i < a->n; i++) a->d[i] = 0;
+        a->n = a->n > sh ? a->n - sh : 0;
+    }
+    a->scale = s;
+    norm(a);
+    return 0;
+}
+
+/* |a| vs |b| at the same scale */
+static int cmp_mag(const bcn_t *a, const bcn_t *b) {
+    int i, n = a->n > b->n ? a->n : b->n;
+    for (i = n - 1; i >= 0; i--) {
+        int x = i < a->n ? a->d[i] : 0, y = i < b->n ? b->d[i] : 0;
+        if (x != y) return x < y ? -1 : 1;
+    }
+    return 0;
+}
+
+static int add_mag(const bcn_t *a, const bcn_t *b, bcn_t *r) {
+    int i, c = 0, n = a->n > b->n ? a->n : b->n;
+    for (i = 0; i < n; i++) {
+        int s = (i < a->n ? a->d[i] : 0) + (i < b->n ? b->d[i] : 0) + c;
+        r->d[i] = (unsigned char)(s % 10);
+        c = s / 10;
+    }
+    if (c) { if (n >= SHBC_DIGITS) { g_err = "nombre trop long (200 chiffres)"; return -1; } r->d[n++] = (unsigned char)c; }
+    r->n = n;
+    return 0;
+}
+static void sub_mag(const bcn_t *a, const bcn_t *b, bcn_t *r) {   /* |a| >= |b| */
+    int i, br = 0;
+    for (i = 0; i < a->n; i++) {
+        int s = a->d[i] - (i < b->n ? b->d[i] : 0) - br;
+        br = s < 0;
+        r->d[i] = (unsigned char)(s + (br ? 10 : 0));
+    }
+    r->n = a->n;
+}
+
+static int add(const bcn_t *x, const bcn_t *y, bcn_t *r, int negate_y) {
+    bcn_t a = *x, b = *y, t;
+    int s = a.scale > b.scale ? a.scale : b.scale, yn = b.neg ^ negate_y;
+    if (rescale(&a, s) < 0 || rescale(&b, s) < 0) return -1;
+    bz(&t);
+    t.scale = s;
+    if (a.neg == yn) { if (add_mag(&a, &b, &t) < 0) return -1; t.neg = a.neg; }
+    else if (cmp_mag(&a, &b) >= 0) { sub_mag(&a, &b, &t); t.neg = a.neg; }
+    else { sub_mag(&b, &a, &t); t.neg = yn; }
+    norm(&t);
+    *r = t;
+    return 0;
+}
+
+static int mul(const bcn_t *a, const bcn_t *b, bcn_t *r) {
+    static unsigned int acc[2 * SHBC_DIGITS + 2];
+    bcn_t t;
+    int i, j, n = a->n + b->n, full = a->scale + b->scale, want;
+    int mx = a->scale > b->scale ? a->scale : b->scale;
+    if (mx < g_scale) mx = g_scale;
+    want = full < mx ? full : mx;
+    for (i = 0; i < n + 1; i++) acc[i] = 0;
+    for (i = 0; i < a->n; i++) for (j = 0; j < b->n; j++) acc[i + j] += (unsigned int)a->d[i] * b->d[j];
+    for (i = 0; i < n; i++) { acc[i + 1] += acc[i] / 10; acc[i] %= 10; }
+    /* drop the fraction digits beyond want, then check the length */
+    bz(&t);
+    {
+        int drop = full - want, k = 0;
+        for (i = drop; i < n; i++) {
+            if (k >= SHBC_DIGITS) { if (acc[i]) { g_err = "nombre trop long (200 chiffres)"; return -1; } continue; }
+            t.d[k++] = (unsigned char)acc[i];
+        }
+        t.n = k;
+    }
+    t.scale = want;
+    t.neg = a->neg ^ b->neg;
+    norm(&t);
+    *r = t;
+    return 0;
+}
+
+/* a / b with the quotient at scale s, truncated (long division on the
+ * integers a * 10^k and b) */
+static int divs(const bcn_t *x, const bcn_t *y, bcn_t *r, int s) {
+    bcn_t a = *x, b = *y, rem, q;
+    int i, shift;
+    if (is_zero(&b)) { g_err = "division par zero"; return -1; }
+    /* make b an integer: shift both by b's scale; a then gets scale s */
+    shift = b.scale;
+    b.scale = 0;
+    a.scale -= shift;                 /* same quotient */
+    if (a.scale < 0) { int k = -a.scale; a.scale = 0; if (rescale(&a, 0) < 0) return -1; 
+        if (a.n + k > SHBC_DIGITS) { g_err = "nombre trop long (200 chiffres)"; return -1; }
+        for (i = a.n - 1; i >= 0; i--) a.d[i + k] = a.d[i];
+        for (i = 0; i < k; i++) a.d[i] = 0;
+        a.n += k; }
+    if (rescale(&a, s) < 0) return -1;   /* a: integer digits with s fraction digits */
+    bz(&q); bz(&rem);
+    for (i = a.n - 1; i >= 0; i--) {
+        int dgt = 0, k;
+        /* rem = rem * 10 + a.d[i] */
+        if (rem.n >= SHBC_DIGITS) { g_err = "nombre trop long (200 chiffres)"; return -1; }
+        for (k = rem.n; k > 0; k--) rem.d[k] = rem.d[k - 1];
+        rem.d[0] = a.d[i];
+        rem.n++;
+        while (rem.n > 0 && rem.d[rem.n - 1] == 0) rem.n--;
+        while (cmp_mag(&rem, &b) >= 0) { bcn_t t2; bz(&t2); sub_mag(&rem, &b, &t2); rem = t2; while (rem.n > 0 && rem.d[rem.n - 1] == 0) rem.n--; dgt++; }
+        q.d[i] = (unsigned char)dgt;
+        if (++g_steps > SHBC_STEPS_MAX * 50) { g_err = "calcul trop long"; return -1; }
+    }
+    q.n = a.n;
+    q.scale = s;
+    q.neg = x->neg ^ y->neg;
+    norm(&q);
+    *r = q;
+    return 0;
+}
+
+static int bc_div(const bcn_t *a, const bcn_t *b, bcn_t *r) { return divs(a, b, r, g_scale); }
+
+/* a % b: a - (a / b) * b, the quotient at scale, the product at
+ * max(scale + b.scale, a.scale) (bc) */
+static int bc_mod(const bcn_t *a, const bcn_t *b, bcn_t *r) {
+    bcn_t q, p;
+    int sv = g_scale, s = g_scale + b->scale;
+    if (a->scale > s) s = a->scale;
+    if (divs(a, b, &q, g_scale) < 0) return -1;
+    g_scale = s;
+    if (mul(&q, b, &p) < 0) { g_scale = sv; return -1; }
+    g_scale = sv;
+    if (add(a, &p, r, 1) < 0) return -1;
+    return rescale(r, s);
+}
+
+static int to_long(const bcn_t *a, long *v) {
+    long x = 0;
+    int i;
+    for (i = a->n - 1; i >= a->scale; i--) { x = x * 10 + a->d[i]; if (x > 100000000L) { g_err = "exposant trop grand"; return -1; } }
+    *v = a->neg ? -x : x;
+    return 0;
+}
+
+static void from_long(long v, bcn_t *a) {
+    int neg = v < 0;
+    bz(a);
+    if (neg) v = -v;
+    while (v) { a->d[a->n++] = (unsigned char)(v % 10); v /= 10; }
+    a->neg = neg;
+}
+
+/* a ^ e (integer e): the result scale is min(a.scale * |e|,
+ * max(scale, a.scale)); a negative e is 1 / a^|e| at scale */
+static int bc_pow(const bcn_t *a, const bcn_t *e, bcn_t *r) {
+    long k;
+    bcn_t base = *a, acc;
+    int neg, want, sv = g_scale, full;
+    if (e->scale > 0) {
+        int i;
+        for (i = 0; i < e->scale; i++) if (e->d[i]) { g_err = "exposant non entier"; return -1; }
+    }
+    if (to_long(e, &k) < 0) return -1;
+    neg = k < 0;
+    if (neg) k = -k;
+    full = (int)(a->scale * k > 1000 ? 1000 : a->scale * k);
+    want = a->scale > g_scale ? a->scale : g_scale;
+    if (full < want) want = full;
+    from_long(1, &acc);
+    g_scale = SHBC_SCALE_MAX;          /* exact products, truncated at the end */
+    while (k > 0) {
+        if (k & 1) { if (mul(&acc, &base, &acc) < 0) { g_scale = sv; return -1; } }
+        k >>= 1;
+        if (k && mul(&base, &base, &base) < 0) { g_scale = sv; return -1; }
+        if (++g_steps > SHBC_STEPS_MAX) { g_scale = sv; g_err = "calcul trop long"; return -1; }
+    }
+    g_scale = sv;
+    if (neg) {
+        bcn_t one;
+        from_long(1, &one);
+        return divs(&one, &acc, r, g_scale);
+    }
+    if (acc.scale > want && rescale(&acc, want) < 0) return -1;
+    *r = acc;
+    return 0;
+}
+
+/* sqrt at scale max(scale, a.scale): Newton steps on x = (x + a/x) / 2 */
+static int bc_sqrt(const bcn_t *a, bcn_t *r) {
+    bcn_t x, y, two, t;
+    int s = a->scale > g_scale ? a->scale : g_scale, sv = g_scale, it;
+    if (a->neg) { g_err = "racine d'un nombre negatif"; return -1; }
+    if (is_zero(a)) { bz(r); r->scale = s; r->n = s; return 0; }
+    g_scale = s + 2;
+    from_long(2, &two);
+    /* start above the root: 10^(digits/2 + 1) */
+    from_long(1, &x);
+    { int k = (a->n - a->scale) / 2 + 1; while (k-- > 0) { bcn_t ten; from_long(10, &ten); if (mul(&x, &ten, &x) < 0) { g_scale = sv; return -1; } } }
+    for (it = 0; it < 400; it++) {
+        if (divs(a, &x, &t, g_scale) < 0 || add(&x, &t, &t, 0) < 0 || divs(&t, &two, &y, g_scale) < 0) { g_scale = sv; return -1; }
+        if (cmp_mag(&y, &x) >= 0 && it > 0) break;
+        x = y;
+    }
+    g_scale = sv;
+    if (rescale(&x, s) < 0) return -1;
+    *r = x;
+    return 0;
+}
+
+/* ---- output: bc's form (.5, -.5, 0), lines cut at 70 characters ---- */
+typedef struct { char *p; int cap, len, over; } ob_t;
+static ob_t g_ob;
+static void oc(char c) { if (g_ob.len >= g_ob.cap - 1) { g_ob.over = 1; return; } g_ob.p[g_ob.len++] = c; g_ob.p[g_ob.len] = 0; }
+
+static void print_num(const bcn_t *a) {
+    char t[SHBC_DIGITS + 4];
+    int k = 0, i, col = 0;
+    if (is_zero(a)) { oc('0'); oc('\n'); return; }     /* bc prints any zero as 0 */
+    if (a->neg) t[k++] = '-';
+    if (a->n == a->scale) { if (a->scale == 0) t[k++] = '0'; }
+    for (i = a->n - 1; i >= 0; i--) {
+        if (i == a->scale - 1) t[k++] = '.';
+        t[k++] = (char)('0' + a->d[i]);
+    }
+    t[k] = 0;
+    for (i = 0; t[i]; i++) {
+        if (col == 69) { oc('\\'); oc('\n'); col = 0; }
+        oc(t[i]);
+        col++;
+    }
+    oc('\n');
+}
+
+/* ---- parser and evaluator (recursive descent, evaluated as parsed) ---- */
+static const char *g_p;
+
+static void skip_sp(void) {
+    for (;;) {
+        while (*g_p == ' ' || *g_p == '\t' || (*g_p == '\\' && g_p[1] == '\n')) g_p += *g_p == '\\' ? 2 : 1;
+        if (g_p[0] == '/' && g_p[1] == '*') {
+            const char *e = g_p + 2;
+            while (*e && !(e[0] == '*' && e[1] == '/')) e++;
+            if (!*e) { g_err = "commentaire non ferme"; return; }
+            g_p = e + 2;
+            continue;
+        }
+        if (*g_p == '#') { while (*g_p && *g_p != '\n') g_p++; }
+        return;
+    }
+}
+
+static int expr(bcn_t *r);
+static int word_is(const char *s, int len, const char *w) {
+    int i;
+    for (i = 0; i < len; i++) if (s[i] != w[i]) return 0;
+    return w[len] == 0;
+}
+
+static int number(bcn_t *r) {
+    char dg[SHBC_DIGITS + 1];
+    int n = 0, sc = 0, dot = 0, i;
+    bz(r);
+    while ((*g_p >= '0' && *g_p <= '9') || (*g_p == '.' && !dot)) {
+        if (*g_p == '.') { dot = 1; g_p++; continue; }
+        if (n >= SHBC_DIGITS) { g_err = "nombre trop long (200 chiffres)"; return -1; }
+        dg[n++] = *g_p++;
+        if (dot) sc++;
+    }
+    if (n == 0) { g_err = "nombre attendu"; return -1; }
+    for (i = 0; i < n; i++) r->d[i] = (unsigned char)(dg[n - 1 - i] - '0');
+    r->n = n;
+    r->scale = sc;
+    norm(r);
+    return 0;
+}
+
+static int primary(bcn_t *r) {
+    skip_sp();
+    if (g_err) return -1;
+    if (*g_p == '(') {
+        g_p++;
+        if (expr(r) < 0) return -1;
+        skip_sp();
+        if (*g_p != ')') { g_err = "')' attendu"; return -1; }
+        g_p++;
+        return 0;
+    }
+    if ((*g_p >= '0' && *g_p <= '9') || *g_p == '.') return number(r);
+    if (*g_p >= 'a' && *g_p <= 'z') {
+        const char *s = g_p, *q;
+        int len = 0;
+        while (s[len] >= 'a' && s[len] <= 'z') len++;
+        q = s + len;
+        while (*q == ' ' || *q == '\t') q++;
+        if (word_is(s, len, "sqrt") || word_is(s, len, "length") || (word_is(s, len, "scale") && *q == '(')) {
+            int which = s[0] == 's' && s[1] == 'q' ? 0 : s[0] == 'l' ? 1 : 2;
+            bcn_t a;
+            g_p += len;
+            skip_sp();
+            if (*g_p != '(') { g_err = "'(' attendu"; return -1; }
+            g_p++;
+            if (expr(&a) < 0) return -1;
+            skip_sp();
+            if (*g_p != ')') { g_err = "')' attendu"; return -1; }
+            g_p++;
+            if (which == 0) return bc_sqrt(&a, r);
+            if (which == 1) { int d = a.n; if (d == 0) d = 1; from_long(d, r); return 0; }
+            from_long(a.scale, r);
+            return 0;
+        }
+        if (word_is(s, len, "scale")) {
+            g_p += 5;
+            from_long(g_scale, r);
+            return 0;
+        }
+        if (len != 1) { g_err = "nom inconnu (variables: une lettre)"; return -1; }
+        g_p++;
+        *r = g_var[s[0] - 'a'];
+        return 0;
+    }
+    g_err = "expression attendue";
+    return -1;
+}
+
+static int unary(bcn_t *r);
+static int power(bcn_t *r) {
+    bcn_t e;
+    if (primary(r) < 0) return -1;
+    skip_sp();
+    if (*g_p == '^') {
+        g_p++;
+        if (unary(&e) < 0) return -1;      /* right associative, -x allowed */
+        return bc_pow(r, &e, r);
+    }
+    return 0;
+}
+static int unary(bcn_t *r) {
+    skip_sp();
+    if (*g_p == '-') {
+        g_p++;
+        if (unary(r) < 0) return -1;
+        if (!is_zero(r)) r->neg ^= 1;
+        return 0;
+    }
+    return power(r);
+}
+static int term(bcn_t *r) {
+    if (unary(r) < 0) return -1;
+    for (;;) {
+        char op;
+        bcn_t b;
+        skip_sp();
+        op = *g_p;
+        if ((op != '*' && op != '/' && op != '%') || g_p[1] == '=') return 0;
+        g_p++;
+        if (unary(&b) < 0) return -1;
+        if ((op == '*' ? mul(r, &b, r) : op == '/' ? bc_div(r, &b, r) : bc_mod(r, &b, r)) < 0) return -1;
+    }
+}
+static int expr(bcn_t *r) {
+    if (++g_steps > SHBC_STEPS_MAX) { g_err = "calcul trop long"; return -1; }
+    if (term(r) < 0) return -1;
+    for (;;) {
+        char op;
+        bcn_t b;
+        skip_sp();
+        op = *g_p;
+        if ((op != '+' && op != '-') || g_p[1] == '=') return 0;
+        g_p++;
+        if (term(&b) < 0) return -1;
+        if (add(r, &b, r, op == '-') < 0) return -1;
+    }
+}
+
+/* one statement: var op= expr, scale = expr, or an expression (printed) */
+static int statement(void) {
+    const char *s;
+    skip_sp();
+    if (g_err) return -1;
+    s = g_p;
+    if (*s >= 'a' && *s <= 'z') {
+        int len = 0, isscale;
+        const char *q;
+        while (s[len] >= 'a' && s[len] <= 'z') len++;
+        isscale = len == 5 && s[0] == 's' && s[1] == 'c' && s[2] == 'a' && s[3] == 'l' && s[4] == 'e';
+        q = s + len;
+        while (*q == ' ' || *q == '\t') q++;
+        if ((len == 1 || isscale) && (q[0] == '=' && q[1] != '=' ? 1 :
+            ((q[0] == '+' || q[0] == '-' || q[0] == '*' || q[0] == '/' || q[0] == '%' || q[0] == '^') && q[1] == '='))) {
+            char op = q[0] == '=' ? 0 : q[0];
+            bcn_t v, cur;
+            g_p = q + (op ? 2 : 1);
+            if (expr(&v) < 0) return -1;
+            if (isscale) from_long(g_scale, &cur); else cur = g_var[s[0] - 'a'];
+            if (op) {
+                int rc = op == '+' ? add(&cur, &v, &v, 0) : op == '-' ? add(&cur, &v, &v, 1) :
+                         op == '*' ? mul(&cur, &v, &v) : op == '/' ? bc_div(&cur, &v, &v) :
+                         op == '%' ? bc_mod(&cur, &v, &v) : bc_pow(&cur, &v, &v);
+                if (rc < 0) return -1;
+            }
+            if (isscale) {
+                long k;
+                if (to_long(&v, &k) < 0) return -1;
+                if (k < 0 || k > SHBC_SCALE_MAX) { g_err = "scale hors bornes (0 a 100)"; return -1; }
+                g_scale = (int)k;
+            } else g_var[s[0] - 'a'] = v;
+            return 0;
+        }
+    }
+    {
+        bcn_t v;
+        if (expr(&v) < 0) return -1;
+        print_num(&v);
+    }
+    return 0;
+}
+
+int shbc_exec(const char *prog, char *out, int cap, const char **msg) {
+    int i;
+    g_err = 0; g_scale = 0; g_steps = 0;
+    for (i = 0; i < 26; i++) bz(&g_var[i]);
+    g_ob.p = out; g_ob.cap = cap; g_ob.len = 0; g_ob.over = 0;
+    if (cap > 0) out[0] = 0;
+    g_p = prog;
+    *msg = 0;
+    for (;;) {
+        skip_sp();
+        if (g_err) break;
+        if (!*g_p) break;
+        if (*g_p == '\n' || *g_p == ';') { g_p++; continue; }
+        if (g_p[0] == 'q' && g_p[1] == 'u' && g_p[2] == 'i' && g_p[3] == 't') break;
+        if (statement() < 0) break;
+        skip_sp();
+        if (!g_err && *g_p && *g_p != '\n' && *g_p != ';') g_err = "fin d'instruction attendue";
+        if (g_err) break;
+    }
+    if (!g_err && g_ob.over) g_err = "sortie trop longue";
+    if (g_err) { *msg = g_err; return -1; }
+    return 0;
+}
+
+static char g_bc_in[FSOPS_FILE_MAX + 1];
+static char g_bc_out[SHBC_OUT_MAX];
+
+int shbc_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc, shbc_out_fn out, shbc_out_fn err) {
+    char path[FSOPS_PATH_MAX], m[200];
+    const char *msg;
+    int n, k = 0, j;
+    if (argc != 1) { err("bc: usage: bc FICHIER (ou cmd | bc)"); return 1; }
+    fsops_resolve(cwd, args[0], path, FSOPS_PATH_MAX);
+    n = fsops_read(io, path, g_bc_in, FSOPS_FILE_MAX);
+    if (n < 0) { err("bc: fichier introuvable"); return 1; }
+    g_bc_in[n] = 0;
+    if (shbc_exec(g_bc_in, g_bc_out, (int)sizeof(g_bc_out), &msg) < 0) {
+        out(g_bc_out);
+        for (j = 0; "bc: "[j]; j++) m[k++] = "bc: "[j];
+        for (j = 0; msg[j] && k < 196; j++) m[k++] = msg[j];
+        m[k] = 0;
+        err(m);
+        return 1;
+    }
+    out(g_bc_out);
+    return 0;
+}

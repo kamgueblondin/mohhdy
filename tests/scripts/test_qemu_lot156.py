@@ -136,6 +136,8 @@ def step_shell(mon, proc):
     need(out, ["ALPHA,BETA,GAMMA,"], "tee wrote the file")
     out = lw.run(mon, proc, "awk '{ print $2 | \"tac\" } END { close(\"tac\"); print \"n=\" NR }' /x156/t.txt", "n=", 120)
     in_order(out, ["30", "20", "10", "n=3"], "awk print | cmd and close(cmd)")
+    out = lw.run(mon, proc, "printf 'scale=3\\n2^100\\n22/7\\n' | bc", "3.142", 60)
+    need(out, ["1267650600228229401496703205376", "3.142"], "printf | bc")
     out = lw.run(mon, proc, "cat /x156/n.txt | md5sum", "dacc7f5e", 60)
     need(out, ["dacc7f5e49b08dfd8dc38e1ee3238723  /dev/stdin"], "cat | md5sum")
     out = lw.run(mon, proc, "printf '%.2f|%e|' 3.14159 1234.5", "3.14|", 60)
