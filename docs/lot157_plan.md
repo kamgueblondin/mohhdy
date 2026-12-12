@@ -124,7 +124,7 @@ an item of 256 bytes, 512 commands per call. Host test
 test_lot157_xargs.c (73 checks; the command lines were compared with GNU
 findutils xargs -t on the same input where both apply; -s counts the
 bytes of the shell line here, not the exec argument block). QEMU:
-printf | xargs -n 1 echo got, printf | xargs -I X echo X | pipeupper.
+printf | xargs -n 1 echo got, printf | xargs -I X echo X | pipeupper (22 bytes: the historical echo prints its own "echo ok" line, unchanged).
 
 ## 4. Not done yet in Lot 157
 

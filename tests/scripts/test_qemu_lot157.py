@@ -48,15 +48,17 @@ def step_shell(mon, proc):
     need(out, ["pipecount lines 3 bytes 14 longest 5 first one"], "ELF last stage reads lines (SYS_GETS)")
     out = lw.run(mon, proc, "cat /x157/t.txt | pipeupper | pipecount", "first ALPHA", 90)
     need(out, ["pipecount lines 3 bytes 38 longest 18 first ALPHA ONE"], "ELF | ELF")
-    out = lw.run(mon, proc, "awk 'BEGIN { print \"x y\" | \"pipeupper\"; close(\"pipeupper\"); "
-                 "\"printf q | pipeupper\" | getline; print \"v=\" $0; r = system(\"pipecount\"); print \"rc \" r }'",
-                 "rc ", 120)
-    in_order(out, ["X Y", "pipeupper 4 bytes", "v=Q", "pipecount lines 0 bytes 0", "rc 0"],
-             "awk print | ELF, cmd | getline and system() with an ELF")
+    # one awk program per word of 128 bytes (the shell argument bound)
+    out = lw.run(mon, proc, "awk 'BEGIN { print \"x y\" | \"pipeupper\"; close(\"pipeupper\"); print \"n1\" }'", "n1", 120)
+    in_order(out, ["X Y", "pipeupper 4 bytes", "n1"], "awk print | ELF and close()")
+    out = lw.run(mon, proc, "awk 'BEGIN { \"printf q | pipeupper\" | getline; print \"v=\" $0 }'", "v=", 120)
+    need(out, ["v=Q"], "awk cmd | getline from a pipeline ending in an ELF")
+    out = lw.run(mon, proc, "awk 'BEGIN { r = system(\"pipecount\"); print \"rc \" r }'", "rc ", 120)
+    in_order(out, ["pipecount lines 0 bytes 0", "rc 0"], "awk system() of an ELF (empty input)")
     out = lw.run(mon, proc, "printf 'a\\nb c\\n' | xargs -n 1 echo got", "got c", 60)
     in_order(out, ["got a", "got b", "got c"], "xargs -n 1 on the shared path")
     out = lw.run(mon, proc, "printf 'p1\\np2\\n' | xargs -I X echo X | pipeupper", "pipeupper", 60)
-    in_order(out, ["P1", "P2", "pipeupper 6 bytes"], "xargs -I then an ELF")
+    in_order(out, ["P1", "P2", "pipeupper 22 bytes"], "xargs -I then an ELF (the historical echo adds its echo ok line)")
     out = lw.run(mon, proc, "printf '1\\n2\\n3\\n4\\n' | paste -d, - - | tac | nl -n rz -w 3 -s :", "001:", 60)
     in_order(out, ["001:3,4", "002:1,2"], "paste - - | tac | nl")
     out = lw.run(mon, proc, "printf 'a 1\\nb 1\\nc 2\\n' | uniq -c -f 1 | fold -w 6", "1 c 2", 60)
