@@ -734,6 +734,13 @@ int osui_gui_web_command(const char *line, char *out, int out_max) {
     /* Lot 157: web-links lists the links of the open page (in paint
      * order), web-follow N clicks link N through the GUI click path, so the
      * console and the window follow a link the same way */
+    if (scmp(line, "web-back") == 0 || scmp(line, "web-forward") == 0) {
+        int before = g_web_hi;
+        if (!g_web_active) { app_out(out, out_max, "osui web history none", 0); return 1; }
+        web_event(line[4] == 'b' ? "back" : "fwd", out, out_max);
+        app_out(out, out_max, before == g_web_hi ? "web-history none " : "web-history ", g_web_file);
+        return 1;
+    }
     if (scmp(line, "web-links") == 0) {
         char href[256], text[64], m[64];
         int k, x, y;

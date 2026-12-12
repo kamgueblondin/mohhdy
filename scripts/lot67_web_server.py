@@ -1102,6 +1102,9 @@ class H(http.server.BaseHTTPRequestHandler):
         print(f"KA port={self.client_address[1]} path={self.path}", flush=True)
 
     def do_GET(self):
+        if self.path.startswith("/lot157/"):
+            self._lot157(self.path, urllib.parse.urlsplit(self.path).query)
+            return
         if self.path.startswith("/ka/"):
             self._ka_log()
             self._send(200, ("keep-alive answer %s\n" % self.path[4:]).encode(), "text/plain")
@@ -1242,6 +1245,11 @@ class H(http.server.BaseHTTPRequestHandler):
             sizes.append(size)
 
     def do_POST(self):
+        if self.path.startswith("/lot157/"):
+            n = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(n).decode("utf-8", "replace") if n > 0 else ""
+            self._lot157(self.path, body, post=True)
+            return
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
             # Lot 154: a streamed fetch body; the same routes answer it as a
             # whole body (Lot 153's echo153 and unzip153 included)
@@ -1813,6 +1821,41 @@ class H(http.server.BaseHTTPRequestHandler):
             self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
             return True
         return False
+
+
+    def _lot157(self, path, query, post=False):
+        """Lot 157: a small search engine for the browser test of
+        tests/scripts/test_qemu_lot157.py (search page with a GET and a
+        POST form, a results page with result links, the result pages)."""
+        p = urllib.parse.urlsplit(path).path
+        q = urllib.parse.parse_qs(query).get("q", [""])[0]
+        print("LOT157 %s %s q=%s" % ("POST" if post else "GET", p, q), flush=True)
+        if p == "/lot157/search.html":
+            body = ("<!DOCTYPE html><html><head><title>Search157</title></head><body>"
+                    "<h1>Search157</h1>"
+                    "<form action=\"/lot157/results\" method=\"get\"><input type=\"text\" name=\"q\">"
+                    "<input type=\"submit\" value=\"Go\"></form>"
+                    "<form action=\"/lot157/results\" method=\"post\"><input type=\"search\" name=\"q\">"
+                    "<input type=\"submit\" value=\"Post\"></form>"
+                    "<p><a href=\"/lot157/about.html\">about157</a></p></body></html>")
+        elif p == "/lot157/results":
+            esc = q.replace("&", "&amp;").replace("<", "&lt;")
+            qq = urllib.parse.quote_plus(q)
+            items = "".join("<li><a href=\"/lot157/r/%d?q=%s\">result%d %s</a><p>snippet %d for %s</p></li>"
+                            % (k, qq, k, esc, k, esc) for k in (1, 2, 3))
+            body = ("<!DOCTYPE html><html><head><title>Results157 %s</title></head><body>"
+                    "<p>results157 for [%s] via %s</p><ol>%s</ol></body></html>") % (esc, esc, "POST" if post else "GET", items)
+        elif p.startswith("/lot157/r/"):
+            esc = q.replace("&", "&amp;").replace("<", "&lt;")
+            body = ("<!DOCTYPE html><html><head><title>Page157</title></head><body>"
+                    "<p>page157 number %s for [%s]</p><p><a href=\"/lot157/search.html\">home157</a></p></body></html>"
+                    % (p[len("/lot157/r/"):], esc))
+        elif p == "/lot157/about.html":
+            body = "<!DOCTYPE html><html><head><title>About157</title></head><body><p>about page157</p></body></html>"
+        else:
+            self._send(404, b"not found", "text/plain")
+            return
+        self._send(200, body.encode("utf-8"), "text/html; charset=utf-8")
 
     def _send(self, code, body, ctype):
         self.send_response(code)

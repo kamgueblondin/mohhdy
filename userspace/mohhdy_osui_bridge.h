@@ -14,7 +14,7 @@
 #define MOHHDY_OSUI_PYTHON_FACADE 0
 #define MOHHDY_OSUI_LLM_KIND "stub_echo"
 #define MOHHDY_SHELL_PROMPT "MOHHDY>"
-#define MOHHDY_SHELL_COMMAND_COUNT 569
+#define MOHHDY_SHELL_COMMAND_COUNT 571
 
 static const char * const mohhdy_shell_commands[] = {
     "[",
@@ -554,6 +554,7 @@ static const char * const mohhdy_shell_commands[] = {
     "web-fill",
     "web-find",
     "web-fkey",
+    "web-follow",
     "web-forms",
     "web-forward",
     "web-fstate",
@@ -563,6 +564,7 @@ static const char * const mohhdy_shell_commands[] = {
     "web-input",
     "web-inspect",
     "web-js",
+    "web-links",
     "web-load",
     "web-open",
     "web-perf",

@@ -183,12 +183,76 @@ tests/scripts/lot69_web_campaign.py (manual, needs Internet):
   follow) in make qemu-lot157 at 1x and 2x, and a unit test of the
   fetch wall line.
 
-## 8. Not done yet in Lot 157
+## 8. ed, patch, pr and csplit - done
+
+userspace/shell_edit.c (test_lot157_edit.c, 46 checks; 37 differential
+cases equal to GNU ed 1.21, patch 2.7, coreutils pr and csplit on the
+host, the ed script given on a pipe as in the shell):
+
+- ed [-s] [FILE]: the script comes from the stage before it
+  (printf '2d\nw\nq\n' | ed FILE). Addresses N . $ +N -N /RE/ ?RE? 'x
+  , ; A,B; commands a i c d p n l = j m t s (g, N, p, & and \1..\9)
+  g/RE/CMD v/RE/CMD k u r w W e f q Q. An error prints "?" and the
+  status is 1; a script that ends on a changed buffer without q prints
+  "?" and exits with 2, as GNU ed reading a pipe. (GNU ed reading a
+  regular file stops at the first error; the shell always gives a pipe.)
+- patch [-p N] [-R] [-s] [--dry-run] [-i PATCH] [FILE]: unified diffs,
+  several files and hunks, offsets ("Hunk #1 succeeded at 4 (offset 2
+  lines)."), "\ No newline at end of file", new and removed files,
+  NAME.orig when a hunk moved or failed, NAME.rej with GNU's header. No
+  fuzz and no reversed-patch question (GNU asks it interactively).
+- pr [-t] [-n] [-d] [-h HDR] [-l N] [-o N] [-w N] [-COLS] [-D FMT]
+  [FILE]: GNU pages (5 line header with the RTC date, padded body, 5
+  line trailer), line numbers, balanced columns with tab padding. -D is
+  accepted and the date always has the "%Y-%m-%d %H:%M" form.
+- csplit [-f PFX] [-n N] [-s] [-k] [-z] FILE N|/RE/[+-OFF]|%RE%[+-OFF]
+  [{N}|{*}]: GNU sizes, the rest written then removed on "match not
+  found" or "line number out of range" (kept with -k).
+
+QEMU (1x): printf | ed FILE, pr -t -n, csplit -f, printf | patch FILE.
+
+## 9. Browser: search forms, results, links, back - done (local), live findings
+
+- User-Agent (wf_http.h WF_HTTP_USER_AGENT): "Mozilla/5.0 (Mohhdy OS;
+  i686) MohhdyWeb/157" instead of "Mohhdy-fetch/1.0". Measured live on
+  2026-12-12: lite.duckduckgo.com answered "Mohhdy-fetch/1.0" (and a
+  plain Firefox string from the same address) with its 202 "anomaly"
+  page ("bots use DuckDuckGo too", a duck captcha), and this name with
+  the 200 result page.
+- web-links lists the links of the open page in paint order (link N
+  TEXT -> HREF, webeng we_link_nth: only links that we_link_at finds
+  again at the given point) and web-follow N clicks link N through the
+  GUI click path (web_event click X Y), so the console and the window
+  follow a link the same way.
+- web-back and web-forward walk the browser history (the < and >
+  buttons) when a page is open; before, the console reached only the
+  fetch history and answered "web-back none".
+- Local engine in scripts/lot67_web_server.py (/lot157/search.html with
+  a GET and a POST form, /lot157/results, /lot157/r/N). make qemu-lot157
+  runs, at 1x and again at 2x: web-open, web-forms, web-input, web-submit
+  (GET), web-read of the results, web-links, web-follow of result 2,
+  web-read of the page, web-back to the results, the POST form, and the
+  server log of the three requests. No Internet in CI.
+- Live (manual, tests/scripts/lot157_live_search.py, LOT157_LIVE=1):
+  lite.duckduckgo.com: page, typed query, POST submit and 10 real results
+  rendered with their links (after the User-Agent change); one glyph of
+  a result title shows as a replacement box. Gap: on that live results
+  page (a table layout) web-links finds 0 links and web-back has no
+  entry after the POST result, while the local engine passes both at 1x
+  and 2x; a click on a live result was therefore not verified. en.wikipedia.org: the page
+  and its forms load; the search form is answered through the Lot 85
+  wiki-form path, which asks the fr.wikipedia.org API whatever the page
+  language: a real gap (the HTML result page of index.php?search= works
+  without JavaScript today). Google: section 7 (enablejs wall).
+
+## 10. Not done yet in Lot 157
 
 - The target of 8000+ strict hand-written lines.
-- The local fixture browser test of section 7, argv for spawned ELF
-  programs, more POSIX tools (patch, ed, pr, csplit...), GUI app and
-  chrome work at 1x and 2x.
+- Multi-argument argv for spawned ELF programs.
+- web-links on table laid out pages (live DuckDuckGo lite) and a history
+  entry for POST results.
+- wiki-form: use the page's own wiki (and its HTML results) instead of
+  the fr.wikipedia.org API.
 
 ## First gap for Lot 158
 

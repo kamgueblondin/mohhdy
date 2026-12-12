@@ -12,6 +12,8 @@ post-merge work of Lot 156.
 from __future__ import print_function
 
 import os
+import re
+import subprocess
 import sys
 import time
 
@@ -27,6 +29,9 @@ import test_qemu_osui_gui as g  # noqa: E402
 import test_qemu_lot67_web as lw  # noqa: E402
 import test_qemu_lot88 as l88  # noqa: E402
 import test_qemu_lot156 as l156  # noqa: E402  (in_order)
+
+SRV_LOG = os.path.join(g.LOG_DIR, "lot157-web-server.log")
+ROOT = g.ROOT
 
 need, refuse, in_order = l88.need, l88.refuse, l156.in_order
 
@@ -120,21 +125,88 @@ def step_shell(mon, proc):
     say("spawned ELF readers in pipelines and awk, paste/fold/nl/uniq/tac in %.1fs" % (time.monotonic() - t0))
 
 
-def boot():
-    proc, mon, qmp = l88.boot(4, 0)
+def server_log():
+    try:
+        with open(SRV_LOG, errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def step_browser(mon, proc, u, tag):
+    """Lot 157: a search through the local engine of lot67_web_server.py:
+    the search page, typing into the box, the GET and POST forms, the
+    results, web-links, a click on a result (web-follow, the GUI click
+    path) and web-back."""
+    lw.run(mon, proc, "web-open %s/lot157/search.html" % u, "osui web page sections", 120, fail=["error="])
+    out = lw.run(mon, proc, "web-forms", "osui web forms", 30)
+    need(out, ["/lot157/results", "field 0 form 0 text name=q", "POST"], "web-forms of the search page")
+    lw.run(mon, proc, "web-input 0 mohhdy os", "osui web input", 30)
+    lw.run(mon, proc, "web-submit 0", "osui web form submit", 120, fail=["form error"])
+    out = lw.run(mon, proc, "web-read", "snippet 3", 60)
+    need(out, ["results157 for [mohhdy os] via GET", "result2 mohhdy os"], "results page (%s)" % tag)
+    out = lw.run(mon, proc, "web-links", "osui web links", 30)
+    m = re.search(r"link (\d+) result2[^\n]*-> (\S+)", out)
+    if not m:
+        raise RuntimeError("web-links has no result2 link (%s):\n%s" % (tag, out[-1500:]))
+    if "/lot157/r/2?q=mohhdy+os" not in m.group(2):
+        raise RuntimeError("result2 link href %r (%s)" % (m.group(2), tag))
+    lw.run(mon, proc, "web-follow %s" % m.group(1), "osui web", 120, fail=["error="])
+    out = lw.run(mon, proc, "web-read", "page157", 60)
+    need(out, ["page157 number 2 for [mohhdy os]"], "followed result page (%s)" % tag)
+    out = lw.run(mon, proc, "web-back", "web-history", 120)
+    need(out, ["web-history http", "/lot157/results"], "web-back (%s)" % tag)
+    out = lw.run(mon, proc, "web-read", "snippet 3", 60)
+    need(out, ["results157 for [mohhdy os]"], "web-back to the results (%s)" % tag)
+    lw.run(mon, proc, "web-open %s/lot157/search.html" % u, "osui web page sections", 120, fail=["error="])
+    lw.run(mon, proc, "web-input 2 post one", "osui web input", 30)
+    lw.run(mon, proc, "web-submit 2", "osui web form submit", 120, fail=["form error"])
+    out = lw.run(mon, proc, "web-read", "snippet 3", 60)
+    need(out, ["results157 for [post one] via POST"], "POST form results (%s)" % tag)
+    log = server_log()
+    need(log, ["LOT157 GET /lot157/results q=mohhdy os", "LOT157 GET /lot157/r/2 q=mohhdy os",
+               "LOT157 POST /lot157/results q=post one"], "server log (%s)" % tag)
+    say("browser at %s: search page, typed query, GET and POST forms, results, web-links, "
+        "web-follow (GUI click path) and web-back against the local engine" % tag)
+
+def boot(hp):
+    u = "http://10.0.2.2:%d" % hp
+    proc, mon, qmp = l88.boot(4, hp)
     try:
         g.wait_for(proc, "net-driver stack ring3 ready", g.CMD_TIMEOUT)
         time.sleep(0.5)
         step_shell(mon, proc)
+        step_browser(mon, proc, u, "1x")
     finally:
         l88.stop(proc, mon, qmp)
         l88.keep_log("qemu-lot157-serial-1x.log")
+    # the same browser steps with the shared chrome at 2x
+    proc, mon, qmp = l88.boot(8, hp)
+    try:
+        g.wait_for(proc, "net-driver stack ring3 ready", g.CMD_TIMEOUT)
+        time.sleep(0.5)
+        step_browser(mon, proc, u, "2x")
+    finally:
+        l88.stop(proc, mon, qmp)
+        l88.keep_log("qemu-lot157-serial-2x.log")
 
 
 def main():
+    if not os.path.isfile(os.path.join(lw.PKI, "test_ca.pem")):
+        subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "lot67_gen_pki.py"), lw.PKI], check=True)
     os.makedirs(g.LOG_DIR, exist_ok=True)
+    hp = 31000 + os.getpid() % 9000
+    srv_log = open(SRV_LOG, "w")
+    srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "scripts", "lot67_web_server.py"), lw.PKI,
+                            str(hp), str(hp + 1)], stdout=srv_log, stderr=subprocess.STDOUT)
     t0 = time.monotonic()
-    boot()
+    try:
+        time.sleep(1.0)
+        boot(hp)
+    finally:
+        srv.terminate()
+        srv.wait()
+        srv_log.close()
     say("lot157 qemu ok in %.1fs" % (time.monotonic() - t0))
     return 0
 
