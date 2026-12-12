@@ -15,8 +15,9 @@ ring and sent by the Ring 3 network worker in 1460-byte segments; the
 kernel rights model is unchanged. A 3 MiB chunked upload takes about
 3.7 s in QEMU (was about 95 s for 1.5 MiB). The shell gains text tools
 (diff -u, cmp, seq, tr, base64, xxd and others) and file tools (find,
-du, tree, basename, dirname, realpath), one code path for console and
-GUI terminal. US-031 partial, phase3_complete=false. First gap for
+du, tree, basename, dirname, realpath), sed with a hand-written POSIX
+regex engine, expr, calc, factor, printf, od, strings, cal, column, join
+and numfmt, one code path for console and GUI terminal. US-031 partial, phase3_complete=false. First gap for
 Lot 156: JavaScript atom collection. /lot155/app.html
 (`make qemu-lot155`, CI job lot155-relay-ring-apps2x), host
 tests test_lot155_*.c, docs/lot155_plan.md.

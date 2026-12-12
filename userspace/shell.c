@@ -42,6 +42,7 @@ int shell_collab_line(const char* line);
 #include "shell_find.h"
 #include "shell_calc.h"
 #include "shell_sed.h"
+#include "shell_more.h"
 #include "shell_tar.h"
 #include "shell_arcmeta.h"
 #include "shell_zip.h"
@@ -3703,6 +3704,7 @@ static int is_builtin(const char* cmd) {
         "uniq", "cut", "tr", "nl", "tac", "rev", "seq", "diff", "cmp", "sha256sum", "crc32", "base64", "xxd", "fold", "paste", "comm",
         "find", "du", "tree", "basename", "dirname", "realpath",
         "expr", "calc", "factor", "sed",
+        "printf", "od", "strings", "cal", "column", "join", "numfmt",
         "logout", "reboot", "shutdown",
         "aistats", "aimode", "aihelp", "aitest",
         "session-new", "session-use", "session-status", "session-list", "session-end",
@@ -7643,6 +7645,11 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         return 1;
     } else if (strcmp(command, "gzip") == 0) {
         cmd_gz(ctx, SHZ_GZIP, args, arg_count);
+        return 1;
+    } else if (shmr_lookup(command) >= 0) {
+        /* Lot 155: printf, od, strings, cal, column, join, numfmt (shell_more.c) */
+        ctx->last_rc = shmr_run(&shell_fs_io, ctx->current_dir, shmr_lookup(command), args, arg_count,
+                                print_string, shz_print_err);
         return 1;
     } else if (shsed_lookup(command) >= 0) {
         /* Lot 155: sed with a bounded POSIX regex engine (shell_sed.c) */

@@ -22,12 +22,19 @@
 - **Outils fichiers du shell (reel)** : find, du, tree, basename,
   dirname, realpath ; parcours borne (12 niveaux, 64 entrees par
   dossier, 4000 visites).
+- **sed (reel)** : moteur d'expressions regulieres ecrit a la main (BRE
+  et ERE, groupes, references arriere, intervalles, alternatives, plus
+  longue correspondance POSIX), borne a 200000 pas ; au-dela, erreur.
+- **expr, calc, factor, printf, od, strings, cal, column, join, numfmt
+  (reel)** : entiers 32 bits verifies (debordement et division par
+  zero refuses) ; cal demande l'annee (pas de lecture d'horloge).
 - **Non fait** : collection des atomes JS (premier ecart du Lot 156),
   RequestInit (mode, credentials, cache, integrity), limites VFS 64 Kio,
   nouvelles actions GUI. US-031 partiel, phase3_complete=false.
 - Preuves : `make qemu-lot155`, job CI lot155-relay-ring-apps2x,
   tests hote test_net_relay.c, test_net_stack_exec.c,
-  test_lot155_text.c, test_lot155_find.c. Details : docs/lot155_plan.md.
+  test_lot155_text.c, test_lot155_find.c, test_lot155_sed.c,
+  test_lot155_calc.c, test_lot155_more.c. Details : docs/lot155_plan.md.
 
 ## Lot 154 (US-031 collection inside runs, streaming compression, chunked uploads; archive metadata; explorer archive listing; base 1769b82, PR 313)
 

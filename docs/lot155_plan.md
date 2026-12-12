@@ -62,12 +62,36 @@ tree (-d, -L, ASCII drawing), basename [SUFFIX], dirname, realpath.
 Walks are bounded (12 levels, 64 entries per directory, 4000 visits)
 and say so when cut. Host test tests/unit/userspace/test_lot155_find.c.
 
-## 4. QEMU proof
+## 4. Shell sed with a POSIX regex engine (done)
+
+userspace/shell_sed.c: sed [-n] [-i] [-E] [-e SCRIPT]... with addresses
+(N, $, /RE/, ranges, !), s///[g][p][N][I] with & and \1..\9, d, p, q,
+=, y, a, i, c. The regex engine is hand-written: BRE and ERE, classes
+and [:alpha:] style names, anchors, groups, back references, intervals,
+alternation, POSIX leftmost-longest matches. Matching is bounded
+(200000 steps, 1500 levels of recursion for the small Ring 3 stack);
+a pattern over the bound is an error, never a wrong answer. Host test
+tests/unit/userspace/test_lot155_sed.c (expectations checked against
+GNU sed).
+
+## 5. expr, calc, factor and more POSIX tools (done)
+
+userspace/shell_calc.c: expr (POSIX, string forms, exit status 0/1/2),
+calc (C-like integer expressions, 32-bit checked: overflow and division
+by zero are errors), factor. userspace/shell_more.c: printf (flags,
+width, precision, format reuse, octal escapes, %b), od (-b -c -x and
+default octal words), strings, cal (Monday first, French names; the
+year is required because the shell does not read the clock for it),
+column -t, join (sorted input is checked) and numfmt --to/--from=iec.
+Host tests test_lot155_calc.c and test_lot155_more.c.
+
+## 6. QEMU proof
 
 make qemu-lot155 (tests/scripts/test_qemu_lot155.py, CI job
 lot155-relay-ring-apps2x, timeout 15 min): the 3 MiB upload and
-240 KiB download, then diff -u, cmp, seq, tr, base64, find, tree, du
-and basename typed into the guest shell on /x155.
+240 KiB download, then diff -u, cmp, seq, tr, base64, find, tree, du,
+basename, sed (BRE and ERE), printf, cal, numfmt, od, factor, calc and
+expr typed into the guest shell on /x155.
 
 ## Not done in Lot 155 (honest list)
 

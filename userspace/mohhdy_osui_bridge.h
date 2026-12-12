@@ -14,7 +14,7 @@
 #define MOHHDY_OSUI_PYTHON_FACADE 0
 #define MOHHDY_OSUI_LLM_KIND "stub_echo"
 #define MOHHDY_SHELL_PROMPT "MOHHDY>"
-#define MOHHDY_SHELL_COMMAND_COUNT 531
+#define MOHHDY_SHELL_COMMAND_COUNT 538
 
 static const char * const mohhdy_shell_commands[] = {
     "[",
@@ -93,6 +93,7 @@ static const char * const mohhdy_shell_commands[] = {
     "browser-tabs",
     "browser-telemetry",
     "browser-type",
+    "cal",
     "calc",
     "cap-token",
     "cat",
@@ -146,6 +147,7 @@ static const char * const mohhdy_shell_commands[] = {
     "collab-vote",
     "collab-votes",
     "collab-work",
+    "column",
     "comm",
     "compat-check",
     "compat-scan",
@@ -224,6 +226,7 @@ static const char * const mohhdy_shell_commands[] = {
     "ipc-recv",
     "ipc-send",
     "jobs",
+    "join",
     "js",
     "kill",
     "kill-children",
@@ -260,6 +263,8 @@ static const char * const mohhdy_shell_commands[] = {
     "notify-ack",
     "notify-list",
     "notify-push",
+    "numfmt",
+    "od",
     "open",
     "origin-check",
     "origin-status",
@@ -351,6 +356,7 @@ static const char * const mohhdy_shell_commands[] = {
     "power-profile",
     "power-sim",
     "power-status",
+    "printf",
     "prod-alert-add",
     "prod-alert-del",
     "prod-alerts",
@@ -426,6 +432,7 @@ static const char * const mohhdy_shell_commands[] = {
     "stage",
     "stage-prompt",
     "stat",
+    "strings",
     "sysinfo",
     "tab-storage",
     "tac",
