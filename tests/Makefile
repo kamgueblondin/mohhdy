@@ -635,6 +635,7 @@ clean:
 	@echo "Cleaning test binaries and logs..."
 	@rm -rf $(BUILD_DIR)/unit $(BUILD_DIR)/integration $(BUILD_DIR)/system $(BUILD_DIR)/performance $(BUILD_DIR)/robustness
 	@rm -f $(BUILD_DIR)/test_* $(BUILD_DIR)/*.gcda $(BUILD_DIR)/*.gcno
+	@rm -rf $(BUILD_DIR)/objcache
 	@rm -f $(LOG_DIR)/test_results_*.log
 	@echo "Clean completed"
 

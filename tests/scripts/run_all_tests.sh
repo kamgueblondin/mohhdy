@@ -613,8 +613,25 @@ run_test_body() {
     fi
     
     # Compiler
-    echo "${TEST_CC:-gcc} $cflags -o \"$test_binary\" \"$test_file\" $extra_src \"$TEST_DIR/framework/unity.c\" \"$TEST_DIR/framework/test_kernel.c\" \"$TEST_DIR/framework/kernel_mocks.c\"" >> "$RESULTS_FILE"
-    if ${TEST_CC:-gcc} $cflags -o "$test_binary" "$test_file" $extra_src "$TEST_DIR/framework/unity.c" "$TEST_DIR/framework/test_kernel.c" "$TEST_DIR/framework/kernel_mocks.c" $extra_libs 2>> "$RESULTS_FILE"; then
+    local fw_src="$TEST_DIR/framework/unity.c $TEST_DIR/framework/test_kernel.c $TEST_DIR/framework/kernel_mocks.c"
+    local link_src="$extra_src $fw_src"
+    # Lot 156: under make coverage the shared sources (webeng.c alone is
+    # about a minute at -O0 with --coverage) were compiled again for every
+    # test. Each one is now compiled once per set of flags into
+    # build/objcache and linked; the .gcda of a shared object merges the
+    # counts of every test that runs it (libgcov locks the file), which
+    # is what gcov_host_summary.py did across copies. TEST_OBJ_CACHE=0
+    # turns it off.
+    if [ "${ENABLE_COVERAGE:-0}" = "1" ] && [ "${TEST_OBJ_CACHE:-1}" = "1" ]; then
+        link_src=""
+        local src obj
+        for src in $extra_src $fw_src; do
+            obj=$(cached_object "$src" "$cflags") || { echo "Compilation failed for $test_name ($src)" >> "$RESULTS_FILE"; return 2; }
+            link_src="$link_src $obj"
+        done
+    fi
+    echo "${TEST_CC:-gcc} $cflags -o \"$test_binary\" \"$test_file\" $link_src" >> "$RESULTS_FILE"
+    if ${TEST_CC:-gcc} $cflags -o "$test_binary" "$test_file" $link_src $extra_libs 2>> "$RESULTS_FILE"; then
         # Exécuter le test
         local test_output
         # TEST_RUNNER lets a non-x86 host run the i386 ELF (for example
@@ -634,6 +651,32 @@ run_test_body() {
         echo "Compilation failed for $test_name" >> "$RESULTS_FILE"
         return 2
     fi
+}
+
+# cached_object SRC CFLAGS: prints build/objcache/<key>.o, compiling it
+# once (the first worker holds a mkdir lock, the others wait for it).
+cached_object() {
+    local src=$1 flags=$2 key dir obj
+    dir="$BUILD_DIR/objcache"
+    mkdir -p "$dir"
+    key=$(printf "%s|%s|%s" "$flags" "$src" "$(stat -c %Y:%s "$src")" | md5sum | cut -c1-16)
+    obj="$dir/$(basename "$src" .c)-$key.o"
+    while [ ! -f "$obj.done" ]; do
+        if mkdir "$obj.lock" 2>/dev/null; then
+            if [ ! -f "$obj.done" ]; then
+                if ${TEST_CC:-gcc} $flags -c -o "$obj" "$src" 2>> "$RESULTS_FILE"; then
+                    : > "$obj.done"
+                else
+                    rmdir "$obj.lock"
+                    return 1
+                fi
+            fi
+            rmdir "$obj.lock"
+        else
+            sleep 0.2
+        fi
+    done
+    printf '%s\n' "$obj"
 }
 
 # Worker: one test in a subshell, its log part and return code in $PAR_DIR.
