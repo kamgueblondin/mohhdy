@@ -15359,3 +15359,47 @@ int we_link_at(const we_doc_t* d, int x, int y, char* href, int max) {
     }
     return 0;
 }
+
+static int slen_we(const char *s) { int n = 0; while (s[n]) n++; return n; }
+
+/* Lot 157: links in paint order (see webeng.h) */
+int we_link_nth(const we_doc_t* d, int nth, char* href, int max, int* x, int* y, char* text, int tmax) {
+    static int16_t seen[256];
+    int nseen = 0, count = 0;
+    uint32_t item;
+    char tmp[256];
+    if (!d || !href || max <= 0 || nth < 0) return 0;
+    for (item = 0; item < d->nitems; item++) {
+        const os_fb_web_item_t *it = &d->items[item];
+        int a, k, px, py, dup = 0;
+        if (it->kind != OS_FB_WEB_TEXT || it->w <= 0) continue;
+        a = d->item_owner[item];
+        while (a >= 0 && !(d->nodes[a].href_len && w_eq(d->nodes[a].tag, "a"))) a = d->nodes[a].parent;
+        if (a < 0) continue;
+        for (k = 0; k < nseen; k++) if (seen[k] == a) { dup = 1; break; }
+        if (dup) continue;
+        px = it->x + (it->w > 2 ? it->w / 2 : 0);
+        py = it->y + (it->h > 8 ? it->h / 2 : 4);
+        if (we_link_at(d, px, py, tmp, (int)sizeof(tmp)) <= 0) continue;
+        {
+            int hl = d->nodes[a].href_len, same = (int)slen_we(tmp) == hl;
+            for (k = 0; same && k < hl; k++) if (tmp[k] != d->pool[d->nodes[a].href_off + k]) same = 0;
+            if (!same) continue;
+        }
+        if (nseen < 256) seen[nseen++] = (int16_t)a;
+        if (count++ != nth) continue;
+        {
+            int hl = d->nodes[a].href_len < max - 1 ? d->nodes[a].href_len : max - 1;
+            for (k = 0; k < hl; k++) href[k] = d->pool[d->nodes[a].href_off + k];
+            href[hl] = 0;
+        }
+        if (text && tmax > 0) {
+            for (k = 0; k < tmax - 1 && k < OS_FB_WEB_TEXT_LEN && it->text[k]; k++) text[k] = it->text[k];
+            text[k] = 0;
+        }
+        if (x) *x = px;
+        if (y) *y = py;
+        return 1;
+    }
+    return 0;
+}

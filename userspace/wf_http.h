@@ -3,6 +3,12 @@
  * the Ring 3 web stack. Bounded buffers, no allocation. */
 #ifndef WF_HTTP_H
 #define WF_HTTP_H
+
+/* Lot 157: the User-Agent of every guest request. Measured live on
+ * 2026-12-12: lite.duckduckgo.com answered "Mohhdy-fetch/1.0" (and a
+ * Firefox string from the same address) with its 202 "anomaly" bot page,
+ * and this browser-shaped but honest name with the 200 result page. */
+#define WF_HTTP_USER_AGENT "Mozilla/5.0 (Mohhdy OS; i686) MohhdyWeb/157"
 #include <stdint.h>
 
 #define WF_URL_HOST_MAX 256

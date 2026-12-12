@@ -97,6 +97,22 @@ def step_shell(mon, proc):
     in_order(out, ["a b c", "d e f"], "fmt -w")
     out = lw.run(mon, proc, "shuf -i 1-3 --seed 4 | sort", "2\n3\n", 60)
     need(out, ["\n1\n2\n3\n"], "shuf -i | sort (whole lines: the typed line also holds 1 and 3)")
+    # Lot 157: ed, csplit, pr and patch (shell_edit.c)
+    lw.run(mon, proc, "mkdir /x157", "", 20)
+    lw.run(mon, proc, "write /x157/e.txt Alpha 10", "", 20)
+    lw.run(mon, proc, "append /x157/e.txt Beta 20", "", 20)
+    lw.run(mon, proc, "append /x157/e.txt Gamma 30", "", 20)
+    out = lw.run(mon, proc, "printf '2d\\nw\\nq\\n' | ed /x157/e.txt", "18", 60)
+    need(out, ["\n26\n18\n"], "printf | ed FILE (2d, w)")
+    out = lw.run(mon, proc, "pr -t -n /x157/e.txt", "Gamma 30", 60)
+    need(out, ["    1\tAlpha 10\n    2\tGamma 30\n"], "pr -t -n")
+    out = lw.run(mon, proc, "csplit -f /x157/p /x157/e.txt /Gamma/", "\n9\n9\n", 60)
+    out = lw.run(mon, proc, "cat /x157/p01", "Gamma", 60)
+    need(out, ["Gamma 30"], "csplit piece")
+    out = lw.run(mon, proc, "printf '%s\\n' '--- e.txt' '+++ e.txt' '@@ -1,2 +1,2 @@' '-Alpha 10' '+ALPHA 10' ' Gamma 30' | patch /x157/e.txt",
+                 "patching file", 60)
+    out = lw.run(mon, proc, "cat /x157/e.txt", "Gamma 30", 60)
+    need(out, ["ALPHA 10\nGamma 30"], "cmd | patch FILE")
     with open(os.environ["OSUI_GUI_LOG"], errors="replace") as fh:
         log = fh.read()
     if "[EXEC] starting child" not in log:

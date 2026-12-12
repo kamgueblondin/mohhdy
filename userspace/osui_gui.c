@@ -400,6 +400,7 @@ int osui_gui_web_load(const char *file, char *status, int max) {
 
 static void app_out(char *out, int out_max, const char *a, const char *b);
 static int evt_int(const char **p);
+static void web_event(const char *p, char *out, int out_max);
 
 /* UX4: browser history (local pages) and link navigation */
 #define WEB_HIST 8
@@ -728,6 +729,45 @@ int osui_gui_web_command(const char *line, char *out, int out_max) {
             gui_cat_u(m, (int)sizeof(m), (unsigned)n);
             app_out(out, out_max, "osui web page", m);
         }
+        return 1;
+    }
+    /* Lot 157: web-links lists the links of the open page (in paint
+     * order), web-follow N clicks link N through the GUI click path, so the
+     * console and the window follow a link the same way */
+    if (scmp(line, "web-links") == 0) {
+        char href[256], text[64], m[64];
+        int k, x, y;
+        if (!g_web_active) { app_out(out, out_max, "osui web links none (web-open URL first)", 0); return 1; }
+        for (k = 0; k < 64 && we_link_nth(&g_web, k, href, (int)sizeof(href), &x, &y, text, (int)sizeof(text)); k++) {
+            static char ln[360];
+            scpy(ln, (int)sizeof(ln), "link ");
+            gui_cat_u(ln, (int)sizeof(ln), (unsigned)k);
+            scat(ln, (int)sizeof(ln), " ");
+            scat(ln, (int)sizeof(ln), text);
+            scat(ln, (int)sizeof(ln), " -> ");
+            app_out(out, out_max, ln, href);
+        }
+        scpy(m, (int)sizeof(m), " ");
+        gui_cat_u(m, (int)sizeof(m), (unsigned)k);
+        app_out(out, out_max, "osui web links", m);
+        return 1;
+    }
+    if (sncmp(line, "web-follow", 10) == 0 && (line[10] == ' ' || !line[10])) {
+        char href[256], text[64], ev[48];
+        int x, y, k = 0;
+        a = line + 10;
+        while (*a == ' ') a++;
+        if (*a < '0' || *a > '9') { app_out(out, out_max, "osui web follow error=usage web-follow N (N from web-links)", 0); return 1; }
+        while (*a >= '0' && *a <= '9' && k < 1000) k = k * 10 + (*a++ - '0');
+        if (!g_web_active || !we_link_nth(&g_web, k, href, (int)sizeof(href), &x, &y, text, (int)sizeof(text))) {
+            app_out(out, out_max, "osui web follow error=no_link", 0);
+            return 1;
+        }
+        scpy(ev, (int)sizeof(ev), "click ");
+        gui_cat_u(ev, (int)sizeof(ev), (unsigned)x);
+        scat(ev, (int)sizeof(ev), " ");
+        gui_cat_u(ev, (int)sizeof(ev), (unsigned)y);
+        web_event(ev, out, out_max);
         return 1;
     }
     if (scmp(line, "web-forms") == 0) {

@@ -51,6 +51,7 @@ int shell_collab_line(const char* line);
 #include "shell_script.h"
 #include "shell_posix.h"
 #include "shell_lines.h"
+#include "shell_edit.h"
 #include "shell_bc.h"
 #include "shell_tar.h"
 #include "shell_arcmeta.h"
@@ -3770,7 +3771,7 @@ static int is_builtin(const char* cmd) {
         "uniq", "cut", "tr", "nl", "tac", "rev", "seq", "diff", "cmp", "sha256sum", "crc32", "base64", "xxd", "fold", "paste", "comm",
         "find", "du", "tree", "basename", "dirname", "realpath",
         "expr", "calc", "factor", "sed",
-        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort", "md5sum", "sha1sum", "cksum", "expand", "unexpand", "base32", "sha512sum", "sha384sum", "b2sum", "tee", "bc", "xargs", "unset", "true", "false", "fmt", "shuf", "sum", "hexdump", "basenc", "look", "truncate", "dd", "yes",
+        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort", "md5sum", "sha1sum", "cksum", "expand", "unexpand", "base32", "sha512sum", "sha384sum", "b2sum", "tee", "bc", "xargs", "unset", "true", "false", "fmt", "shuf", "sum", "hexdump", "basenc", "look", "truncate", "dd", "yes", "ed", "patch", "pr", "csplit",
         "logout", "reboot", "shutdown",
         "aistats", "aimode", "aihelp", "aitest",
         "session-new", "session-use", "session-status", "session-list", "session-end",
@@ -7775,6 +7776,22 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         /* Lot 156: bc FICHIER, or cmd | bc (shell_bc.c) */
         ctx->last_rc = shbc_run(&shell_fs_io, ctx->current_dir, args, arg_count, print_string, shz_print_err);
         return 1;
+    } else if (shed_lookup(command) >= 0) {
+        /* Lot 157: ed, patch, pr and csplit (shell_edit.c); ed and patch
+         * read their script or diff from /dev/stdin (cmd | ed FILE) */
+        char utc[16], date[20];
+        const char *d = 0;
+        if (sys_rtc_utc(utc) == 0) {
+            static const int pos[16] = { 0, 1, 2, 3, -1, 4, 5, -1, 6, 7, -2, 8, 9, -3, 10, 11 };
+            int k;
+            for (k = 0; k < 16; k++)
+                date[k] = pos[k] >= 0 ? utc[pos[k]] : pos[k] == -2 ? ' ' : pos[k] == -3 ? ':' : '-';
+            date[16] = 0;
+            d = date;
+        }
+        ctx->last_rc = shed_run(&shell_fs_io, ctx->current_dir, shed_lookup(command), args, arg_count, d,
+                                print_string, shz_print_err);
+        return 1;
     } else if (shpx_lookup(command) >= 0) {
         /* Lot 157: fmt shuf sum hexdump basenc look truncate dd yes
          * (shell_posix.c); without a file they read /dev/stdin */
@@ -8564,6 +8581,7 @@ void handle_line(shell_context_t* ctx, char* input_buffer) {
             && strcmp(command, "unset") != 0
             && shpx_lookup(command) < 0
             && shln_lookup(command) < 0
+            && shed_lookup(command) < 0
             && strcmp(command, "[") != 0
             && strcmp(command, "ai-test") != 0
             && strcmp(command, "aitest") != 0)

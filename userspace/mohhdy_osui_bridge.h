@@ -14,7 +14,7 @@
 #define MOHHDY_OSUI_PYTHON_FACADE 0
 #define MOHHDY_OSUI_LLM_KIND "stub_echo"
 #define MOHHDY_SHELL_PROMPT "MOHHDY>"
-#define MOHHDY_SHELL_COMMAND_COUNT 565
+#define MOHHDY_SHELL_COMMAND_COUNT 569
 
 static const char * const mohhdy_shell_commands[] = {
     "[",
@@ -162,6 +162,7 @@ static const char * const mohhdy_shell_commands[] = {
     "cookies",
     "cp",
     "crc32",
+    "csplit",
     "cut",
     "date",
     "dd",
@@ -184,6 +185,7 @@ static const char * const mohhdy_shell_commands[] = {
     "driver-restart",
     "du",
     "echo",
+    "ed",
     "env",
     "escalate",
     "exit",
@@ -330,6 +332,7 @@ static const char * const mohhdy_shell_commands[] = {
     "p2p-unblock",
     "p2p-up",
     "paste",
+    "patch",
     "pci-rescan",
     "persist-auto",
     "persist-load",
@@ -369,6 +372,7 @@ static const char * const mohhdy_shell_commands[] = {
     "power-profile",
     "power-sim",
     "power-status",
+    "pr",
     "printf",
     "prod-alert-add",
     "prod-alert-del",
