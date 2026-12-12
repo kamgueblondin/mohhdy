@@ -8,8 +8,10 @@ extern uint32_t timer_get_ticks(void) __attribute__((weak));
 
 static net_wire_binding_t g_bind[NET_WIRE_BINDINGS];
 static os_net_wire_status_t g_stat;
-static uint8_t g_payload[OS_NET_WIRE_MAX_IO];
-static uint8_t g_segment[NET_TCP_HEADER_SIZE + OS_NET_WIRE_MAX_IO];
+/* Lot 155: one data segment carries up to OS_NET_WIRE_SEG_MAX bytes when
+ * the frame buffer of the context can hold it (Ring 3 stack: 1514). */
+static uint8_t g_payload[OS_NET_WIRE_SEG_MAX];
+static uint8_t g_segment[NET_TCP_HEADER_SIZE + OS_NET_WIRE_SEG_MAX];
 
 typedef struct {
     int target;
@@ -542,7 +544,11 @@ int net_wire_op_send(const net_wire_ctx_t* ctx, int socket_id, const uint8_t* da
     if (!net_wire_is_bound(socket_id)) { g_op.result = OS_NET_WIRE_NOT_BOUND; return 0; }
     if (!wire_ctx_ok(ctx)) { g_op.result = OS_NET_WIRE_UNAVAILABLE; return 0; }
     if (!data || length == 0U) { g_op.result = OS_SOCKET_BAD_ARGUMENT; return 0; }
-    if (length > OS_NET_WIRE_MAX_IO) { g_op.result = OS_SOCKET_BUFFER_SMALL; return 0; }
+    if (length > OS_NET_WIRE_SEG_MAX ||
+        (uint32_t)ctx->capacity < NET_ETHERNET_HEADER_SIZE + 20U + NET_TCP_HEADER_SIZE + (uint32_t)length) {
+        g_op.result = OS_SOCKET_BUFFER_SMALL;
+        return 0;
+    }
     for (i = 0U; i < length; i++) g_payload[i] = data[i];
     if (net_socket_connection_snapshot(socket_id, &snapshot) != 0) {
         g_op.result = OS_SOCKET_NOT_OPEN;

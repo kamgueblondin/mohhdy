@@ -46,8 +46,15 @@ void net_stack_init(net_stack_t* stack);
 /* Expected bulk bytes each way for a relayed op (0 = none). */
 uint32_t net_stack_bulk_in_size(uint32_t op);
 uint32_t net_stack_bulk_out_size(uint32_t op);
+/* Lot 155: send length bytes (<= OS_NET_RELAY_SEND_MAX) as segments of at
+ * most OS_NET_WIRE_SEG_MAX; 0 all sent, > 0 bytes sent before an error,
+ * < 0 nothing sent. */
+int32_t net_stack_ring_send(net_stack_t* stack, int socket_id, const uint8_t* data, uint32_t length,
+                            uint8_t* out, uint16_t cap, uint16_t* out_length);
 /* One relayed op. out/out_length: the IPC reply bytes (<= OS_NET_RELAY_MAX_OUT);
- * bulk_out/bulk_out_length: the bulk reply (<= OS_NET_RELAY_BULK_MAX). */
+ * bulk_out/bulk_out_length: the bulk reply (<= OS_NET_RELAY_BULK_MAX, or
+ * <= OS_NET_RELAY_RECV_MAX for a ring receive, Lot 155). bulk_in of a
+ * ring send (request arg1 > 0) holds the arg1 payload bytes. */
 int32_t net_stack_exec(net_stack_t* stack, const os_net_relay_request_t* request,
                        const uint8_t* bulk_in, uint32_t bulk_in_length,
                        uint8_t* out, uint16_t* out_length,

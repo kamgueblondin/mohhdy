@@ -5284,6 +5284,12 @@ static void cmd_net_relay_status(shell_context_t* ctx, char args[][128], int arg
     print_string(" stale "); print_uint(st.stale);
     print_string(" pending "); print_uint(st.pending);
     print_string(" end\n");
+    /* Lot 155: relay ring (large sends in, large receives out). */
+    print_string("net-relay ring sends "); print_uint(st.ring_sends);
+    print_string(" recvs "); print_uint(st.ring_recvs);
+    print_string(" in "); print_uint(st.ring_bytes_in);
+    print_string(" out "); print_uint(st.ring_bytes_out);
+    print_string("\n");
 }
 
 /* Lot 4 (US-001): PCI inventory enumerated by the Ring 3 pcidriver. */

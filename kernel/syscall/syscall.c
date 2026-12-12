@@ -1549,6 +1549,10 @@ static void net_relay_copy(uint8_t* dst, const uint8_t* src, uint32_t n) {
     for (i = 0U; i < n; i++) dst[i] = src[i];
 }
 
+/* Lot 155: caller payload of a send that goes through the relay ring
+ * (range already checked by the marshal, copied once after begin). */
+static const uint8_t* g_relay_ring_src;
+
 /* Fills req from the caller registers; 0 or an OS_SOCKET_* error. */
 static int net_relay_marshal(const cpu_state_t* cpu, os_net_relay_request_t* req) {
     req->op = cpu->eax;
@@ -1602,11 +1606,18 @@ static int net_relay_marshal(const cpu_state_t* cpu, os_net_relay_request_t* req
                 !syscall_user_range(r->segment, r->capacity, 1) ||
                 !syscall_user_range(r->out_length, sizeof(*r->out_length), 1))
                 return OS_SOCKET_BAD_ARGUMENT;
-            if (r->length > OS_NET_RELAY_MAX_IN) return OS_SOCKET_BUFFER_SMALL;
+            if (r->length > OS_NET_RELAY_SEND_MAX) return OS_SOCKET_BUFFER_SMALL;
             req->arg0 = (uint32_t)r->socket_id;
+            req->out_capacity = net_relay_cap(r->capacity);
+            if (r->length > OS_NET_RELAY_MAX_IN) {
+                /* Lot 155: staged in the relay ring right after begin. */
+                req->in_length = 0U;
+                req->arg1 = r->length;
+                g_relay_ring_src = r->payload;
+                return 0;
+            }
             req->in_length = r->length;
             net_relay_copy(req->in, r->payload, r->length);
-            req->out_capacity = net_relay_cap(r->capacity);
             return 0;
         }
         case SYS_SOCKET_FEED: {
@@ -1628,6 +1639,9 @@ static int net_relay_marshal(const cpu_state_t* cpu, os_net_relay_request_t* req
                 return OS_SOCKET_BAD_ARGUMENT;
             req->arg0 = (uint32_t)r->socket_id;
             req->out_capacity = net_relay_cap(r->capacity);
+            /* Lot 155: a large receive is answered through the ring. */
+            if (r->capacity > OS_NET_RELAY_MAX_OUT)
+                req->arg1 = r->capacity < OS_NET_RELAY_RECV_MAX ? r->capacity : OS_NET_RELAY_RECV_MAX;
             return 0;
         }
         case SYS_SOCKET_CONNECT:
@@ -1666,7 +1680,7 @@ static int net_relay_marshal(const cpu_state_t* cpu, os_net_relay_request_t* req
 /* Caller side of a DONE slot: copy the worker output back, return result. */
 static int32_t net_relay_deliver(const cpu_state_t* cpu) {
     static uint8_t out[OS_NET_RELAY_MAX_OUT];
-    uint32_t op = 0U, n = 0U;
+    uint32_t op = 0U, n = 0U, ring_n = 0U;
     uint8_t* dst = 0;
     uint16_t* dst_len = 0;
     uint32_t cap = 0U;
@@ -1676,6 +1690,13 @@ static int32_t net_relay_deliver(const cpu_state_t* cpu) {
         if (want && syscall_user_range((void*)cpu->ebx, want, 1))
             (void)net_relay_bulk_result((int32_t)current_task->id, (uint8_t*)cpu->ebx, want);
         return net_relay_take((int32_t)current_task->id, &op, 0, 0U, &n);
+    }
+    if (cpu->eax == SYS_SOCKET_RECEIVE) {
+        const os_socket_receive_request_t* r = (const os_socket_receive_request_t*)cpu->ebx;
+        uint32_t pending = net_relay_bulk_pending((int32_t)current_task->id);
+        if (pending > 0U && syscall_user_range(r, sizeof(*r), 0) && pending <= r->capacity &&
+            syscall_user_range(r->buffer, pending, 1))
+            ring_n = (uint32_t)net_relay_bulk_result((int32_t)current_task->id, r->buffer, pending);
     }
     result = net_relay_take((int32_t)current_task->id, &op, out, sizeof(out), &n);
     if (result != 0 || op != cpu->eax) return result;
@@ -1689,6 +1710,15 @@ static int32_t net_relay_deliver(const cpu_state_t* cpu) {
         const os_socket_receive_request_t* r = (const os_socket_receive_request_t*)cpu->ebx;
         if (!syscall_user_range(r, sizeof(*r), 0)) return OS_SOCKET_BAD_ARGUMENT;
         dst = r->buffer; cap = r->capacity; dst_len = r->out_length;
+        if (ring_n > 0U) {
+            /* Lot 155: the worker answered through the relay ring. */
+            if (ring_n > cap || !syscall_user_range(dst, ring_n, 1) ||
+                !syscall_user_range(dst_len, sizeof(*dst_len), 1))
+                return OS_SOCKET_BAD_ARGUMENT;
+            *dst_len = (uint16_t)ring_n;
+            net_relay_note_ring(0, ring_n);
+            return result;
+        }
     } else {
         return result;
     }
@@ -1757,6 +1787,16 @@ static int syscall_net_relay(cpu_state_t* cpu) {
         return 1;
     }
     req.job_id = (uint32_t)job;
+    if (req.op == SYS_SOCKET_SEND && req.arg1) {
+        /* Lot 155: the one copy of the payload, caller -> relay ring. */
+        if (net_relay_bulk_stage(pid, g_relay_ring_src, req.arg1) != 0) {
+            net_relay_cancel();
+            cpu->eax = (uint32_t)OS_SOCKET_BUFFER_SMALL;
+            return 1;
+        }
+        net_relay_note_ring(1, req.arg1);
+    }
+    g_relay_ring_src = 0;
     if (req.arg0 && net_relay_bulk_op(req.op) &&
         net_relay_bulk_stage(pid, (const uint8_t*)cpu->ebx, req.arg0) != 0) {
         net_relay_cancel();
@@ -1876,7 +1916,7 @@ static int32_t sys_net_relay_bulk(cpu_state_t* cpu) {
     int32_t pid = current_task ? (int32_t)current_task->id : 0;
     uint32_t n = cpu->esi;
     if (pid <= 0 || worker <= 0 || pid != worker) return OS_NET_WORKER_REQUIRED;
-    if (n > OS_NET_RELAY_BULK_MAX) return OS_SOCKET_BUFFER_SMALL;
+    if (n > OS_NET_RELAY_RING_MAX) return OS_SOCKET_BUFFER_SMALL;
     if (cpu->ebx == OS_NET_RELAY_BULK_FETCH) {
         int got;
         if (!syscall_user_range((void*)cpu->edx, n, 1)) return OS_SOCKET_BAD_ARGUMENT;

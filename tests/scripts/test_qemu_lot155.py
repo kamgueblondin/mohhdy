@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""QEMU contract of Lot 155, one boot at scale 8 (2x).
+
+1. Relay ring (first gap of Lot 154): with "web-js on",
+   /lot155/app.html (tests/fixtures/lot155/app.html, served by
+   scripts/lot67_web_server.py) streams 3 MiB to the server in 48
+   chunks of 64 KiB and downloads 768 KiB. The guest now hands the
+   Ring 3 network service up to 8 KiB per SYS_SOCKET_SEND (copied once
+   into the kernel relay ring, cut into 1460-byte segments by the
+   worker) and receives up to 4 KiB per SYS_SOCKET_RECEIVE. The server
+   log must show the whole 3 MiB body in under 60 s; "net-relay-status"
+   (shell) shows the ring counters.
+"""
+from __future__ import print_function
+
+import os
+import re
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "..", "scripts"))
+LOGS = os.path.join(HERE, "..", "..", "test_logs")
+os.environ.setdefault("OSUI_GUI_LOG", os.path.join(LOGS, "qemu-lot155-serial.log"))
+os.environ.setdefault("OSUI_GUI_MON_SOCK", "/tmp/mohhdy-lot155-mon.sock")
+os.environ.setdefault("OSUI_GUI_QMP_SOCK", "/tmp/mohhdy-lot155-qmp.sock")
+os.environ.setdefault("OVERLAY_DISK", os.path.join(LOGS, "qemu-lot155-overlay.img"))
+import test_qemu_osui_gui as g  # noqa: E402
+import test_qemu_lot67_web as lw  # noqa: E402
+import test_qemu_lot88 as l88  # noqa: E402  (boot, stop, need, refuse, keep_log)
+import test_qemu_lot88_chrome as chrome  # noqa: E402,F401
+
+ROOT = g.ROOT
+SRV_LOG = os.path.join(g.LOG_DIR, "lot155-web-server.log")
+need, refuse = l88.need, l88.refuse
+lw.ALIASES.update({"(": "shift-9", ")": "shift-0", "[": "bracket_left", "]": "bracket_right", ",": "comma",
+                   "'": "apostrophe", ">": "shift-dot", "+": "shift-equal", "!": "shift-1"})
+lw.ALIASES.update({"\\": "backslash", "*": "shift-8", "{": "shift-bracket_left", "}": "shift-bracket_right"})
+
+WANT_PAGE = "js155 up3m count155 48 3145728 true fast true | down 786432 21409 fast true"
+UPLOAD_LIMIT_S = 60.0
+
+
+def say(msg):
+    print("[lot155] %s" % msg, flush=True)
+
+
+def server_log():
+    with open(SRV_LOG, "r", errors="replace") as fh:
+        return fh.read()
+
+
+def step_relay_ring(mon, proc, u):
+    t0 = time.monotonic()
+    lw.run(mon, proc, "web-js on", "osui web-js on", 20)
+    lw.run(mon, proc, "web-open %s/lot155/app.html" % u, "osui web page sections", 300, fail=["error="])
+    read = lw.run(mon, proc, "web-read", "end155", 60)
+    need(read, [WANT_PAGE], "web-read of the Lot 155 page")
+    refuse(read, ["js155 wait", "js155 fail"], "web-read of the Lot 155 page")
+    log = server_log()
+    need(log, ["POST /lot155/count155 ctype=application/octet-stream chunked chunks=48 bytes=3145728 max=65536 "
+               "complete=True"], "server log of the 3 MiB upload")
+    m = re.search(r"TIMING /lot155/count155 bytes=3145728 secs=([0-9.]+)", log)
+    if not m:
+        raise RuntimeError("no timing line for the 3 MiB upload")
+    secs = float(m.group(1))
+    if secs >= UPLOAD_LIMIT_S:
+        raise RuntimeError("3 MiB upload took %.1fs (limit %.0fs)" % (secs, UPLOAD_LIMIT_S))
+    out = lw.run(mon, proc, "net-relay-status", "net-relay ring sends", 20)
+    m2 = re.search(r"net-relay ring sends (\d+) recvs (\d+) in (\d+) out (\d+)", out)
+    if not m2 or int(m2.group(1)) < 384 or int(m2.group(3)) < 3145728 or int(m2.group(2)) < 1:
+        raise RuntimeError("relay ring counters: %r" % (m2.group(0) if m2 else out[-300:]))
+    say("3 MiB chunked upload in %.1fs on the server (limit %.0fs), 768 KiB download; %s (page step %.1fs)"
+        % (secs, UPLOAD_LIMIT_S, m2.group(0), time.monotonic() - t0))
+
+
+def boot(hp):
+    proc, mon, qmp = l88.boot(8, hp)
+    try:
+        g.wait_for(proc, "net-driver stack ring3 ready", g.CMD_TIMEOUT)
+        time.sleep(0.5)
+        u = "http://10.0.2.2:%d" % hp
+        step_relay_ring(mon, proc, u)
+    finally:
+        l88.stop(proc, mon, qmp)
+        l88.keep_log("qemu-lot155-serial-2x.log")
+
+
+def main():
+    if not os.path.isfile(os.path.join(lw.PKI, "test_ca.pem")):
+        subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "lot67_gen_pki.py"), lw.PKI], check=True)
+    os.makedirs(g.LOG_DIR, exist_ok=True)
+    hp = 31000 + os.getpid() % 9000
+    srv_log = open(SRV_LOG, "w")
+    srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "scripts", "lot67_web_server.py"), lw.PKI,
+                            str(hp), str(hp + 1)], stdout=srv_log, stderr=subprocess.STDOUT)
+    t0 = time.monotonic()
+    try:
+        boot(hp)
+        say("lot155 qemu ok in %.1fs" % (time.monotonic() - t0))
+        return 0
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(timeout=5)
+        except Exception:
+            srv.kill()
+        srv_log.close()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:  # noqa: BLE001
+        print("[lot155] FAIL: %s" % exc, flush=True)
+        sys.exit(1)

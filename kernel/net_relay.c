@@ -12,9 +12,9 @@ static int32_t g_result;
 static uint32_t g_out_length;
 static uint8_t g_out[OS_NET_RELAY_MAX_OUT];
 static os_net_relay_status_t g_stats;
-static uint8_t g_bulk_in[OS_NET_RELAY_BULK_MAX];
+static uint8_t g_bulk_in[OS_NET_RELAY_RING_MAX];
 static uint32_t g_bulk_in_length;
-static uint8_t g_bulk_out[OS_NET_RELAY_BULK_MAX];
+static uint8_t g_bulk_out[OS_NET_RELAY_RING_MAX];
 static uint32_t g_bulk_out_length;
 
 void net_relay_init(void) {
@@ -160,7 +160,7 @@ void net_relay_drop_owner(void) {
 int net_relay_bulk_stage(int32_t caller_pid, const uint8_t* data, uint32_t length) {
     uint32_t i;
     if (g_state != NET_RELAY_SENT || caller_pid <= 0 || caller_pid != g_owner ||
-        length > OS_NET_RELAY_BULK_MAX || (length > 0U && !data)) return -1;
+        length > OS_NET_RELAY_RING_MAX || (length > 0U && !data)) return -1;
     for (i = 0U; i < length; i++) g_bulk_in[i] = data[i];
     g_bulk_in_length = length;
     return 0;
@@ -178,7 +178,7 @@ int net_relay_bulk_fetch(int32_t worker_pid, uint32_t job_id, uint8_t* out, uint
 int net_relay_bulk_put(int32_t worker_pid, uint32_t job_id, const uint8_t* data, uint32_t length) {
     uint32_t i;
     if (g_state != NET_RELAY_SENT || worker_pid <= 0 || worker_pid != g_worker ||
-        job_id == 0U || job_id != g_job_id || length > OS_NET_RELAY_BULK_MAX ||
+        job_id == 0U || job_id != g_job_id || length > OS_NET_RELAY_RING_MAX ||
         (length > 0U && !data)) return -1;
     for (i = 0U; i < length; i++) g_bulk_out[i] = data[i];
     g_bulk_out_length = length;
@@ -194,6 +194,18 @@ int net_relay_bulk_result(int32_t caller_pid, uint8_t* out, uint32_t capacity) {
 }
 
 void net_relay_note_denied(void) { g_stats.denied++; }
+
+/* Lot 155: relay ring counters (send staged, receive answered). */
+void net_relay_note_ring(int send, uint32_t bytes) {
+    if (send) { g_stats.ring_sends++; g_stats.ring_bytes_in += bytes; }
+    else { g_stats.ring_recvs++; g_stats.ring_bytes_out += bytes; }
+}
+
+/* Lot 155: bytes the worker stored for the DONE slot (0 when none). */
+uint32_t net_relay_bulk_pending(int32_t caller_pid) {
+    if (g_state != NET_RELAY_DONE || caller_pid <= 0 || caller_pid != g_owner || g_job_id == 0U) return 0U;
+    return g_bulk_out_length;
+}
 
 void net_relay_fill_status(os_net_relay_status_t* out, int32_t live_worker) {
     if (!out) return;
