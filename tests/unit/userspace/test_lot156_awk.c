@@ -344,6 +344,70 @@ static void test_io_vs_mawk(void) {
     }
 }
 
+/* Lot 156: cmd | getline, system() and close() of a command, through a
+ * fake runner that knows echo, seq N and exit N (the expected outputs
+ * are mawk 1.3.4's with /bin/sh running the same commands) */
+static int g_ncmd;
+static int num_of(const char *p) { int v = 0; while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0'); return v; }
+static int fake_cmd(const char *cmd, char *out, int cap) {
+    g_ncmd++;
+    if (!strncmp(cmd, "echo ", 5)) { snprintf(out, cap, "%s\n", cmd + 5); return 0; }
+    if (!strncmp(cmd, "seq ", 4)) {
+        int n = num_of(cmd + 4), i, len = 0;
+        out[0] = 0;
+        for (i = 1; i <= n && len < cap - 12; i++) len += snprintf(out + len, cap - len, "%d\n", i);
+        return 0;
+    }
+    if (!strncmp(cmd, "exit ", 5)) { out[0] = 0; return num_of(cmd + 5); }
+    snprintf(out, cap, "?\n");
+    return 127;
+}
+
+typedef struct { const char *prog, *want; } cmdcase_t;
+static const cmdcase_t k_cmds[] = {
+    { "BEGIN { \"echo a b c\" | getline; print $2, NF, NR }", "b 3 0\n" },
+    { "BEGIN { while ((\"seq 3\" | getline x) > 0) s += x; print s, NR }", "6 0\n" },
+    { "BEGIN { \"echo hi\" | getline v; close(\"echo hi\"); \"echo hi\" | getline w; print v w }", "hihi\n" },
+    { "BEGIN { r = system(\"echo inside\"); print \"rc\", r }", "inside\nrc 0\n" },
+    { "BEGIN { print close(\"exit 3\"); \"exit 3\" | getline; print close(\"exit 3\") }", "-1\n3\n" },
+    { "BEGIN { c = \"seq 2\"; c | getline a; c | getline b; print a + b, (c | getline z) }", "3 0\n" },
+    { "BEGIN { print system(\"exit 4\") }", "4\n" },
+    { "{ c = \"echo \" $1; c | getline u; print u, NR }", "l1 1\nl2 2\n" },
+    { "BEGIN { x = \"seq\"; (x \" 4\") | getline; print $0 }", "1\n" },
+};
+
+static void test_cmd_pipes_vs_mawk(void) {
+    unsigned k;
+    shawk_set_cmd(fake_cmd);
+    for (k = 0; k < sizeof(k_cmds) / sizeof(k_cmds[0]); k++) {
+        int rc = shawk_exec(k_cmds[k].prog, 0, "l1\nl2\n", 6, g_res, sizeof(g_res), &g_msg);
+        if (rc != 0 || strcmp(g_res, k_cmds[k].want)) printf("cmd %u: rc %d got [%s] %s\n", k, rc, g_res, g_msg ? g_msg : "");
+        TEST_ASSERT_EQUAL(0, rc);
+        TEST_ASSERT_EQUAL_STRING(k_cmds[k].want, g_res);
+    }
+    /* one run per command until close(): the runner is called once */
+    g_ncmd = 0;
+    TEST_ASSERT_EQUAL(0, shawk_exec("BEGIN { while ((\"seq 5\" | getline x) > 0) n++; print n }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("5\n", g_res);
+    TEST_ASSERT_EQUAL(1, g_ncmd);
+    /* bounds and errors */
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { system(\"\") }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("commande vide", g_msg);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { print \"x\" | \"cat\" }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("| : getline attendu (print | commande non disponible)", g_msg);
+    {
+        char prog[400];
+        int i, len = snprintf(prog, sizeof(prog), "BEGIN { system(\"echo ");
+        for (i = 0; i < 130; i++) prog[len++] = 'a';
+        snprintf(prog + len, sizeof(prog) - len, "\") }");
+        TEST_ASSERT_EQUAL(-1, shawk_exec(prog, 0, "", 0, g_res, sizeof(g_res), &g_msg));
+        TEST_ASSERT_EQUAL_STRING("commande trop longue", g_msg);
+    }
+    shawk_set_cmd(0);
+    TEST_ASSERT_EQUAL(-1, shawk_exec("BEGIN { \"echo x\" | getline }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("commandes externes non disponibles ici", g_msg);
+}
+
 static void test_io_bounds_and_errors(void) {
     const char *name, *data;
     int len, app, i;
@@ -548,6 +612,7 @@ int main(void) {
     RUN_TEST(test_builtin_errors);
     RUN_TEST(test_io_vs_mawk);
     RUN_TEST(test_io_bounds_and_errors);
+    RUN_TEST(test_cmd_pipes_vs_mawk);
     RUN_TEST(test_float_vs_mawk);
     RUN_TEST(test_float_extras);
     RUN_TEST(test_array_params_vs_mawk);

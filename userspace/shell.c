@@ -169,6 +169,9 @@ void handle_line(shell_context_t* ctx, char* input_buffer);
  * captured here instead of reaching the console. */
 static char *g_cap_buf;
 static int g_cap_n, g_cap_max;
+static int g_hist_off;   /* Lot 156: commands run by awk stay out of the history */
+static shell_context_t *g_awk_ctx;
+static int shell_awk_cmd(const char *cmd, char *out, int cap);
 
 void putc(char c) {
     if (g_cap_buf) {
@@ -7655,6 +7658,8 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         return 1;
     } else if (shawk_lookup(command) >= 0) {
         /* Lot 155: integer awk (shell_awk.c, regexes from shell_sed.c) */
+        g_awk_ctx = ctx;
+        shawk_set_cmd(shell_awk_cmd);
         ctx->last_rc = shawk_run(&shell_fs_io, ctx->current_dir, args, arg_count, print_string, shz_print_err);
         return 1;
     } else if (shmr_lookup(command) >= 0) {
@@ -7924,6 +7929,34 @@ static int shell_screen(int *w, int *h) {
     return 0;
 }
 
+/* Lot 156: the runner of awk's cmd | getline and system(): the command
+ * line goes through handle_line (the one shell code path, console and
+ * GUI terminal) with the shell's own printed text captured into out.
+ * The capture of an enclosing window run is saved and restored. Window
+ * commands (/...) are refused; awk inside awk is refused by shawk_run.
+ * Programs the command spawns print to the console, not into out. */
+static int shell_awk_cmd(const char *cmd, char *out, int cap) {
+    char line[MAX_COMMAND_LENGTH];
+    char *sv_buf = g_cap_buf;
+    int sv_n = g_cap_n, sv_max = g_cap_max, sv_rc, rc, i;
+    if (!g_awk_ctx || cap < 2) return -1;
+    while (*cmd == ' ') cmd++;
+    if (*cmd == '/') { strcpy(out, "awk: commande de fenetre refusee\n"); return 2; }
+    for (i = 0; cmd[i] && i < MAX_COMMAND_LENGTH - 1; i++) line[i] = cmd[i];
+    line[i] = 0;
+    sv_rc = g_awk_ctx->last_rc;
+    g_awk_ctx->last_rc = 0;
+    g_cap_buf = out; g_cap_n = 0; g_cap_max = cap;
+    g_hist_off++;
+    handle_line(g_awk_ctx, line);
+    g_hist_off--;
+    out[g_cap_n] = 0;
+    g_cap_buf = sv_buf; g_cap_n = sv_n; g_cap_max = sv_max;
+    rc = g_awk_ctx->last_rc;
+    g_awk_ctx->last_rc = sv_rc;
+    return rc;
+}
+
 void handle_line(shell_context_t* ctx, char* input_buffer) {
     char command[128];
     char args[MAX_ARGS][128];
@@ -7935,7 +7968,9 @@ void handle_line(shell_context_t* ctx, char* input_buffer) {
     }
     
     // Ne jamais conserver un bearer OpenAI dans l'historique du shell.
-    if (strncmp(input_buffer, "ai-credential ", 14U) == 0)
+    if (g_hist_off)
+        ;
+    else if (strncmp(input_buffer, "ai-credential ", 14U) == 0)
         add_to_history(ctx, "ai-credential [masque]");
     else
         add_to_history(ctx, input_buffer);

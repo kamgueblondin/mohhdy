@@ -63,7 +63,7 @@ enum {
     T_QUEST, T_COLON,
     T_LBRACK, T_RBRACK, T_IN, T_DELETE,  /* Lot 156: arrays */
     T_FUNCTION, T_RETURN,                /* Lot 156: user functions */
-    T_APPEND, T_GETLINE,                 /* Lot 156: >> and getline */
+    T_APPEND, T_GETLINE, T_PIPE,         /* Lot 156: >>, getline and cmd | getline */
     T_POW, T_POWA                        /* Lot 156: ^ ** and ^= **= */
 };
 
@@ -77,11 +77,11 @@ typedef struct {
 } lex_t;
 
 /* Lot 156: sprintf, sub, gsub, match and int join the POSIX built-ins */
-#define AK_NFUNCS 20
+#define AK_NFUNCS 21
 static const char *const g_funcs[AK_NFUNCS] = { "length", "substr", "index", "toupper", "tolower", "split",
                                                 "sprintf", "sub", "gsub", "match", "int",
                                                 "sin", "cos", "atan2", "exp", "log", "sqrt", "rand", "srand",
-                                                "close" };
+                                                "close", "system" };
 
 static void lex_next(lex_t *L) {
     const char *p = L->p;
@@ -177,6 +177,7 @@ static void lex_next(lex_t *L) {
             two = 0;
             switch (c) {
             case '{': t->t = T_LBRACE; break;
+            case '|': t->t = T_PIPE; break;
             case '}': t->t = T_RBRACE; break;
             case '(': t->t = T_LPAREN; break;
             case ')': t->t = T_RPAREN; L->prev_value = 1; break;
@@ -212,7 +213,7 @@ enum {
     N_PRINT, N_PRINTF, N_IF, N_WHILE, N_FOR, N_BLOCK, N_NEXT, N_EXIT, N_EXPR,
     N_ELEM, N_IN, N_FORIN, N_DELETE,  /* Lot 156: arrays */
     N_LOCAL, N_UCALL, N_RETURN,       /* Lot 156: user functions */
-    N_GETLINE                         /* Lot 156: a: target or -1, b: file or -1 */
+    N_GETLINE                         /* Lot 156: a: target or -1, b: file or -1, c: command or -1 */
 };
 
 #define NODES_MAX 1024
@@ -484,8 +485,8 @@ static int p_primary(int no_gt) {
             if (expect(T_RPAREN) < 0) return -1;
         }
         {
-            static const int lo[AK_NFUNCS] = { 0, 2, 2, 1, 1, 2, 1, 2, 2, 2, 1, 1, 1, 2, 1, 1, 1, 0, 0, 1 };
-            static const int hi[AK_NFUNCS] = { 1, 3, 2, 1, 1, 3, 16, 3, 3, 2, 1, 1, 1, 2, 1, 1, 1, 0, 1, 1 };
+            static const int lo[AK_NFUNCS] = { 0, 2, 2, 1, 1, 2, 1, 2, 2, 2, 1, 1, 1, 2, 1, 1, 1, 0, 0, 1, 1 };
+            static const int hi[AK_NFUNCS] = { 1, 3, 2, 1, 1, 3, 16, 3, 3, 2, 1, 1, 1, 2, 1, 1, 1, 0, 1, 1, 1 };
             if (nargs < lo[f] || nargs > hi[f]) { g_L.err = "nombre d'arguments invalide"; return -1; }
             if (f == 5 && g_cur_fn >= 0) {
                 /* Lot 156: split(s, p) on a parameter makes it an array parameter */
@@ -602,8 +603,29 @@ static int p_concat(int no_gt) {
     }
     return x;
 }
+/* Lot 156: cmd | getline [lvalue]. The command is the concatenation on
+ * the left (awk grammar: "echo " x | getline); print | cmd is not
+ * available, so a | not followed by getline is an error. */
+static int p_pipe_getline(int x, int no_gt) {
+    while (x >= 0 && TK == T_PIPE) {
+        int g;
+        lex_next(&g_L);
+        if (TK != T_GETLINE) { g_L.err = "| : getline attendu (print | commande non disponible)"; return -1; }
+        g = nnew(N_GETLINE); if (g < 0) return -1;
+        g_n[g].c = x;
+        lex_next(&g_L);
+        if (TK == T_NAME || TK == T_DOLLAR) {
+            int e = p_primary(no_gt);
+            if (e < 0) return -1;
+            if (!is_lvalue(e)) { g_L.err = "getline: variable attendue"; return -1; }
+            g_n[g].a = e;
+        }
+        x = g;
+    }
+    return x;
+}
 static int p_cmp(int no_gt) {
-    int x = p_concat(no_gt);
+    int x = p_pipe_getline(p_concat(no_gt), no_gt);
     while (x >= 0 && (TK == T_LT || TK == T_LE || (TK == T_GT && !no_gt) || TK == T_GE || TK == T_EQ || TK == T_NE)) {
         int op = TK, y;
         lex_next(&g_L);
@@ -1010,6 +1032,7 @@ static int g_nf;
 static char g_fsep;
 static long g_steps;
 static int close_name(const char *name);
+static int run_cmd(const char *cmd, char *buf, int cap);
 static uint32_t g_rand, g_seed;     /* Lot 156: rand() state and the srand() seed */
 static const char *conv_fmt(void) { return g_var[4].isnum ? "%.6g" : g_var[4].str; }
 static const char *out_fmt(void) { return g_var[5].isnum ? "%.6g" : g_var[5].str; }
@@ -1535,6 +1558,19 @@ static void eval(int x, val_t *out) {
             set_numf(out, x);
             break;
         }
+        if (f == 20) {
+            /* system(cmd): its output joins the awk output in order */
+            static char sbuf[SHAWK_PIPE_MAX + 1];
+            int rc;
+            eval(n->a, &a);
+            vstr(&a, s);
+            if (g_rerr) break;
+            rc = run_cmd(s, sbuf, (int)sizeof(sbuf));
+            if (g_rerr) break;
+            oput(sbuf);
+            set_num(out, rc);
+            break;
+        }
         if (f == 19) {
             /* close(name): 0 when name was open, -1 otherwise */
             eval(n->a, &a);
@@ -1639,6 +1675,44 @@ static int next_line(const char *buf, int n, int *pos, char *line, int max) {
     return 1;
 }
 
+/* Lot 156: cmd | getline and system(cmd) run a shell command through
+ * the runner the shell gives (shawk_set_cmd), output captured whole in
+ * a bounded buffer. One command is read at a time, as one file is. */
+static shawk_cmd_fn g_cmd;
+static char g_pc_name[SHAWK_CMD_MAX];
+static char g_pc[SHAWK_PIPE_MAX + 1];
+static int g_pc_len = -1, g_pc_pos, g_pc_rc;
+
+void shawk_set_cmd(shawk_cmd_fn fn) { g_cmd = fn; }
+
+/* runs cmd into buf (cap bytes); its exit status, or -1 with g_rerr */
+static int run_cmd(const char *cmd, char *buf, int cap) {
+    int rc;
+    if (!g_cmd) { g_rerr = "commandes externes non disponibles ici"; return -1; }
+    if (!cmd[0]) { g_rerr = "commande vide"; return -1; }
+    if (ak_strlen(cmd) >= SHAWK_CMD_MAX) { g_rerr = "commande trop longue"; return -1; }
+    buf[0] = 0;
+    rc = g_cmd(cmd, buf, cap);
+    buf[cap - 1] = 0;
+    return rc;
+}
+
+static int getline_cmd(int cx, char *line, int max) {
+    val_t v;
+    char cmd[VSTR];
+    eval(cx, &v);
+    vstr(&v, cmd);
+    if (g_rerr) return -1;
+    if (ak_strcmp(cmd, g_pc_name) || g_pc_len < 0) {
+        g_pc_rc = run_cmd(cmd, g_pc, (int)sizeof(g_pc));
+        if (g_rerr) return -1;
+        g_pc_len = ak_strlen(g_pc);
+        g_pc_pos = 0;
+        ak_copy(g_pc_name, cmd, SHAWK_CMD_MAX);
+    }
+    return next_line(g_pc, g_pc_len, &g_pc_pos, line, max);
+}
+
 static int getline_file(int fx, char *line, int max) {
     val_t v;
     char name[VSTR], path[FSOPS_PATH_MAX];
@@ -1659,7 +1733,8 @@ static int getline_file(int fx, char *line, int max) {
 static void eval_getline(const node_t *n, val_t *out) {
     char line[512];
     int r;
-    if (n->b >= 0) r = getline_file(n->b, line, (int)sizeof(line));
+    if (n->c >= 0) r = getline_cmd(n->c, line, (int)sizeof(line));
+    else if (n->b >= 0) r = getline_file(n->b, line, (int)sizeof(line));
     else r = next_line(g_inp, g_inn, &g_inpos, line, (int)sizeof(line));
     if (r == 1) {
         if (n->a >= 0) {
@@ -1672,7 +1747,7 @@ static void eval_getline(const node_t *n, val_t *out) {
             ak_copy(g_rec, line, (int)sizeof(g_rec));
             split_record();
         }
-        if (n->b < 0) set_num(&g_var[0], vint(&g_var[0]) + 1);     /* NR counts the main input */
+        if (n->b < 0 && n->c < 0) set_num(&g_var[0], vint(&g_var[0]) + 1);   /* NR counts the main input (mawk: not cmd | getline) */
     }
     set_num(out, r);
 }
@@ -1853,6 +1928,7 @@ int shawk_exec(const char *prog, char fs, const char *in, int n, char *out, int 
     *msg = 0;
     g_inp = in; g_inn = n; g_inpos = 0;
     g_gf_len = -1; g_gf_name[0] = 0;
+    g_pc_len = -1; g_pc_name[0] = 0;
     g_redir = -1;
     for (i = 0; i < SHAWK_FILES_MAX; i++) g_rf[i].used = 0;
     g_ob.p = out; g_ob.cap = cap; g_ob.len = 0; g_ob.over = 0;
@@ -1939,6 +2015,11 @@ static int flush_files(const fsops_io_t *io, const char *cwd, char *m, int mmax)
 static char g_close_msg[192];
 static int close_name(const char *name) {
     int i, r = -1;
+    if (g_pc_name[0] && !ak_strcmp(name, g_pc_name)) {
+        g_pc_name[0] = 0;
+        g_pc_len = -1;
+        r = g_pc_rc;                           /* the exit status of the command */
+    }
     if (g_gf_name[0] && !ak_strcmp(name, g_gf_name)) {
         g_gf_name[0] = 0;
         g_gf_len = -1;
@@ -1964,6 +2045,8 @@ int shawk_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc,
     char fs = 0, path[FSOPS_PATH_MAX], m[192];
     int i, prog = -1, file = -1, n, rc;
     const char *msg;
+    static int active;
+    if (active) { err("awk: awk dans une commande d'awk non disponible"); return 2; }
     for (i = 0; i < argc; i++) {
         if (args[i][0] == '-' && args[i][1] == 'F') {
             if (args[i][2]) fs = args[i][2];
@@ -1987,7 +2070,9 @@ int shawk_run(const fsops_io_t *io, const char *cwd, char args[][128], int argc,
         }
     } else n = 0;
     shawk_set_io(io, cwd);
+    active = 1;
     rc = shawk_exec(args[prog], fs, g_in, n, g_out, sizeof(g_out), &msg);
+    active = 0;
     shawk_set_io(0, "/");
     if (rc >= 0 && flush_files(io, cwd, m, (int)sizeof(m)) < 0) {
         out(g_out);

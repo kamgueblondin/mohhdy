@@ -103,6 +103,9 @@ def step_shell(mon, proc):
     out = lw.run(mon, proc, "awk '{ s += $2 } END { printf \"%.3f %g %s\", s / 7, 2 ^ 0.5, s / 8 }' /x156/t.txt",
                  "8.571", 120)
     need(out, ["8.571 1.41421 7.5"], "awk binary64 numbers and printf %f %g")
+    out = lw.run(mon, proc, "awk 'BEGIN { \"echo q1 q2\" | getline; print \"got \" $2; r = system(\"echo sys1\"); print \"rc \" r }'",
+                 "rc ", 120)
+    need(out, ["got q2", "sys1", "rc 0"], "awk cmd | getline and system() through the shell")
     out = lw.run(mon, proc, "printf '%.2f|%e|' 3.14159 1234.5", "3.14|", 60)
     need(out, ["3.14|1.234500e+03|"], "shell printf %f %e")
     out = lw.run(mon, proc, "printf '%s=%d|%s' Key 42 'a b'", "Key=", 60)

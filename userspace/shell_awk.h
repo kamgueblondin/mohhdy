@@ -43,6 +43,8 @@
 #define SHAWK_FILE_OUT 4096   /* bytes written to one output file in one run */
 #define SHAWK_FNAME_MAX 96
 #define SHAWK_GETLINE_MAX 8192 /* bytes of the file a getline < file reads */
+#define SHAWK_CMD_MAX 120     /* Lot 156: a command is shorter (values stop at 127 bytes, so a cut command is refused, never run) */
+#define SHAWK_PIPE_MAX 8192   /* bytes of the captured output of one command */
 
 typedef void (*shawk_out_fn)(const char *s);
 
@@ -64,5 +66,11 @@ int shawk_out_file(int i, const char **name, const char **data, int *len, int *a
  * then getline < file returns -1), and the directory names resolve
  * against. shawk_run sets them for its run. */
 void shawk_set_io(const fsops_io_t *io, const char *cwd);
+
+/* Lot 156: runs one shell command line, its printed output into out
+ * (cap bytes, NUL terminated, cut at cap - 1); returns its exit status.
+ * cmd | getline and system() use it; 0 (the default) makes them errors. */
+typedef int (*shawk_cmd_fn)(const char *cmd, char *out, int cap);
+void shawk_set_cmd(shawk_cmd_fn fn);
 
 #endif
