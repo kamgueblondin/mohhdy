@@ -8,6 +8,29 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
+## Lot 156 (JS atom collection, RequestInit integrity and redirect, 2x chrome of every window; base 29074b0, PR 315)
+
+- Atom collection (first gap of Lot 155): the JS intern table no longer
+  keeps every property name. The collector drops atoms nothing live
+  references, except the pinned built-in names. A full table collects
+  inside the run before an insertion fails. Host test
+  test_lot156_atoms.c (10 scenarios, default and stress/poison, checked
+  with node v24). In QEMU, /lot156/app.html makes 200000 distinct keys
+  with the table bounded (peak 7168 of 7168, about 206000 atoms
+  dropped). "web-js status" prints the atom counters.
+- fetch RequestInit: integrity is enforced (Subresource Integrity,
+  wf_jssri.c, test_lot156_sri.c), and so is redirect ('error'
+  TypeError, 'manual' opaqueredirect, 'follow' sets redirected).
+  Limit: the guest hook follows the redirect before the check. mode,
+  credentials, cache, referrer and keepalive stay simulated (kept, not
+  applied).
+- GUI: chat, status pane, explorer and full-screen browser pass the
+  shared chrome at 2x (q=8): maximize, resize, minimize, restore from
+  the dock and close.
+- make qemu-lot156, CI job lot156-atoms-chrome2x. US-031 partial,
+  phase3_complete=false. First gap for Lot 157: pass the redirect mode
+  to the page request hook. Details: docs/lot156_plan.md.
+
 ## Lot 155 (network relay ring, shell text and file tools; base 96a774f, PR 314)
 
 - **Relay ring (reel, teste en QEMU)** : un envoi reseau guest porte
