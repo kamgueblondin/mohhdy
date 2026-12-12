@@ -14,7 +14,7 @@
 #define MOHHDY_OSUI_PYTHON_FACADE 0
 #define MOHHDY_OSUI_LLM_KIND "stub_echo"
 #define MOHHDY_SHELL_PROMPT "MOHHDY>"
-#define MOHHDY_SHELL_COMMAND_COUNT 541
+#define MOHHDY_SHELL_COMMAND_COUNT 546
 
 static const char * const mohhdy_shell_commands[] = {
     "[",
@@ -108,6 +108,7 @@ static const char * const mohhdy_shell_commands[] = {
     "child-results-forget",
     "child-results-observe",
     "children",
+    "cksum",
     "clear",
     "cls",
     "cmp",
@@ -181,6 +182,7 @@ static const char * const mohhdy_shell_commands[] = {
     "env",
     "escalate",
     "exit",
+    "expand",
     "export",
     "expr",
     "factor",
@@ -241,6 +243,7 @@ static const char * const mohhdy_shell_commands[] = {
     "mcp-invoke",
     "mcp-list",
     "mcp-status",
+    "md5sum",
     "media-pause",
     "media-play",
     "media-status",
@@ -425,6 +428,7 @@ static const char * const mohhdy_shell_commands[] = {
     "session-ttl",
     "session-use",
     "settings",
+    "sha1sum",
     "sha256sum",
     "shutdown",
     "sort",
@@ -481,6 +485,7 @@ static const char * const mohhdy_shell_commands[] = {
     "ui-layout",
     "ui-scale",
     "unalias",
+    "unexpand",
     "uniq",
     "unzip",
     "uptime",

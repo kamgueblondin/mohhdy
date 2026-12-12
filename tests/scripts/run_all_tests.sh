@@ -239,6 +239,10 @@ run_test_body() {
         extra_src="$extra_src $BASE_DIR/userspace/shell_split.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
+    if [ "$(basename "$test_file")" = "test_lot156_sum.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_sum.c $BASE_DIR/userspace/fsops.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
     if [ "$(basename "$test_file")" = "test_lot156_awknum.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_awknum.c $BASE_DIR/userspace/wf_jsnum.c"
         cflags="$cflags -I$BASE_DIR/userspace"

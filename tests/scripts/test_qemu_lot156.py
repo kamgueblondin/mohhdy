@@ -100,6 +100,13 @@ def step_shell(mon, proc):
     out = lw.run(mon, proc, "awk 'BEGIN { while ((getline l < \"/x156/n.txt\") > 0) s = s l \"+\"; print s }'",
                  "Alpha+Beta+Gamma+", 120)
     need(out, ["Alpha+Beta+Gamma+"], "awk print > file then getline < file")
+    # Lot 156: checksums of the file awk wrote (expected: Python hashlib, GNU cksum)
+    out = lw.run(mon, proc, "md5sum /x156/n.txt", "n.txt", 60)
+    need(out, ["dacc7f5e49b08dfd8dc38e1ee3238723  /x156/n.txt"], "md5sum")
+    out = lw.run(mon, proc, "sha1sum /x156/n.txt", "n.txt", 60)
+    need(out, ["0409aaf964a5ce0aafaff775fefa3432a94b99ae"], "sha1sum")
+    out = lw.run(mon, proc, "cksum /x156/n.txt", "n.txt", 60)
+    need(out, ["482101174 17 /x156/n.txt"], "cksum")
     out = lw.run(mon, proc, "awk '{ s += $2 } END { printf \"%.3f %g %s\", s / 7, 2 ^ 0.5, s / 8 }' /x156/t.txt",
                  "8.571", 120)
     need(out, ["8.571 1.41421 7.5"], "awk binary64 numbers and printf %f %g")
