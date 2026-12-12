@@ -288,6 +288,18 @@ static const iocase_t k_io[] = {
     { "END { r = getline; print r, NR }",
       "a\nb\n", "0 2\n",
       {  0 }, {  0 } },
+    /* close(): write now, read back, start a > file again, reread a
+     * getline file, an unknown name, more files than slots */
+    { "BEGIN { print \"a\" > \"f.txt\"; close(\"f.txt\"); while ((getline l < \"f.txt\") > 0) print \"got \" l }",
+      "", "got a\n", { 0 }, { "f.txt", "a\n", 0 } },
+    { "BEGIN { print \"a\" > \"g.txt\"; close(\"g.txt\"); print \"b\" > \"g.txt\" }",
+      "", "", { 0 }, { "g.txt", "b\n", 0 } },
+    { "BEGIN { getline l < \"in2.txt\"; close(\"in2.txt\"); getline m < \"in2.txt\"; print l, m, close(\"nope\") }",
+      "", "x x -1\n", { "in2.txt", "x\ny\n", 0 }, { 0 } },
+    { "BEGIN { for (i = 1; i <= 6; i++) { f = \"o\" i; print i * 2 > f; close(f) } }",
+      "", "", { 0 }, { "o6", "12\n", "o1", "2\n", 0 } },
+    { "{ print > \"h.txt\" } END { close(\"h.txt\"); while ((getline l < \"h.txt\") > 0) n++; print n }",
+      "x\ny\n", "2\n", { 0 }, { "h.txt", "x\ny\n", 0 } },
 };
 
 static char g_run_out[8192];
@@ -336,6 +348,9 @@ static void test_io_bounds_and_errors(void) {
     const char *name, *data;
     int len, app, i;
     char prog[120];
+    /* without file operations an output file cannot be closed */
+    TEST_ASSERT_EQUAL(0, shawk_exec("BEGIN { print \"x\" > \"f9\"; print close(\"f9\") }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
+    TEST_ASSERT_EQUAL_STRING("-1\n", g_res);
     /* shawk_exec alone keeps the files */
     TEST_ASSERT_EQUAL(0, shawk_exec("BEGIN { print \"x\" > \"f1\"; print \"y\" >> \"f2\" }", 0, "", 0, g_res, sizeof(g_res), &g_msg));
     TEST_ASSERT_EQUAL(1, shawk_out_file(0, &name, &data, &len, &app));

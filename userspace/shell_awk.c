@@ -77,10 +77,11 @@ typedef struct {
 } lex_t;
 
 /* Lot 156: sprintf, sub, gsub, match and int join the POSIX built-ins */
-#define AK_NFUNCS 19
+#define AK_NFUNCS 20
 static const char *const g_funcs[AK_NFUNCS] = { "length", "substr", "index", "toupper", "tolower", "split",
                                                 "sprintf", "sub", "gsub", "match", "int",
-                                                "sin", "cos", "atan2", "exp", "log", "sqrt", "rand", "srand" };
+                                                "sin", "cos", "atan2", "exp", "log", "sqrt", "rand", "srand",
+                                                "close" };
 
 static void lex_next(lex_t *L) {
     const char *p = L->p;
@@ -483,8 +484,8 @@ static int p_primary(int no_gt) {
             if (expect(T_RPAREN) < 0) return -1;
         }
         {
-            static const int lo[AK_NFUNCS] = { 0, 2, 2, 1, 1, 2, 1, 2, 2, 2, 1, 1, 1, 2, 1, 1, 1, 0, 0 };
-            static const int hi[AK_NFUNCS] = { 1, 3, 2, 1, 1, 3, 16, 3, 3, 2, 1, 1, 1, 2, 1, 1, 1, 0, 1 };
+            static const int lo[AK_NFUNCS] = { 0, 2, 2, 1, 1, 2, 1, 2, 2, 2, 1, 1, 1, 2, 1, 1, 1, 0, 0, 1 };
+            static const int hi[AK_NFUNCS] = { 1, 3, 2, 1, 1, 3, 16, 3, 3, 2, 1, 1, 1, 2, 1, 1, 1, 0, 1, 1 };
             if (nargs < lo[f] || nargs > hi[f]) { g_L.err = "nombre d'arguments invalide"; return -1; }
             if (f == 5 && g_cur_fn >= 0) {
                 /* Lot 156: split(s, p) on a parameter makes it an array parameter */
@@ -1008,6 +1009,7 @@ static int g_fs_at[FIELDS_MAX + 1], g_fs_len[FIELDS_MAX + 1];
 static int g_nf;
 static char g_fsep;
 static long g_steps;
+static int close_name(const char *name);
 static uint32_t g_rand, g_seed;     /* Lot 156: rand() state and the srand() seed */
 static const char *conv_fmt(void) { return g_var[4].isnum ? "%.6g" : g_var[4].str; }
 static const char *out_fmt(void) { return g_var[5].isnum ? "%.6g" : g_var[5].str; }
@@ -1533,6 +1535,13 @@ static void eval(int x, val_t *out) {
             set_numf(out, x);
             break;
         }
+        if (f == 19) {
+            /* close(name): 0 when name was open, -1 otherwise */
+            eval(n->a, &a);
+            vstr(&a, s);
+            set_num(out, close_name(s));
+            break;
+        }
         if (f == 17) {
             /* rand(): [0, 1) from a 31-bit LCG; deterministic for a seed */
             g_rand = (g_rand * 1103515245U + 12345U) & 0x7FFFFFFFU;
@@ -1889,33 +1898,64 @@ int shawk_out_file(int i, const char **name, const char **data, int *len, int *a
 static char g_in[FSOPS_FILE_MAX + 1];
 static char g_app[FSOPS_FILE_MAX + 1];
 
-/* Lot 156: writes the output files of the run; 0, or -1 with m set */
-static int flush_files(const fsops_io_t *io, const char *cwd, char *m, int mmax) {
-    int i;
-    for (i = 0; i < SHAWK_FILES_MAX; i++) {
-        char path[FSOPS_PATH_MAX];
-        int rc;
-        if (!g_rf[i].used) continue;
-        fsops_resolve(cwd, g_rf[i].name, path, FSOPS_PATH_MAX);
-        if (g_rf[i].append) {
-            int old = fsops_read(io, path, g_app, FSOPS_FILE_MAX);
-            int k;
-            if (old < 0) old = 0;
-            if (old + g_rf[i].len > FSOPS_FILE_MAX) {
-                ak_copy(m, "awk: fichier trop grand pour >> : ", mmax);
-                ak_copy(m + ak_strlen(m), g_rf[i].name, mmax - ak_strlen(m));
-                return -1;
-            }
-            for (k = 0; k < g_rf[i].len; k++) g_app[old + k] = g_rf[i].buf[k];
-            rc = fsops_write(io, path, g_app, old + g_rf[i].len);
-        } else rc = fsops_write(io, path, g_rf[i].buf, g_rf[i].len);
-        if (rc < 0) {
-            ak_copy(m, "awk: ecriture impossible: ", mmax);
+/* Lot 156: writes output file i; 0, or -1 with m set */
+static int flush_one(const fsops_io_t *io, const char *cwd, int i, char *m, int mmax) {
+    char path[FSOPS_PATH_MAX];
+    int rc;
+    fsops_resolve(cwd, g_rf[i].name, path, FSOPS_PATH_MAX);
+    if (g_rf[i].append) {
+        int old = fsops_read(io, path, g_app, FSOPS_FILE_MAX);
+        int k;
+        if (old < 0) old = 0;
+        if (old + g_rf[i].len > FSOPS_FILE_MAX) {
+            ak_copy(m, "awk: fichier trop grand pour >> : ", mmax);
             ak_copy(m + ak_strlen(m), g_rf[i].name, mmax - ak_strlen(m));
             return -1;
         }
+        for (k = 0; k < g_rf[i].len; k++) g_app[old + k] = g_rf[i].buf[k];
+        rc = fsops_write(io, path, g_app, old + g_rf[i].len);
+    } else rc = fsops_write(io, path, g_rf[i].buf, g_rf[i].len);
+    if (rc < 0) {
+        ak_copy(m, "awk: ecriture impossible: ", mmax);
+        ak_copy(m + ak_strlen(m), g_rf[i].name, mmax - ak_strlen(m));
+        return -1;
     }
     return 0;
+}
+
+/* Lot 156: writes the output files of the run; 0, or -1 with m set */
+static int flush_files(const fsops_io_t *io, const char *cwd, char *m, int mmax) {
+    int i;
+    for (i = 0; i < SHAWK_FILES_MAX; i++)
+        if (g_rf[i].used && flush_one(io, cwd, i, m, mmax) < 0) return -1;
+    return 0;
+}
+
+/* Lot 156: close(name). An output file is written now (later output to
+ * the same name with > starts it again, as in mawk) and its slot is
+ * freed; the getline file is forgotten, so the next getline < name
+ * reads it again from the start. Without file operations (shawk_exec
+ * alone) an output file cannot be closed: -1, the slot stays. */
+static char g_close_msg[192];
+static int close_name(const char *name) {
+    int i, r = -1;
+    if (g_gf_name[0] && !ak_strcmp(name, g_gf_name)) {
+        g_gf_name[0] = 0;
+        g_gf_len = -1;
+        r = 0;
+    }
+    for (i = 0; i < SHAWK_FILES_MAX; i++) {
+        if (!g_rf[i].used || ak_strcmp(g_rf[i].name, name)) continue;
+        if (!g_io) return -1;
+        if (flush_one(g_io, g_cwd, i, g_close_msg, (int)sizeof(g_close_msg)) < 0) {
+            g_rerr = g_close_msg + 5;          /* without the "awk: " prefix */
+            return -1;
+        }
+        g_rf[i].used = 0;
+        if (g_redir == i) g_redir = -1;
+        r = 0;
+    }
+    return r;
 }
 static char g_out[SHAWK_OUT_MAX];
 
