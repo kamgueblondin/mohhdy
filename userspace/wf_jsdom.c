@@ -3721,6 +3721,15 @@ static void dom_gc_roots(js_vm_t *vm, void *ctx) {
 
 /* a collection when the realm is idle (no script on the stack, no
  * reference in a C local of the caller) */
+static void page_atoms(js_vm_t *vm, wf_jspage_stats_t *st) {
+    js_atom_stats_t as;
+    js_atom_stats(vm, &as);
+    st->atoms = as.count;
+    st->atoms_peak = as.peak;
+    st->atoms_limit = as.limit;
+    st->atoms_swept = as.swept_total;
+}
+
 static void page_idle(js_vm_t *vm) {
     js_gc_idle(vm);
     if (g_rt.st) {
@@ -3728,6 +3737,7 @@ static void page_idle(js_vm_t *vm) {
         js_gc_stats(vm, &gs);
         g_rt.st->gc_runs = gs.runs;
         g_rt.st->gc_freed = gs.freed_total;
+        page_atoms(vm, g_rt.st);
     }
 }
 
@@ -4161,6 +4171,7 @@ static int emit_page(js_vm_t *vm, char *out, int out_max, wf_jspage_stats_t *st)
     if (g_trunc) st->truncated = 1;
     st->mem = js_mem_used(vm);
     st->mem_free = js_mem_free(vm);
+    page_atoms(vm, st);
     return o.n;
 }
 

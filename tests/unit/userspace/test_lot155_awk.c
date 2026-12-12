@@ -39,7 +39,8 @@ static void test_begin_end_and_vars(void) {
     AWK_EQ("7\n", "BEGIN { x = 3; x *= 2; x++; print x }", "");
     AWK_EQ("1 2\n", "BEGIN { a = 1; b = a++; print b, a }", "");
     AWK_EQ("2 2\n", "BEGIN { a = 1; b = ++a; print b, a }", "");
-    AWK_EQ("-1 1 2\n", "BEGIN { print -7 % 3 * 1, 7 % 3, 7 / 3 }", "");
+    /* Lot 156: numbers are binary64, 7 / 3 is 2.33333 (mawk 1.3.4 gives the same line) */
+    AWK_EQ("-1 1 2.33333\n", "BEGIN { print -7 % 3 * 1, 7 % 3, 7 / 3 }", "");
     AWK_EQ("ab12\n", "BEGIN { x = \"ab\" 1 2; print x }", "");
     AWK_EQ("yes\n", "BEGIN { print (2 < 10) ? \"yes\" : \"no\" }", "");
     AWK_EQ("1\n", "BEGIN { print \"10\" < \"9\" }", "");   /* string constants compare as strings, as POSIX awk */
@@ -73,11 +74,14 @@ static void test_errors(void) {
     AWK_ERR("} manquant", "{ print");
     AWK_ERR("chaine non terminee", "{ print \"abc }");
     AWK_ERR("division par zero", "{ print 1 / 0 }");
-    AWK_ERR("depassement 32 bits", "BEGIN { print 2147483647 + 1 }");
+    /* Lot 156: no 32-bit overflow any more (binary64, as mawk) */
+    AWK_EQ("2147483648\n", "BEGIN { print 2147483647 + 1 }", "");
     AWK_ERR("BEGIN et END demandent une action", "BEGIN");
     AWK_ERR("nombre d'arguments invalide", "{ print substr(\"a\") }");
     AWK_ERR("programme trop long a executer (borne de pas)", "BEGIN { while (1) x++ }");
-    AWK_ERR("redirection non disponible", "{ print $1 > \"f\" }");
+    /* Lot 156: print > file is supported now (test_lot156_awk.c checks it
+     * against mawk); its error path stays checked here */
+    AWK_ERR("redirection vers un nom vide", "{ print $1 > \"\" }");
     AWK_ERR("expression reguliere invalide", "$0 ~ \"(\" { print }");
 }
 

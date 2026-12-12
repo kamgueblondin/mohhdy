@@ -26,6 +26,27 @@ PKI = os.path.join(ROOT, "build", "lot67", "pki")
 FETCH_TIMEOUT = float(os.environ.get("LOT67_FETCH_TIMEOUT", "120"))
 ALIASES = {" ": "spc", "-": "minus", ".": "dot", "/": "slash", "=": "equal", ":": "shift-semicolon",
            "_": "shift-minus", "?": "shift-slash", "&": "shift-7"}
+# Lot 156: every printable US QWERTY symbol the guest keyboard maps
+# (kernel/keyboard.c base_map / shift_map), so tests can type awk
+# programs, printf formats and sed -E: before, a capital letter was sent
+# as its lower-case key and these symbols were sent as unknown key names.
+SYMBOLS = {"(": "shift-9", ")": "shift-0", "[": "bracket_left", "]": "bracket_right", ",": "comma",
+           "'": "apostrophe", ">": "shift-dot", "<": "shift-comma", "+": "shift-equal", "!": "shift-1",
+           "\\": "backslash", "*": "shift-8", "{": "shift-bracket_left", "}": "shift-bracket_right",
+           "%": "shift-5", "$": "shift-4", "#": "shift-3", "@": "shift-2", "^": "shift-6",
+           "|": "shift-backslash", "~": "shift-grave_accent", '"': "shift-apostrophe", ";": "semicolon",
+           "`": "grave_accent"}
+for _k, _v in SYMBOLS.items():
+    ALIASES.setdefault(_k, _v)
+
+
+def key_name(ch):
+    """The QEMU sendkey name for one printable character."""
+    if ch in ALIASES:
+        return ALIASES[ch]
+    if "A" <= ch <= "Z":
+        return "shift-" + ch.lower()
+    return ch.lower()
 SHOTS = os.environ.get("LOT69_SHOTS", os.path.join(g.LOG_DIR, "lot69-shots"))
 
 
@@ -49,16 +70,16 @@ def type_line(mon, proc, text, mode="gets"):
         count = 0
         for _ in range(g.KEY_CHAR_RETRIES):
             start = len(g.log_text())
-            g.send_key(mon, ALIASES.get(ch, ch.lower()))
+            g.send_key(mon, key_name(ch))
             deadline = time.monotonic() + g.KEY_ECHO_TIMEOUT
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     raise RuntimeError("QEMU stopped")
                 time.sleep(g.KEY_DELAY)
-                count = g.key_echo_count(g.log_text()[start:], ch.lower(), mode)
+                count = g.key_echo_count(g.log_text()[start:], ch, mode)
                 if count:
                     time.sleep(g.KEY_DUPLICATE_SETTLE_DELAY)
-                    count = g.key_echo_count(g.log_text()[start:], ch.lower(), mode)
+                    count = g.key_echo_count(g.log_text()[start:], ch, mode)
                     break
             if count:
                 break

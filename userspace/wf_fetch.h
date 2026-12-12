@@ -24,7 +24,9 @@ typedef struct {
     void (*log)(void* net, const char* line);              /* optional progress lines */
     const wf_trust_t* trust;
     const char* now;          /* YYYYMMDDHHMMSS or 0 (clock not trusted) */
-    int max_redirects;        /* clamped to WF_FETCH_MAX_REDIRECTS */
+    int max_redirects;        /* clamped to WF_FETCH_MAX_REDIRECTS; Lot 156:
+                               * WF_FETCH_REDIRECT_STOP = the first 3xx is the
+                               * answer, its target is never asked for */
     wf_cookie_jar_t* jar;     /* Lot 71: 0 = no cookies; else sent and stored on every hop */
     int keepalive;            /* Lot 72: 1 = HTTP keep-alive, the last connection (TLS session
                                * included) is kept and reused for the same scheme/host/port */
@@ -72,6 +74,7 @@ int wf_fetch_offline(void);
  * repeat the POST. extra: 0 or header lines each ending with CRLF (an
  * API key header for a configured search API); they are sent to the
  * first host only, never after a redirect to another host. */
+#define WF_FETCH_REDIRECT_STOP (-1)
 typedef struct {
     const char* method;       /* 0 = "GET" */
     const char* body;

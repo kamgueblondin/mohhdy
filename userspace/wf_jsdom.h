@@ -78,6 +78,10 @@ typedef struct {
     uint32_t gc_runs;   /* Lot 115: arena collections of the realm so far */
     uint32_t gc_freed;  /* bytes they gave back */
     uint32_t mem_free;  /* arena bytes free after the run (free lists and the top) */
+    uint32_t atoms;     /* Lot 156: atoms in the intern table after the run */
+    uint32_t atoms_peak;    /* the most at once */
+    uint32_t atoms_limit;   /* the bound (JS_ITAB_LIMIT) */
+    uint32_t atoms_swept;   /* atoms the collector dropped */
 } wf_jspage_stats_t;
 
 /* run the inline scripts of html[0..n) against its DOM; the page as
@@ -106,7 +110,17 @@ typedef struct {
     int truncated;
     char ctype_out[96];
     char final_url[512];
+    /* Lot 156: the request's redirect mode (set by the caller, kept by
+     * wf_jsdom_request). FOLLOW: the hook follows 3xx as before. MANUAL /
+     * ERROR: the hook stops at the first 3xx and answers it (status 3xx,
+     * final_url the request's URL); the target is never fetched. */
+    int redirect;
 } wf_jsreq_t;
+#define WF_JSREQ_FOLLOW 0
+#define WF_JSREQ_MANUAL 1
+#define WF_JSREQ_ERROR  2
+/* 1 when status is a redirect a stopped hook answers (301 302 303 307 308) */
+#define WF_JSREQ_IS_REDIRECT(s) ((s) == 301 || (s) == 302 || (s) == 303 || (s) == 307 || (s) == 308)
 typedef int (*wf_jsfetch_fn)(void *ctx, wf_jsreq_t *r);
 void wf_jspage_set_fetch(wf_jsfetch_fn fn, void *ctx);
 

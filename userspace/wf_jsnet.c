@@ -3,6 +3,7 @@
  * wf_jsnet.h for the bounds and what is not there). */
 #include "wf_jsnet.h"
 #include "wf_jsapi.h"
+#include "wf_jssri.h"
 
 static uint32_t g_p_headers, g_p_response, g_p_xhr, g_settle, g_p_request, g_fetch_sent, g_fetch_fail, g_up_done, g_up_fail;
 
@@ -485,8 +486,13 @@ static jv response_ctor(js_vm_t *vm, jv thisv, jv *argv, int argc, uint32_t magi
  * The fields live in a hidden array "__rq"; the getters are on the
  * prototype as in node. The body is kept as a Response body is ("__b",
  * "__s", "__u", "__nb", "__bp"), so the body methods are shared.
- * Simulated: mode, credentials, cache, redirect, referrer, integrity and
- * keepalive are kept and shown, the guest's network hook ignores them. */
+ * Lot 156: integrity is enforced (Subresource Integrity on the body,
+ * wf_jssri.c) and so is redirect ('error' fails, 'manual' gives an
+ * opaque-redirect response, 'follow' sets Response.redirected); the check
+ * runs on the answer, after the guest's hook followed the redirect.
+ * Simulated: mode, credentials, cache, referrer and keepalive are kept and
+ * shown, the guest's network hook ignores them (fetch is same-origin only
+ * and sends no cookie). */
 
 enum { RQ_METHOD, RQ_URL, RQ_HEADERS, RQ_SIGNAL, RQ_MODE, RQ_CRED, RQ_CACHE, RQ_REDIRECT, RQ_REFERRER, RQ_RPOLICY,
        RQ_INTEGRITY, RQ_KEEPALIVE, RQ_NFIELDS };
@@ -900,7 +906,12 @@ typedef struct {
     char url[512];
     char ctype[96];
     const char *msg;
+    int redirected;     /* Lot 156: the final URL is not the one asked for */
 } net_ans_t;
+
+/* Lot 156: the redirect mode of the fetch() being sent (WF_JSREQ_*); 0 for
+ * every other caller of net_do (XMLHttpRequest, sendBeacon...) */
+static int g_net_redirect = WF_JSREQ_FOLLOW;
 
 static void net_do(js_vm_t *vm, const char *what, jv urlv, const char *method, jv bodyv, uint32_t ctype, net_ans_t *a) {
     static char href[1024], abs[1100], ct[96];
@@ -912,6 +923,7 @@ static void net_do(js_vm_t *vm, const char *what, jv urlv, const char *method, j
     a->status = 0;
     a->body = vm->s_empty;
     a->url[0] = 0;
+    a->redirected = 0;
     a->ctype[0] = 0;
     a->msg = "network error";
     if (vm->ctl) return;
@@ -971,6 +983,7 @@ static void net_do(js_vm_t *vm, const char *what, jv urlv, const char *method, j
             r.ctype = ct[0] ? ct : 0;
         }
         r.out_max = WF_DOM_NET_BYTES;
+        r.redirect = g_net_redirect;             /* Lot 156: fetch()'s redirect mode */
         if (wf_jsdom_request(&r) != 0) a->msg = "network error";
         else if (r.truncated) a->msg = "answer over the 256 KiB bound";
         else {
@@ -979,6 +992,12 @@ static void net_do(js_vm_t *vm, const char *what, jv urlv, const char *method, j
             a->body = js_str_new(vm, r.out, r.len);
             for (i = 0; r.final_url[i] && i < (int)sizeof(a->url) - 1; i++) a->url[i] = r.final_url[i];
             a->url[i] = 0;
+            if (a->url[0]) {
+                for (i = 0; a->url[i] && a->url[i] == abs[i]; i++) {}
+                a->redirected = a->url[i] != abs[i];
+            }
+            /* Lot 156: a stopped hook answers the 3xx itself */
+            if (r.redirect != WF_JSREQ_FOLLOW && WF_JSREQ_IS_REDIRECT(r.status)) a->redirected = 1;
             for (i = 0; r.ctype_out[i] && i < (int)sizeof(a->ctype) - 1; i++) a->ctype[i] = r.ctype_out[i];
             a->ctype[i] = 0;
             return;
@@ -1047,12 +1066,43 @@ static uint32_t request_ctype(js_vm_t *vm, jv req) {
     return t.t == JT_STR ? t.a : vm->s_empty;
 }
 
+/* Lot 156: RequestInit.redirect: 0 follow, 1 manual, 2 error */
+static int request_redirect_mode(js_vm_t *vm, jv req) {
+    jv v = rq_get(vm, req, RQ_REDIRECT);
+    if (v.t != JT_STR) return 0;
+    if (str_is(vm, v.a, "manual")) return 1;
+    if (str_is(vm, v.a, "error")) return 2;
+    return 0;
+}
+
+/* Lot 156: RequestInit.integrity (Subresource Integrity, wf_jssri.c):
+ * 0 when the body does not match (logged) */
+static int request_integrity_ok(js_vm_t *vm, jv req, uint32_t body, const char *url) {
+    jv v = rq_get(vm, req, RQ_INTEGRITY);
+    js_str_t *m, *b;
+    int alg = 0, rc;
+    if (v.t != JT_STR || !JSTR(vm, v.a)->len) return 1;
+    m = JSTR(vm, v.a);
+    b = body ? JSTR(vm, body) : 0;
+    rc = js_sri_check(m->s, (int)m->len, b ? (const uint8_t *)b->s : (const uint8_t *)"", b ? b->len : 0u, &alg);
+    if (rc != JS_SRI_FAIL) return 1;
+    nlog(vm, "warn: fetch: integrity mismatch (");
+    nlog(vm, js_sri_alg_name(alg));
+    nlog(vm, "): ");
+    nlog(vm, url);
+    nlog(vm, "\n");
+    return 0;
+}
+
 /* the request goes out (a body read to its end, or none) and its answer
  * settles p in a task */
 static void fetch_send(js_vm_t *vm, uint32_t p, jv req, jv body) {
     net_ans_t a;
     uint32_t m = rq_get(vm, req, RQ_METHOD).a;
+    g_net_redirect = request_redirect_mode(vm, req);
+    if (vm->ctl) g_net_redirect = WF_JSREQ_FOLLOW;
     net_do(vm, "fetch", rq_get(vm, req, RQ_URL), str_is(vm, m, "POST") ? "POST" : "GET", body, request_ctype(vm, req), &a);
+    g_net_redirect = WF_JSREQ_FOLLOW;
     if (vm->ctl) {
         jv e = vm->exc;
         vm->ctl = CTL_NONE;
@@ -1062,8 +1112,35 @@ static void fetch_send(js_vm_t *vm, uint32_t p, jv req, jv body) {
     }
     if (!a.ok) settle_later(vm, p, type_error(vm, "Failed to fetch"), 1, rq_get(vm, req, RQ_SIGNAL));
     else {
-        uint32_t r = response_new(vm, a.status, a.body, a.url, a.ctype, 0);
+        uint32_t r;
+        int mode = request_redirect_mode(vm, req);
+        if (a.redirected && mode == 2) {
+            /* redirect: 'error': a redirect is a network error */
+            nlog(vm, "warn: fetch: redirect refused (redirect: 'error'): ");
+            nlog(vm, a.url);
+            nlog(vm, "\n");
+            settle_later(vm, p, type_error(vm, "Failed to fetch"), 1, rq_get(vm, req, RQ_SIGNAL));
+            return;
+        }
+        if (a.redirected && mode == 1) {
+            /* redirect: 'manual': an opaque-redirect filtered response
+             * (status 0, no headers, null body, the request's URL) */
+            r = response_new(vm, 0, 0, 0, 0, 0);
+            if (!r) return;
+            js_define_c(vm, r, "type", jv_str(js_str_c(vm, "opaqueredirect")), P_DEFAULT);
+            js_define_c(vm, r, "url", rq_get(vm, req, RQ_URL), P_DEFAULT);
+            js_define_c(vm, r, "statusText", jv_str(vm->s_empty), P_DEFAULT);
+            hidden_set(vm, r, "__nb", jv_bool(1));
+            settle_later(vm, p, jv_obj(r), 0, rq_get(vm, req, RQ_SIGNAL));
+            return;
+        }
+        if (!request_integrity_ok(vm, req, a.body, a.url)) {
+            settle_later(vm, p, type_error(vm, "Failed to fetch"), 1, rq_get(vm, req, RQ_SIGNAL));
+            return;
+        }
+        r = response_new(vm, a.status, a.body, a.url, a.ctype, 0);
         if (!r) return;
+        if (a.redirected) js_define_c(vm, r, "redirected", jv_bool(1), P_DEFAULT);
         settle_later(vm, p, jv_obj(r), 0, rq_get(vm, req, RQ_SIGNAL));
     }
 }

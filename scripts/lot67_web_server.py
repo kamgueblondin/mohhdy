@@ -1461,6 +1461,29 @@ class H(http.server.BaseHTTPRequestHandler):
             with open(os.path.join(_ROOT, "tests", "fixtures", "lot153", "app.html"), "rb") as fh:
                 self._send(200, fh.read(), "text/html; charset=utf-8")
             return True
+        if p == "/lot156/app.html":
+            # Lot 156: 200 000 distinct property names with a bounded intern
+            # table (tests/fixtures/lot156/app.html, tests/scripts/test_qemu_lot156.py)
+            with open(os.path.join(_ROOT, "tests", "fixtures", "lot156", "app.html"), "rb") as fh:
+                self._send(200, fh.read(), "text/html; charset=utf-8")
+            return True
+        if p in ("/lot156/te.txt", "/lot156/tm.txt"):
+            self._send(200, b"target", "text/plain")
+            return True
+        if p == "/lot156/sri.txt":
+            # Lot 156: the body the page checks with fetch(..., {integrity})
+            self._send(200, b"alert(1);", "text/plain")
+            return True
+        if p in ("/lot156/r302", "/lot156/r302e", "/lot156/r302m"):
+            # Lot 156: a redirect for fetch(..., {redirect: 'error' / 'manual' / 'follow'});
+            # r302e and r302m point at targets nothing else asks for, so the
+            # log proves a 'error' / 'manual' fetch never fetched its target
+            self.send_response(302)
+            self.send_header("Location", {"/lot156/r302": "/lot156/sri.txt", "/lot156/r302e": "/lot156/te.txt",
+                                          "/lot156/r302m": "/lot156/tm.txt"}[p])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
         if p == "/lot155/app.html":
             # Lot 155: relay ring (3 MiB upload, 240 KiB download), see
             # tests/fixtures/lot155/app.html and tests/scripts/test_qemu_lot155.py

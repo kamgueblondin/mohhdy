@@ -361,7 +361,11 @@ static int js_fetch_hook(void *ctx, wf_jsreq_t *r) {
     q.body_len = r->body ? r->body_len : 0;
     q.ctype = r->ctype;
     q.extra = 0;
-    if (wf_guest_fetch_ex(r->url, &q, (uint8_t *)r->out, r->out_max, &jres, 0) != 0) return -1;
+    /* Lot 156: redirect 'manual' / 'error' stop at the first 3xx */
+    wf_guest_set_redirect_stop(r->redirect != WF_JSREQ_FOLLOW);
+    i = wf_guest_fetch_ex(r->url, &q, (uint8_t *)r->out, r->out_max, &jres, 0);
+    wf_guest_set_redirect_stop(0);
+    if (i != 0) return -1;
     r->status = jres.status;
     r->len = jres.body_len;
     r->truncated = jres.truncated;

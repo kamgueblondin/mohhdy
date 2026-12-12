@@ -8,6 +8,53 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
+## Lot 156 (JS atom collection, RequestInit integrity and redirect, 2x chrome of every window; base 29074b0, PR 315)
+
+- Atom collection (first gap of Lot 155): the JS intern table no longer
+  keeps every property name. The collector drops atoms nothing live
+  references, except the pinned built-in names. A full table collects
+  inside the run before an insertion fails. Host test
+  test_lot156_atoms.c (10 scenarios, default and stress/poison, checked
+  with node v24). In QEMU, /lot156/app.html makes 200000 distinct keys
+  with the table bounded (peak 7168 of 7168, about 206000 atoms
+  dropped). "web-js status" prints the atom counters.
+- fetch RequestInit: integrity is enforced (Subresource Integrity,
+  wf_jssri.c, test_lot156_sri.c), and so is redirect ('error'
+  TypeError, 'manual' opaqueredirect, 'follow' sets redirected).
+  The redirect mode reaches the network hook: 'manual' and 'error'
+  stop at the first 3xx and never fetch the target (test_lot156_redir.c,
+  QEMU server log). mode, credentials, cache, referrer and keepalive
+  stay simulated (kept, not applied).
+- QEMU key injection and shell quoting: the harness types capitals and
+  symbols with shift, and the text tools (awk, sed, printf, tr, cut...)
+  take POSIX quoting (test_lot156_quote.c, word lists from bash). awk,
+  printf and sed -E run typed in QEMU.
+- Shell awk: associative arrays (a[k], SUBSEP, in, for-in, delete,
+  split; 256 elements) and user functions (recursion, locals, return;
+  16 functions, depth 32). Host test test_lot156_awk.c is checked
+  against mawk. Also sub, gsub, match, sprintf, int, getline [var]
+  [< file], print > / >> file (4 files of 4 KiB per run), binary64
+  numbers (soft-float) with exact printf %f %e %g (shell_awknum.c,
+  checked against glibc), sin cos atan2 exp log sqrt rand srand, array
+  parameters, length(array), close(), cmd | getline and system()
+  through the shared shell path. The shell printf gains %f %e %g. New
+  tools md5sum, sha1sum, sha512sum, sha384sum, b2sum, cksum, expand, unexpand,
+  base32 (shell_sum.c, checked against coreutils).
+- Shell pipelines (cmd1 | cmd2, 8 stages, 16 KiB per stage, /dev/stdin),
+  tee, awk print | cmd, and bc (shell_bc.c: 200 digits, POSIX scale
+  rules, if / while / for, functions, arrays, ibase / obase, and bc -l
+  with s c a l e j). bc is checked against GNU bc 1.07.1 (all rows
+  equal; at scale 1 to 5 the -l rows use the double value, since GNU
+  bc -l drops digits there). Spawned programs are not captured in
+  pipelines yet.
+- Premier ecart pour le Lot 157 : programmes lances (ELF) dans les
+  pipelines (entree et sortie capturees).
+- GUI: chat, status pane, explorer and full-screen browser pass the
+  shared chrome at 2x (q=8): maximize, resize, minimize, restore from
+  the dock and close.
+- make qemu-lot156, CI job lot156-atoms-chrome2x. US-031 partial,
+  phase3_complete=false. First gap for Lot 157: spawned guest programs in pipelines. Details: docs/lot156_plan.md.
+
 ## Lot 155 (network relay ring, shell text and file tools; base 96a774f, PR 314)
 
 - **Relay ring (reel, teste en QEMU)** : un envoi reseau guest porte

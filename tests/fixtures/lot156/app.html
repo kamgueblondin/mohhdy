@@ -1,0 +1,63 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Lot 156 js</title></head>
+<body>
+<p id="o">js156 wait</p>
+<script>
+// Lot 156: 200 000 distinct property names in one page. Each key lives on
+// a short-lived object, so its atom dies with it; the intern table holds
+// at most 7168 atoms at once and the collector drops the dead ones inside
+// the run (wf_jsatom.c). Eight timer callbacks of 25 000 keys each (one
+// callback has a budget of 3 000 000 steps).
+var out = document.getElementById('o'), done = 0, sum = 0, round = 0, fail = '';
+function batch() {
+  var i, base = round * 25000, o;
+  try {
+    for (i = 0; i < 25000; i++) {
+      o = {};
+      o['key_' + (base + i)] = base + i;
+      sum += o['key_' + (base + i)];
+      done++;
+    }
+  } catch (e) {
+    fail = String(e);
+  }
+  round++;
+  if (round < 8 && !fail) { setTimeout(batch, 0); return; }
+  finish();
+}
+function json() {
+  // generated ids through JSON.parse (5000 objects, 5000 distinct keys)
+  var t = 0, i, j;
+  for (i = 0; i < 5000; i++) {
+    j = JSON.parse('{"user' + i + '":{"n":' + i + '}}');
+    t += j['user' + i].n;
+  }
+  return t;
+}
+// RequestInit enforced since Lot 156: integrity (Subresource Integrity on
+// the body) and redirect ('error', 'manual', 'follow')
+var GOOD = 'sha256-5jFwrAK0UV47oFbVg/iCCBbxD8X1w+QvoOUepu4C2YA=';
+var BAD = 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=';
+function name(p) { return p.then(function () { return 'ok'; }, function (e) { return e.name; }); }
+async function req() {
+  var a = await fetch('sri.txt', { integrity: GOOD }).then(function (r) { return r.text(); });
+  var b = await name(fetch('sri.txt', { integrity: BAD }));
+  var c = await name(fetch('sri.txt', { integrity: 'md5-x' }));
+  var d = await name(fetch('r302e', { redirect: 'error' }));
+  var m = await fetch('r302m', { redirect: 'manual' });
+  var f = await fetch('r302');
+  return 'sri ' + (a === 'alert(1);' ? 'ok' : a) + ' bad ' + b + ' none ' + c +
+    ' | redir error ' + d + ' manual ' + m.type + ' ' + m.status + ' follow ' + f.redirected + ' ' + f.status;
+}
+function finish() {
+  var keep = {}, i, ok = 0;
+  for (i = 0; i < 1000; i++) keep['live' + i] = i;
+  for (i = 0; i < 1000; i++) if (keep['live' + i] === i) ok++;
+  if (fail) { out.textContent = 'js156 fail ' + fail; return; }
+  var head = 'js156 keys ' + done + ' sum ' + sum + ' | json ' + json() + ' | live ' + ok;
+  req().then(function (t) { out.textContent = head + ' | ' + t + ' end156'; },
+             function (e) { out.textContent = 'js156 fail req ' + e + ' end156'; });
+}
+setTimeout(batch, 0);
+</script>
+</body></html>

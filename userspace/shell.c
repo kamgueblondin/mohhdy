@@ -45,6 +45,9 @@ int shell_collab_line(const char* line);
 #include "shell_more.h"
 #include "shell_awk.h"
 #include "shell_split.h"
+#include "shell_sum.h"
+#include "shell_pipe.h"
+#include "shell_bc.h"
 #include "shell_tar.h"
 #include "shell_arcmeta.h"
 #include "shell_zip.h"
@@ -169,6 +172,21 @@ void handle_line(shell_context_t* ctx, char* input_buffer);
  * captured here instead of reaching the console. */
 static char *g_cap_buf;
 static int g_cap_n, g_cap_max;
+/* Lot 156: the standard input of a pipeline stage (the output of the
+ * stage before it), read through the path /dev/stdin */
+static const char *g_pipe_in;
+static int g_pipe_in_len;
+static int g_pipe_depth;
+static int pipe_is_stdin(const char *p) {
+    const char *q = SHPIPE_STDIN;
+    if (!g_pipe_in || !p) return 0;
+    while (*q && *p == *q) { p++; q++; }
+    return !*q && !*p;
+}
+static int g_hist_off;   /* Lot 156: commands run by awk stay out of the history */
+static shell_context_t *g_awk_ctx;
+static int shell_awk_cmd(const char *cmd, char *out, int cap);
+static int shell_awk_pipe(const char *cmd, const char *in, int n, char *out, int cap);
 
 void putc(char c) {
     if (g_cap_buf) {
@@ -240,6 +258,11 @@ int sys_listdir(const char* path, os_dirent_t* out, int max_n) {
 
 int sys_readfile(const char* path, char* buf, int max) {
     int result;
+    if (pipe_is_stdin(path)) {
+        int k, n = g_pipe_in_len < max ? g_pipe_in_len : max;
+        for (k = 0; k < n; k++) buf[k] = g_pipe_in[k];
+        return n;
+    }
     asm volatile("int $0x80" : "=a"(result) : "a"(SYS_READFILE), "b"(path), "c"(buf), "d"(max));
     return result;
 }
@@ -605,6 +628,12 @@ int sys_writefile(const char* path, const char* buf, int n) {
 
 int sys_stat(const char* path, os_dirent_t* out) {
     int result;
+    if (out && pipe_is_stdin(path)) {
+        out->name[0] = 0;
+        out->size = (uint32_t)g_pipe_in_len;
+        out->flags = OS_DIRENT_FILE;
+        return 0;
+    }
     asm volatile("int $0x80" : "=a"(result) : "a"(SYS_STAT), "b"(path), "c"(out));
     return result;
 }
@@ -3706,7 +3735,7 @@ static int is_builtin(const char* cmd) {
         "uniq", "cut", "tr", "nl", "tac", "rev", "seq", "diff", "cmp", "sha256sum", "crc32", "base64", "xxd", "fold", "paste", "comm",
         "find", "du", "tree", "basename", "dirname", "realpath",
         "expr", "calc", "factor", "sed",
-        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort",
+        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort", "md5sum", "sha1sum", "cksum", "expand", "unexpand", "base32", "sha512sum", "sha384sum", "b2sum", "tee", "bc",
         "logout", "reboot", "shutdown",
         "aistats", "aimode", "aihelp", "aitest",
         "session-new", "session-use", "session-status", "session-list", "session-end",
@@ -7648,6 +7677,20 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
     } else if (strcmp(command, "gzip") == 0) {
         cmd_gz(ctx, SHZ_GZIP, args, arg_count);
         return 1;
+    } else if (strcmp(command, "bc") == 0) {
+        /* Lot 156: bc FICHIER, or cmd | bc (shell_bc.c) */
+        ctx->last_rc = shbc_run(&shell_fs_io, ctx->current_dir, args, arg_count, print_string, shz_print_err);
+        return 1;
+    } else if (strcmp(command, "tee") == 0) {
+        /* Lot 156: tee [-a] FICHIER... in a pipeline (shell_pipe.c) */
+        ctx->last_rc = shpipe_tee(&shell_fs_io, ctx->current_dir, args, arg_count, g_pipe_in, g_pipe_in_len,
+                                  print_string, shz_print_err);
+        return 1;
+    } else if (shsm_lookup(command) >= 0) {
+        /* Lot 156: md5sum, sha1sum, cksum, expand, unexpand, base32 (shell_sum.c) */
+        ctx->last_rc = shsm_run(&shell_fs_io, ctx->current_dir, shsm_lookup(command), args, arg_count,
+                                print_string, shz_print_err);
+        return 1;
     } else if (shsp_lookup(command) >= 0) {
         /* Lot 155: split and tsort (shell_split.c) */
         ctx->last_rc = shsp_run(&shell_fs_io, ctx->current_dir, shsp_lookup(command), args, arg_count,
@@ -7655,6 +7698,9 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         return 1;
     } else if (shawk_lookup(command) >= 0) {
         /* Lot 155: integer awk (shell_awk.c, regexes from shell_sed.c) */
+        g_awk_ctx = ctx;
+        shawk_set_cmd(shell_awk_cmd);
+        shawk_set_pipe(shell_awk_pipe);
         ctx->last_rc = shawk_run(&shell_fs_io, ctx->current_dir, args, arg_count, print_string, shz_print_err);
         return 1;
     } else if (shmr_lookup(command) >= 0) {
@@ -7924,6 +7970,107 @@ static int shell_screen(int *w, int *h) {
     return 0;
 }
 
+/* Lot 156: the runner of awk's cmd | getline and system(): the command
+ * line goes through handle_line (the one shell code path, console and
+ * GUI terminal) with the shell's own printed text captured into out.
+ * The capture of an enclosing window run is saved and restored. Window
+ * commands (/...) are refused; awk inside awk is refused by shawk_run.
+ * Programs the command spawns print to the console, not into out. */
+static int shell_awk_cmd(const char *cmd, char *out, int cap) {
+    char line[MAX_COMMAND_LENGTH];
+    char *sv_buf = g_cap_buf;
+    int sv_n = g_cap_n, sv_max = g_cap_max, sv_rc, rc, i;
+    if (!g_awk_ctx || cap < 2) return -1;
+    while (*cmd == ' ') cmd++;
+    if (*cmd == '/') { strcpy(out, "awk: commande de fenetre refusee\n"); return 2; }
+    for (i = 0; cmd[i] && i < MAX_COMMAND_LENGTH - 1; i++) line[i] = cmd[i];
+    line[i] = 0;
+    sv_rc = g_awk_ctx->last_rc;
+    g_awk_ctx->last_rc = 0;
+    g_cap_buf = out; g_cap_n = 0; g_cap_max = cap;
+    g_hist_off++;
+    handle_line(g_awk_ctx, line);
+    g_hist_off--;
+    out[g_cap_n] = 0;
+    g_cap_buf = sv_buf; g_cap_n = sv_n; g_cap_max = sv_max;
+    rc = g_awk_ctx->last_rc;
+    g_awk_ctx->last_rc = sv_rc;
+    return rc;
+}
+
+/* Lot 156: print | cmd of awk: cmd runs with the text awk printed to it
+ * as its standard input (a filter gets /dev/stdin appended) */
+static int shell_awk_pipe(const char *cmd, const char *in, int n, char *out, int cap) {
+    static char line[SHPIPE_LINE_MAX + 16];
+    const char *sv_in = g_pipe_in;
+    int sv_len = g_pipe_in_len, rc, k;
+    for (k = 0; cmd[k] && k < SHPIPE_LINE_MAX - 1; k++) line[k] = cmd[k];
+    line[k] = 0;
+    if (shpipe_wants_input(line)) strcpy(line + k, " " SHPIPE_STDIN);
+    g_pipe_in = in; g_pipe_in_len = n;
+    rc = shell_awk_cmd(line, out, cap);
+    g_pipe_in = sv_in; g_pipe_in_len = sv_len;
+    return rc;
+}
+
+/* Lot 156: a pipeline when every stage starts with a known command (or
+ * tee); 2: a broken pipeline to report; 0: not a pipeline (calc 5|3) */
+static char g_pl_stages[SHPIPE_STAGES_MAX][SHPIPE_LINE_MAX];
+static int shell_pipe_kind(const char *line, int *n, int *err) {
+    char w[64];
+    int i, rc;
+    *err = 0;
+    if (g_pipe_depth || !shpipe_has_pipe(line)) return 0;
+    rc = shpipe_split(line, g_pl_stages, SHPIPE_STAGES_MAX, n);
+    if (rc == SHPIPE_E_OR) return 0;
+    if (rc < 0) {
+        shpipe_first_word(line, w, (int)sizeof(w));
+        *err = rc;
+        return shell_cmd_known(w) ? 2 : 0;
+    }
+    for (i = 0; i < *n; i++) {
+        shpipe_first_word(g_pl_stages[i], w, (int)sizeof(w));
+        if (!shell_cmd_known(w)) return 0;
+    }
+    return 1;
+}
+
+/* Lot 156: runs the stages in order; each but the last is captured
+ * (16 KiB) and given to the next one as /dev/stdin. The exit status is
+ * the last stage's, as in sh. */
+static char g_pl_buf[2][SHPIPE_BUF_MAX];
+static void shell_run_pipeline(shell_context_t* ctx, int n) {
+    g_awk_ctx = ctx;
+    static char line[SHPIPE_LINE_MAX + 16];
+    int i, cur = 0, k;
+    const char *in = 0;
+    int in_len = 0;
+    g_pipe_depth++;
+    for (i = 0; i < n; i++) {
+        for (k = 0; g_pl_stages[i][k]; k++) line[k] = g_pl_stages[i][k];
+        line[k] = 0;
+        if (i > 0 && shpipe_wants_input(line)) strcpy(line + k, " " SHPIPE_STDIN);
+        g_pipe_in = in;
+        g_pipe_in_len = in_len;
+        if (i < n - 1) {
+            int len;
+            (void)shell_awk_cmd(line, g_pl_buf[cur], SHPIPE_BUF_MAX);
+            len = strlen(g_pl_buf[cur]);
+            if (len >= SHPIPE_BUF_MAX - 1) print_error("pipeline: sortie tronquee (16 Kio)");
+            in = g_pl_buf[cur];
+            in_len = len;
+            cur ^= 1;
+        } else {
+            g_hist_off++;
+            handle_line(ctx, line);
+            g_hist_off--;
+        }
+    }
+    g_pipe_in = 0;
+    g_pipe_in_len = 0;
+    g_pipe_depth--;
+}
+
 void handle_line(shell_context_t* ctx, char* input_buffer) {
     char command[128];
     char args[MAX_ARGS][128];
@@ -7935,10 +8082,27 @@ void handle_line(shell_context_t* ctx, char* input_buffer) {
     }
     
     // Ne jamais conserver un bearer OpenAI dans l'historique du shell.
-    if (strncmp(input_buffer, "ai-credential ", 14U) == 0)
+    if (g_hist_off)
+        ;
+    else if (strncmp(input_buffer, "ai-credential ", 14U) == 0)
         add_to_history(ctx, "ai-credential [masque]");
     else
         add_to_history(ctx, input_buffer);
+
+    {   /* Lot 156: cmd1 | cmd2 | ... */
+        int pn = 0, perr = 0, kind = shell_pipe_kind(input_buffer, &pn, &perr);
+        if (kind == 2) {
+            print_string("[ERROR] ");
+            print_string(shpipe_strerror(perr));
+            print_string("\n");
+            ctx->last_rc = 2;
+            return;
+        }
+        if (kind == 1) {
+            shell_run_pipeline(ctx, pn);
+            return;
+        }
+    }
 
     if (strncmp(input_buffer, "collab-", 7U) == 0) {
         ctx->last_rc = shell_collab_line(input_buffer);
@@ -8060,6 +8224,25 @@ void handle_line(shell_context_t* ctx, char* input_buffer) {
             rebuilt[pos] = '\0';
             parse_command(rebuilt, command, args, &arg_count);
             break;
+        }
+    }
+
+    /* Lot 156: the text tools take POSIX quoting ('{ print $1 }' stays
+     * one word with its blanks); the historical parser drops blanks inside
+     * quotes and knows no single quotes, so awk programs lost their shape */
+    if (shell_posix_quoting(command)) {
+        static char pargs[MAX_ARGS][128];
+        char pcmd[128];
+        int cut = 0, pn = 0, k;
+        (void)shell_parse_line_posix(input_buffer, pcmd, 128, pargs, MAX_ARGS, &pn, &cut);
+        if (strcmp(pcmd, command) == 0) {          /* not an alias: the line is the command's own */
+            if (cut & SHELL_PARSE_OPEN_QUOTE) {
+                print_string("[ERROR] guillemet non ferme\n");
+                ctx->last_rc = 2;
+                return;
+            }
+            for (k = 0; k < pn; k++) { int c; for (c = 0; c < 128; c++) args[k][c] = pargs[k][c]; }
+            arg_count = pn;
         }
     }
 

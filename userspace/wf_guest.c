@@ -379,12 +379,16 @@ int wf_guest_upload_finish(uint8_t* body, int cap, wf_fetch_result_t* res) {
 }
 void wf_guest_upload_abort(void) { wf_upload_abort(); }
 
+static int g_redir_stop;
+void wf_guest_set_redirect_stop(int on) { g_redir_stop = on ? 1 : 0; }
+
 int wf_guest_fetch_ex(const char* url, const wf_fetch_req_t* req, uint8_t* body, int cap, wf_fetch_result_t* res,
                       wf_guest_log_fn log) {
     static gnet_t g;
     static wf_fetch_env_t e;
     int i, rc;
     guest_env(&g, &e, log);   /* 20 s without a byte on a connection */
+    if (g_redir_stop) e.max_redirects = WF_FETCH_REDIRECT_STOP;
     if (ifc_get(&g.ifc) != 0) {
         const char* m = "no network interface (no DHCP lease: boot with -netdev user + ne2k_isa)";
         for (i = 0; i < (int)sizeof(res->err) - 1 && m[i]; i++) res->err[i] = m[i];

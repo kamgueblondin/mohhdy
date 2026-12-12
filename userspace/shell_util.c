@@ -54,6 +54,71 @@ int shell_parse_line(const char *input, char *command, int cmd_max,
     return cmd_len > 0 ? 1 : 0;
 }
 
+/* Lot 156: one word of a POSIX-quoted line from in[*pos]; 0 at the end */
+static int posix_word(const char *in, int *pos, char *out, int max, int *cut, int *open) {
+    int i = *pos, k = 0, have = 0;
+    char q = 0;
+    while (in[i] == ' ' || in[i] == '\t') i++;
+    if (!in[i]) { *pos = i; return 0; }
+    for (; in[i]; i++) {
+        char c = in[i];
+        if (!q && (c == ' ' || c == '\t')) break;
+        if (!q && (c == '\'' || c == '"')) { q = c; have = 1; continue; }
+        if (q && c == q) { q = 0; continue; }
+        if (q == '"' && c == '\\' && (in[i + 1] == '"' || in[i + 1] == '\\' || in[i + 1] == '$' || in[i + 1] == '`')) c = in[++i];
+        else if (!q && c == '\\' && in[i + 1]) c = in[++i];
+        have = 1;
+        if (k < max - 1) out[k++] = c;
+        else *cut |= SHELL_PARSE_WORD_CUT;
+    }
+    if (q) *open = 1;
+    out[k] = 0;
+    *pos = i;
+    return have;
+}
+
+int shell_parse_line_posix(const char *input, char *command, int cmd_max,
+                           char args[][SHELL_ARG_MAX_LEN], int max_args,
+                           int *arg_count, int *truncated) {
+    int pos = 0, cut = 0, open = 0, got;
+    char first[SHELL_ARG_MAX_LEN];
+    *arg_count = 0;
+    if (cmd_max > 0) command[0] = 0;
+    if (!input) { if (truncated) *truncated = 0; return 0; }
+    got = posix_word(input, &pos, first, SHELL_ARG_MAX_LEN, &cut, &open);
+    if (!got) { if (truncated) *truncated = 0; return 0; }
+    {
+        int k;
+        for (k = 0; first[k] && k < cmd_max - 1; k++) command[k] = first[k];
+        if (first[k]) cut |= SHELL_PARSE_COMMAND_CUT;
+        if (cmd_max > 0) command[k] = 0;
+    }
+    for (;;) {
+        char w[SHELL_ARG_MAX_LEN];
+        int k;
+        if (!posix_word(input, &pos, w, SHELL_ARG_MAX_LEN, &cut, &open)) break;
+        if (*arg_count >= max_args) { cut |= SHELL_PARSE_WORDS_DROPPED; break; }
+        for (k = 0; w[k]; k++) args[*arg_count][k] = w[k];
+        args[*arg_count][k] = 0;
+        (*arg_count)++;
+    }
+    if (open) cut |= SHELL_PARSE_OPEN_QUOTE;
+    if (truncated) *truncated = cut;
+    return command[0] ? 1 : 0;
+}
+
+int shell_posix_quoting(const char *c) {
+    static const char *const k_cmds[] = { "awk", "sed", "printf", "tr", "cut", "column", "join", "numfmt",
+                                          "expr", "calc", "grep", "find", "split", "paste", "seq", "od", 0 };
+    int i, j;
+    if (!c) return 0;
+    for (i = 0; k_cmds[i]; i++) {
+        for (j = 0; k_cmds[i][j] && c[j] == k_cmds[i][j]; j++) {}
+        if (!k_cmds[i][j] && !c[j]) return 1;
+    }
+    return 0;
+}
+
 void shell_ai_latency(uint32_t ticks, uint32_t hz, uint32_t tokens,
                       uint32_t *total_ms, uint32_t *per_token_ms) {
     uint32_t ms;

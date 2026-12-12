@@ -7,6 +7,25 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
+### Lot 156 (12 December 2026, base 29074b0, PR 315)
+
+First gap of Lot 155 closed: JavaScript atom (intern table) collection.
+Dead atoms leave the bounded table, built-in names are pinned, and a
+full table collects inside the run. A page makes 200000 distinct keys
+in QEMU. fetch enforces RequestInit integrity (Subresource Integrity)
+and redirect, with the redirect mode in the network hook ('manual' and
+'error' never fetch the target). The QEMU harness types capitals and
+symbols, the text tools take POSIX quoting, and awk gains sub, gsub,
+match, sprintf, getline, output files, binary64 numbers with exact
+printf %f %e %g, math built-ins, array parameters, close(), cmd | getline
+and system(); new md5sum, sha1sum, sha512sum, sha384sum, b2sum, cksum, expand,
+unexpand and base32; shell pipelines with a bounded stdin, tee, awk
+print | cmd and bc (with -l: s c a l e j, checked against GNU bc 1.07.1). Every window type passes the shared chrome at 2x.
+US-031 partial, phase3_complete=false. First gap for Lot 157: spawned
+guest programs in pipelines (stage input and captured output). /lot156/app.html (`make qemu-lot156`, CI
+job lot156-atoms-chrome2x), host tests test_lot156_*.c,
+docs/lot156_plan.md.
+
 ### Lot 155 (12 December 2026, base 96a774f, PR 314)
 
 First gap of Lot 154 closed: the guest network send path. One relay

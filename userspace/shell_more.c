@@ -1,6 +1,7 @@
 /* shell_more.c - Lot 155: printf, od, strings, cal, column, join, numfmt
  * (see shell_more.h). */
 #include "shell_more.h"
+#include "shell_awknum.h"
 #include <stddef.h>
 
 static const char *const g_names[SHMR_COUNT] = { "printf", "od", "strings", "cal", "column", "join", "numfmt" };
@@ -90,6 +91,16 @@ static const char *esc_b(const char *f, mr_buf_t *b, int bflag) {
     }
 }
 
+/* decimal of v >= 0 into o, returns its length (0 for 0: no width) */
+static int mr_itoa(int v, char *o) {
+    char t[12];
+    int n = 0, k = 0;
+    if (v <= 0) return 0;
+    while (v) { t[n++] = (char)('0' + v % 10); v /= 10; }
+    while (n) o[k++] = t[--n];
+    return k;
+}
+
 int shmr_printf(const char *fmt, char args[][128], int argc, char *out, int cap, const char **msg) {
     mr_buf_t b;
     int ai = 0, rounds = 0;
@@ -100,7 +111,7 @@ int shmr_printf(const char *fmt, char args[][128], int argc, char *out, int cap,
         const char *f = fmt;
         int used = 0;
         while (*f) {
-            int left = 0, zero = 0, plus = 0, space = 0, width = 0, prec = -1;
+            int left = 0, zero = 0, plus = 0, space = 0, hash = 0, width = 0, prec = -1;
             char conv;
             if (*f == '\\') { f = esc_b(f + 1, &b, 0); continue; }
             if (*f != '%') { bput(&b, *f++); continue; }
@@ -111,6 +122,7 @@ int shmr_printf(const char *fmt, char args[][128], int argc, char *out, int cap,
                 else if (*f == '0') zero = 1;
                 else if (*f == '+') plus = 1;
                 else if (*f == ' ') space = 1;
+                else if (*f == '#') hash = 1;
                 else break;
             }
             while (*f >= '0' && *f <= '9') { width = width * 10 + (*f++ - '0'); if (width > 1000) { *msg = "largeur trop grande"; return -1; } }
@@ -160,6 +172,33 @@ int shmr_printf(const char *fmt, char args[][128], int argc, char *out, int cap,
                 bpad(&b, '0', prec - nd);
                 bputs(&b, digits);
                 if (left) bpad(&b, ' ', width - pad);
+            } else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G') {
+                /* Lot 156: floating conversions, exact C rounding (shell_awknum.c) */
+                char spec[48], res[1100];
+                int k = 0, used_n = 0, n;
+                jf64 v = JF_ZERO;
+                if (ai < argc) {
+                    const char *a = args[ai];
+                    int j;
+                    v = akn_parse_prefix(a, &used_n);
+                    for (j = used_n; a[j] == ' ' || a[j] == '	'; j++) {}
+                    if (!used_n || a[j]) { *msg = "argument numerique invalide"; return -1; }
+                    ai++;
+                    used = 1;
+                }
+                spec[k++] = '%';
+                if (left) spec[k++] = '-';
+                if (zero) spec[k++] = '0';
+                if (plus) spec[k++] = '+';
+                if (space) spec[k++] = ' ';
+                if (hash) spec[k++] = '#';
+                k += mr_itoa(width, spec + k);
+                if (prec >= 0) { spec[k++] = '.'; k += mr_itoa(prec > AKN_PREC_MAX ? AKN_PREC_MAX : prec, spec + k); }
+                spec[k++] = conv;
+                spec[k] = 0;
+                n = akn_format_num(spec, v, res, (int)sizeof(res));
+                if (n < 0) { *msg = "conversion invalide"; return -1; }
+                bputs(&b, res);
             } else if (conv == 'b') {
                 const char *s = ai < argc ? args[ai] : "";
                 if (ai < argc) { ai++; used = 1; }

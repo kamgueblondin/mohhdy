@@ -2148,8 +2148,10 @@ int js_init(js_vm_t *vm, void *mem, uint32_t size) {
     /* a fixed clock, 2026-01-01T00:00:00Z, until the host sets one */
     vm->date_now_lo = 0x76DAA800u;
     vm->date_now_hi = 0x19Bu;
-    vm->itab = js_alloc(vm, JS_ITAB * 4u);
-    if (!vm->itab) return -1;
+    /* Lot 156: leaf blocks: the table and its pin bits keep no atom alive */
+    vm->itab = js_alloc_k(vm, JS_ITAB * 4u, JK_LEAF);
+    vm->atom_pin = js_alloc_k(vm, JS_ITAB / 8u, JK_LEAF);
+    if (!vm->itab || !vm->atom_pin) return -1;
     intern_names(vm);
     vm->p_object = js_obj_new(vm, JS_CLASS_OBJECT, 0);
     vm->p_function = js_obj_new(vm, JS_CLASS_OBJECT, vm->p_object);
@@ -2244,6 +2246,7 @@ static void call_entry(js_vm_t *vm) {
 }
 
 static void begin_run(js_vm_t *vm) {
+    if (!vm->atom_pinned) js_atom_pin_all(vm);   /* Lot 156: the realm's own names stay */
     vm->ctl = CTL_NONE;
     vm->steps = 0;
     vm->depth = 0;

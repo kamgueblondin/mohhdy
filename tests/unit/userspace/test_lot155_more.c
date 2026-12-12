@@ -5,6 +5,7 @@
 #include "../../framework/unity.h"
 #include "mockfs.h"
 #include <string.h>
+#include <stdio.h>
 #include "shell_more.h"
 
 static char g_res[4096];
@@ -244,8 +245,44 @@ static void test_column_join(void) {
     TEST_ASSERT_EQUAL(-1, shmr_lookup("tee"));
 }
 
+/* Lot 156: printf %f %e %g (flags, width, precision, the format reused
+ * for extra arguments) through shell_awknum.c; expected text from
+ * Python's % operator on the same doubles (C rounding, binary64) */
+typedef struct { const char *fmt; const char *a[3]; int n; const char *want; } pfcase_t;
+static const pfcase_t k_pf[] = {
+    { "%.2f|%e|%g", { "3.14159", "12345.678", "0.0001" }, 3, "3.14|1.234568e+04|0.0001" },
+    { "%8.3f|%-8.2e|%+g", { "2.5", "-0.000123", "100000" }, 3, "   2.500|-1.23e-04|+100000" },
+    { "%.0f %.0f %.0f", { "0.5", "1.5", "2.5" }, 3, "0 2 2" },
+    { "%#.0f|%#g|%G", { "5", "1.5", "1e-10" }, 3, "5.|1.50000|1E-10" },
+    { "%010.4f", { "-3.14159" }, 1, "-0003.1416" },
+    { "%.3f\\n", { "1", "2.0005", "1e3" }, 3, "1.000\n2.001\n1000.000\n" },
+    { "%g %g", { "1e300", "123456789" }, 2, "1e+300 1.23457e+08" },
+    { "%5.1f%%", { "99.44" }, 1, " 99.4%" },
+};
+
+static void test_printf_floats(void) {
+    unsigned k;
+    for (k = 0; k < sizeof(k_pf) / sizeof(k_pf[0]); k++) {
+        char args[3][128];
+        const char *msg;
+        int i;
+        for (i = 0; i < k_pf[k].n; i++) snprintf(args[i], sizeof(args[i]), "%s", k_pf[k].a[i]);
+        TEST_ASSERT_TRUE(shmr_printf(k_pf[k].fmt, args, k_pf[k].n, g_res, sizeof(g_res), &msg) >= 0);
+        if (strcmp(g_res, k_pf[k].want)) printf("printf %u: got [%s] want [%s]\n", k, g_res, k_pf[k].want);
+        TEST_ASSERT_EQUAL_STRING(k_pf[k].want, g_res);
+    }
+    {
+        char args[1][128];
+        const char *msg;
+        snprintf(args[0], sizeof(args[0]), "3.5abc");
+        TEST_ASSERT_EQUAL(-1, shmr_printf("%f", args, 1, g_res, sizeof(g_res), &msg));
+        TEST_ASSERT_EQUAL_STRING("argument numerique invalide", msg);
+    }
+}
+
 int main(void) {
     unity_init();
+    RUN_TEST(test_printf_floats);
     RUN_TEST(test_printf);
     RUN_TEST(test_calendar_math);
     RUN_TEST(test_cal);
