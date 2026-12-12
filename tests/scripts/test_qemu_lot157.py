@@ -163,9 +163,29 @@ def step_browser(mon, proc, u, tag):
     lw.run(mon, proc, "web-submit 2", "osui web form submit", 120, fail=["form error"])
     out = lw.run(mon, proc, "web-read", "snippet 3", 60)
     need(out, ["results157 for [post one] via POST"], "POST form results (%s)" % tag)
+    # Lot 157: the POST answer has the DuckDuckGo Lite shape (big form,
+    # results in table rows): its links, a click on one, back to the kept
+    # POST answer (not fetched again) and forward
+    out = lw.run(mon, proc, "web-links", "osui web links", 30, fail=["render error"])
+    m = re.search(r"link (\d+) result1 post one[^\n]*-> (\S+)", out)
+    if not m or "/lot157/r/1?q=post+one" not in m.group(2):
+        raise RuntimeError("web-links of the POST table results (%s):\n%s" % (tag, out[-1500:]))
+    if "result3 post one" not in out:
+        raise RuntimeError("table links after the first (%s):\n%s" % (tag, out[-1500:]))
+    lw.run(mon, proc, "web-follow %s" % m.group(1), "osui web", 120, fail=["error="])
+    out = lw.run(mon, proc, "web-read", "page157", 60)
+    need(out, ["page157 number 1 for [post one]"], "result of the POST table (%s)" % tag)
+    out = lw.run(mon, proc, "web-back", "web-history", 120)
+    need(out, ["osui web form result kept", "web-history http", "/lot157/results"], "web-back to a POST answer (%s)" % tag)
+    out = lw.run(mon, proc, "web-links", "osui web links", 30)
+    need(out, ["result1 post one", "result2 post one"], "links of the kept POST answer (%s)" % tag)
+    out = lw.run(mon, proc, "web-forward", "web-history", 120)
+    need(out, ["web-history http", "/lot157/r/1"], "web-forward after the POST answer (%s)" % tag)
     log = server_log()
     need(log, ["LOT157 GET /lot157/results q=mohhdy os", "LOT157 GET /lot157/r/2 q=mohhdy os",
-               "LOT157 POST /lot157/results q=post one"], "server log (%s)" % tag)
+               "LOT157 POST /lot157/results q=post one", "LOT157 GET /lot157/r/1 q=post one"], "server log (%s)" % tag)
+    if log.count("LOT157 POST /lot157/results q=post one") != (1 if tag == "1x" else 2):
+        raise RuntimeError("the POST form was sent again by web-back (%s)" % tag)
     say("browser at %s: search page, typed query, GET and POST forms, results, web-links, "
         "web-follow (GUI click path) and web-back against the local engine" % tag)
 

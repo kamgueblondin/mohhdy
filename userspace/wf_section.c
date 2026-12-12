@@ -84,7 +84,31 @@ static void mark(wf_sections_t* s, int pos, const stk_t* st) {
     s->n++;
 }
 
-int wf_section_index(const char* src, int n, wf_sections_t* s) {
+/* Lot 157: nodes the form control written for placeholder field v adds
+ * (its opening tags and its text runs). A search engine form with a
+ * region select is one placeholder but some sixty engine nodes, so a
+ * section counted it as one and its page went over WE_MAX_NODES. */
+static int form_nodes(const wf_form_page_t* forms, int v) {
+    static char h[WF_FORM_VALUE * 4 + 256];
+    int n, q, c = 0, txt = 0;
+    if (!forms) return 1;
+    n = wf_form_emit_html(forms, v, h, (int)sizeof(h));
+    for (q = 0; q < n; q++) {
+        if (h[q] == '<') {
+            if (txt) { c++; txt = 0; }
+            if (q + 1 < n && h[q + 1] != '/') c++;
+            while (q < n && h[q] != '>') q++;
+        } else if (h[q] != ' ' && h[q] != '\n') {
+            txt = 1;
+        }
+    }
+    if (txt) c++;
+    return c > 0 ? c : 1;
+}
+
+int wf_section_index(const char* src, int n, wf_sections_t* s) { return wf_section_index_ex(src, n, 0, s); }
+
+int wf_section_index_ex(const char* src, int n, const wf_form_page_t* forms, wf_sections_t* s) {
     stk_t st;
     int i, nodes = 0, start, b, t;
     for (i = 0; i < (int)sizeof(*s); i++) ((char*)s)[i] = 0;
@@ -128,6 +152,18 @@ int wf_section_index(const char* src, int n, wf_sections_t* s) {
         {
             int j = i, any = 0;
             while (j < s->body_end && src[j] != '<') {
+                if (src[j] == '\001' && forms) {
+                    int v = 0, q = j + 1;
+                    while (q < s->body_end && src[q] >= '0' && src[q] <= '9' && v < 100000) v = v * 10 + (src[q++] - '0');
+                    if (q < s->body_end && src[q] == '\002') {
+                        int fn = form_nodes(forms, v);
+                        if (any) { nodes++; s->nodes++; any = 0; }
+                        nodes += fn;
+                        s->nodes += fn;
+                        j = q + 1;
+                        continue;
+                    }
+                }
                 if (src[j] != ' ' && src[j] != '\n') any = 1;
                 j++;
                 /* a very long text run is cut at a space */

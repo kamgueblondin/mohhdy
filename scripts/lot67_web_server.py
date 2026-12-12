@@ -1845,6 +1845,25 @@ class H(http.server.BaseHTTPRequestHandler):
                             % (k, qq, k, esc, k, esc) for k in (1, 2, 3))
             body = ("<!DOCTYPE html><html><head><title>Results157 %s</title></head><body>"
                     "<p>results157 for [%s] via %s</p><ol>%s</ol></body></html>") % (esc, esc, "POST" if post else "GET", items)
+            if post:
+                # the DuckDuckGo Lite shape measured live: a search form with
+                # a region select, ten results in table rows and a Next Page
+                # form of hidden fields (one section used to go over the
+                # engine node budget: no links, no history entry)
+                opts = "".join("<option value=\"r%d\">Region %d</option>" % (k, k) for k in range(30))
+                rows = "".join("<tr><td>%d.&nbsp;</td><td><a rel=\"nofollow\" href=\"/lot157/r/%d?q=%s\" "
+                               "class='result-link'>result%d %s</a></td></tr>"
+                               "<tr><td></td><td class='result-snippet'>snippet %d for %s</td></tr>"
+                               "<tr><td></td><td><span class='link-text'>r%d.lot157</span></td></tr>"
+                               % (k, k, qq, k, esc, k, esc, k) for k in range(1, 11))
+                hidden = "".join("<input type=\"hidden\" name=\"h%d\" value=\"v%d\">" % (k, k) for k in range(9))
+                body = ("<!DOCTYPE html><html><head><title>Results157 %s</title></head><body>"
+                        "<p>results157 for [%s] via POST</p>"
+                        "<form action=\"/lot157/results\" method=\"post\"><input type=\"text\" name=\"q\" value=\"%s\">"
+                        "<input type=\"submit\" value=\"Search\"><select name=\"kl\">%s</select></form>"
+                        "<table>%s</table>"
+                        "<form action=\"/lot157/results\" method=\"post\"><input type=\"submit\" value=\"Next Page\">%s</form>"
+                        "</body></html>") % (esc, esc, esc, opts, rows, hidden)
         elif p.startswith("/lot157/r/"):
             esc = q.replace("&", "&amp;").replace("<", "&lt;")
             body = ("<!DOCTYPE html><html><head><title>Page157</title></head><body>"

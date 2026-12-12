@@ -448,7 +448,7 @@ static int page_present(const wf_fetch_req_t* req, int use_css, char* src, int s
         wf_html_set_sitecss(0);
         wf_html_set_extcss(0, 0);
         wf_compat_scan_ex((const char *)g_body, g_res.body_len, g_res.status, &g_compat);
-        if (g_full_n > 0 && wf_section_index(g_full, g_full_n, &g_sec) > 0) {
+        if (g_full_n > 0 && wf_section_index_ex(g_full, g_full_n, &g_forms, &g_sec) > 0) {
             g_page_ok = 1;
             g_cur = 0;
             if (!shell_desk_nav_held()) shell_desk_note(final_url[0] ? final_url : g_res.url, st.title);
@@ -562,7 +562,7 @@ int shell_page_geom(const void *doc, char *src, int src_max) {
     wf_html_set_sitecss(0);
     wf_html_set_extcss(0, 0);
     if (again) fcopy(&g_forms, &keep);
-    if (g_full_n <= 0 || wf_section_index(g_full, g_full_n, &g_sec) <= 0) { g_page_ok = 0; return 0; }
+    if (g_full_n <= 0 || wf_section_index_ex(g_full, g_full_n, &g_forms, &g_sec) <= 0) { g_page_ok = 0; return 0; }
     g_cur = 0;
     n = wf_section_render(g_full, g_full_n, &g_sec, 0, &g_forms, src, src_max);
     if (g_img_on && n > 0) {
@@ -740,10 +740,23 @@ int shell_page_submit(int n, char* src, int src_max, char* final_url, int url_ma
         {
             static char sq[WSEARCH_QUERY + 1];
             int route = wf_search_route(url, sub.method == WF_METHOD_POST ? sub.body : 0, sq, (int)sizeof(sq));
-            if (route == WF_ROUTE_WIKI || (route == WF_ROUTE_GOOGLE && sub.method == WF_METHOD_POST)) {
+            if (route == WF_ROUTE_WIKI) {
+                /* Lot 157: the search form of a wiki queries that wiki: its
+                 * own index.php search (the HTML page, served without
+                 * JavaScript; an exact title opens the article as the real
+                 * form does). It used to go to one fixed Wikipedia API
+                 * whatever the wiki of the page. A POST is sent as the GET
+                 * the wiki's form uses. */
+                static char wurl[WF_FORM_SUBMIT_MAX];
+                if (wf_wiki_search_url(url, sq, wurl, (int)sizeof(wurl)) == 0) {
+                    if (status) scat(status, st_max, "osui web wiki-form own-wiki ");
+                    return page_fetch(wurl, 0, src, src_max, final_url, url_max, status, st_max);
+                }
                 g_page_ok = 0;
-                if (route == WF_ROUTE_WIKI)
-                    return shell_search_wiki_form(sq, src, src_max, final_url, url_max, status, st_max);
+                return shell_search_wiki_form(sq, src, src_max, final_url, url_max, status, st_max);
+            }
+            if (route == WF_ROUTE_GOOGLE && sub.method == WF_METHOD_POST) {
+                g_page_ok = 0;
                 return shell_search_google_form(sq, src, src_max, final_url, url_max, status, st_max);
             }
         }
