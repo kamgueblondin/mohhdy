@@ -1925,6 +1925,13 @@ qemu-lot152: $(OS_IMAGE) pack-initrd disk
 
 # Lot 155: relay ring (3 MiB chunked upload under 60 s, 240 KiB
 # download), shell and GUI additions at 2x (tests/scripts/test_qemu_lot155.py)
+# Lot 156: 200 000 distinct property names in a page with a bounded
+# intern table (atom collection), every window type through the shared
+# chrome at 2x with minimize / dock restore (tests/scripts/test_qemu_lot156.py)
+.PHONY: qemu-lot156
+qemu-lot156: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot156.py
+
 .PHONY: qemu-lot155
 qemu-lot155: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot155.py

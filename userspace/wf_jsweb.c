@@ -228,6 +228,14 @@ static void stats_line(char *out, int out_max) {
         ws_cat_u(out, out_max, g_last.gc_freed);
         ws_cat(out, out_max, " free ");
         ws_cat_u(out, out_max, g_last.mem_free);
+        ws_cat(out, out_max, " atoms ");             /* Lot 156: the intern table (now, peak, bound, dropped) */
+        ws_cat_u(out, out_max, g_last.atoms);
+        ws_cat(out, out_max, " peak ");
+        ws_cat_u(out, out_max, g_last.atoms_peak);
+        ws_cat(out, out_max, " of ");
+        ws_cat_u(out, out_max, g_last.atoms_limit);
+        ws_cat(out, out_max, " swept ");
+        ws_cat_u(out, out_max, g_last.atoms_swept);
         if (g_last.first_err[0]) {
             ws_cat(out, out_max, " error=");
             ws_cat(out, out_max, g_last.first_err);

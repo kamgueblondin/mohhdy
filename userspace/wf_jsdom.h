@@ -78,6 +78,10 @@ typedef struct {
     uint32_t gc_runs;   /* Lot 115: arena collections of the realm so far */
     uint32_t gc_freed;  /* bytes they gave back */
     uint32_t mem_free;  /* arena bytes free after the run (free lists and the top) */
+    uint32_t atoms;     /* Lot 156: atoms in the intern table after the run */
+    uint32_t atoms_peak;    /* the most at once */
+    uint32_t atoms_limit;   /* the bound (JS_ITAB_LIMIT) */
+    uint32_t atoms_swept;   /* atoms the collector dropped */
 } wf_jspage_stats_t;
 
 /* run the inline scripts of html[0..n) against its DOM; the page as
