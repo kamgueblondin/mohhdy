@@ -720,6 +720,13 @@ int shell_page_request(const char* url, const char* body, int body_len, const ch
 
 /* Lot 157: keeps the page just presented (the answer of a POST form)
  * when it fits POST_KEEP_MAX; else nothing is kept. */
+static void bcopy_raw(void* dst, const void* src, int n) {
+    char* d = (char*)dst;
+    const char* s = (const char*)src;
+    int i;
+    for (i = 0; i < n; i++) d[i] = s[i];
+}
+
 static void post_keep(const char* url) {
     int i;
     g_post_n = 0;
@@ -727,8 +734,8 @@ static void post_keep(const char* url) {
     if (!g_page_ok || g_full_n <= 0 || g_full_n > POST_KEEP_MAX || !url) return;
     for (i = 0; i < g_full_n; i++) g_post_full[i] = g_full[i];
     g_post_n = g_full_n;
-    g_post_sec = g_sec;
-    g_post_forms = g_forms;
+    bcopy_raw(&g_post_sec, &g_sec, (int)sizeof(g_sec));
+    bcopy_raw(&g_post_forms, &g_forms, (int)sizeof(g_forms));
     for (i = 0; i < g_blocks_n && i < (int)sizeof(g_post_blocks); i++) g_post_blocks[i] = g_blocks[i];
     g_post_blocks_n = i;
     for (i = 0; url[i] && i < (int)sizeof(g_post_url) - 1; i++) g_post_url[i] = url[i];
@@ -741,8 +748,8 @@ int shell_page_restore_post(const char* url, char* src, int src_max) {
     if (!url || !src || g_post_n <= 0 || !g_post_url[0] || !s_eq(url, g_post_url)) return -1;
     for (i = 0; i < g_post_n; i++) g_full[i] = g_post_full[i];
     g_full_n = g_post_n;
-    g_sec = g_post_sec;
-    g_forms = g_post_forms;
+    bcopy_raw(&g_sec, &g_post_sec, (int)sizeof(g_sec));
+    bcopy_raw(&g_forms, &g_post_forms, (int)sizeof(g_forms));
     for (i = 0; i < g_post_blocks_n; i++) g_blocks[i] = g_post_blocks[i];
     g_blocks_n = g_post_blocks_n;
     for (i = 0; g_post_url[i] && i < (int)sizeof(g_res.url) - 1; i++) g_res.url[i] = g_post_url[i];
