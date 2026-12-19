@@ -46,4 +46,20 @@ int out_cap_forget(int32_t pid);
 /* pid is gone: releases the capture when it is the owner (1), forgets a
  * tracked pid (2), else 0 */
 int out_cap_task_gone(int32_t pid);
+/* Lot 157: begin with the output passed to the console (pass = 1) */
+int out_cap_begin_mode(int32_t owner, int pass);
+int out_cap_passthrough(void);
+/* the owner sets the standard input of its captured tasks (cut at
+ * OS_OUTCAP_IN_MAX); returns the bytes kept or OS_OUTCAP_BAD. src = 0
+ * with n = 0 removes the piped input (the keyboard again). */
+int out_cap_set_input(int32_t owner, const char *src, int n);
+/* 1 when pid is captured and has a piped standard input */
+int out_cap_has_input(int32_t pid);
+/* up to max bytes of the input: count, 0 at the end, OS_STDIN_TTY when
+ * pid has no piped input */
+int out_cap_in_read(int32_t pid, char *dst, int max);
+/* one line without its newline (cut at max - 1, the rest of a long line
+ * comes next): length, OS_STDIN_EOF at the end, OS_STDIN_TTY */
+int out_cap_in_line(int32_t pid, char *dst, int max);
+uint32_t out_cap_in_left(void);
 #endif

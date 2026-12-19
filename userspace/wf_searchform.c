@@ -1,5 +1,7 @@
 /* wf_searchform.c - Lot 85. See wf_searchform.h. Freestanding, no heap. */
 #include "wf_searchform.h"
+#include "wf_form.h"
+#include "wf_http.h"
 
 static char lc(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
 
@@ -169,4 +171,33 @@ int wf_search_route(const char *url, const char *body, char *query, int cap) {
     if (host_is(host, hlen, "wikipedia.org")) return WF_ROUTE_WIKI;
     if (host_google(host, hlen)) return WF_ROUTE_GOOGLE;
     return WF_ROUTE_FETCH;
+}
+
+/* Lot 157: "https://HOST/w/index.php?search=Q&title=Special%3ASearch" for
+ * the wiki that serves form address url (the host of the page's own
+ * form). 0, or -1 when url has no host or the result does not fit. */
+int wf_wiki_search_url(const char* url, const char* q, char* out, int cap) {
+    static wf_url_t u;
+    int n = 0, k;
+    const char* pre = "/w/index.php?search=";
+    const char* post = "&title=Special%3ASearch";
+    if (!url || !q || !out || cap < 64 || wf_url_parse(url, &u) != 0 || !u.host[0]) return -1;
+    /* the scheme and port of the form (a local test wiki keeps them) */
+    for (k = 0; (u.https ? "https://" : "http://")[k]; k++) out[n++] = (u.https ? "https://" : "http://")[k];
+    for (k = 0; u.host[k] && n < cap - 8; k++) out[n++] = u.host[k];
+    if (!(u.https ? u.port == 443 : u.port == 80)) {
+        char d[8];
+        int m = 0, p = u.port;
+        out[n++] = ':';
+        do { d[m++] = (char)('0' + p % 10); p /= 10; } while (p && m < 7);
+        while (m && n < cap - 1) out[n++] = d[--m];
+    }
+    for (k = 0; pre[k] && n < cap - 1; k++) out[n++] = pre[k];
+    out[n] = 0;
+    n = wf_form_urlencode_append(out, cap, n, q);
+    if (n < 0) return -1;
+    for (k = 0; post[k] && n < cap - 1; k++) out[n++] = post[k];
+    if (n >= cap - 1) return -1;
+    out[n] = 0;
+    return 0;
 }

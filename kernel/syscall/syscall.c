@@ -38,6 +38,7 @@ static int syscall_heap_map_page(void* ctx, uint32_t va);
 #include "../net_socket.h"
 #include "../vga_console.h"
 #include "../line_edit.h"
+#include "../exec_args.h"
 #include "../../userspace/mohhdy_osui_bridge.h"
 #include "../input/usb_tablet.h"
 #include "../gfx_fb.h"
@@ -2256,10 +2257,23 @@ void syscall_handler(cpu_state_t* cpu) {
             
         // SYS_GETS - Lire une ligne depuis le clavier
         case SYS_GETS:
+            /* Lot 157: a program in a pipeline reads its piped input one
+             * line at a time (eax = length, OS_STDIN_EOF at the end). */
+            if (current_task && cpu->ecx > 0U && out_cap_has_input((int32_t)current_task->id)) {
+                if (!syscall_user_range((const void*)cpu->ebx, cpu->ecx, 1)) { cpu->eax = (uint32_t)OS_STDIN_EOF; break; }
+                cpu->eax = (uint32_t)out_cap_in_line((int32_t)current_task->id, (char*)cpu->ebx, (int)cpu->ecx);
+                break;
+            }
             /* Yield while the line is incomplete so a Ring 3 worker (the GGUF
              * disk copy, atadriver) keeps running. keyboard_getc would busy-wait
              * inside this syscall, and IRQ0 does not preempt a syscall. */
             sys_gets_cooperative((char*)cpu->ebx, cpu->ecx, cpu);
+            break;
+        case SYS_STDIN_READ:
+            /* Lot 157: the piped standard input (kernel/out_capture.h) */
+            if (!current_task) { cpu->eax = (uint32_t)OS_STDIN_TTY; break; }
+            if (cpu->ecx > 0U && !syscall_user_range((const void*)cpu->ebx, cpu->ecx, 1)) { cpu->eax = (uint32_t)OS_STDIN_EOF; break; }
+            cpu->eax = (uint32_t)out_cap_in_read((int32_t)current_task->id, (char*)cpu->ebx, (int)cpu->ecx);
             break;
             
         case SYS_EXEC:
@@ -4534,6 +4548,13 @@ int sys_out_capture(uint32_t op, uint32_t buf, uint32_t len) {
     switch (op) {
     case OS_OUTCAP_BEGIN:
         return out_cap_begin(self);
+    case OS_OUTCAP_BEGIN_PASS:
+        return out_cap_begin_mode(self, 1);
+    case OS_OUTCAP_INPUT:
+        if (len > OS_OUTCAP_IN_MAX) len = OS_OUTCAP_IN_MAX;
+        if (out_cap_owner() != self || (len > 0U && !syscall_user_range((const void*)buf, len, 0)))
+            return OS_OUTCAP_BAD;
+        return out_cap_set_input(self, (const char*)buf, (int)len);
     case OS_OUTCAP_READ:
         if (len == 0U || len > OS_OUTCAP_MAX + 1U || !syscall_user_range((const void*)buf, len, 1))
             return OS_OUTCAP_BAD;
@@ -4571,6 +4592,38 @@ int sys_out_capture(uint32_t op, uint32_t buf, uint32_t len) {
 
 /* SYS_EXEC : cree l'enfant, le parent passe TASK_WAITING. Le handler
  * appelle schedule() depuis le cadre user. SYS_EXIT reveille le waiter. */
+/* Lot 157: the whole argv of the caller for the child (exec_args.h):
+ * strings and pointer array at the top of its user stack, ECX = argc,
+ * EDX = argv, ESI = EXEC_ARGS_MAGIC, EBX = argv[1] (else argv[0]) as
+ * before, ESP below the block. Returns 0 or an EXEC_ARGS_* code. */
+static int exec_child_args(task_t* new_task, char* argv[]) {
+    static exec_args_t args;
+    static uint8_t block[EXEC_ARGS_BLOCK];
+    uint32_t argv_va = 0, sp = 0, arg1 = 0;
+    int rc, i;
+    extern vmm_directory_t* current_directory;
+    vmm_directory_t* old_dir;
+    char* dst;
+    rc = exec_args_copy(&args, argv);           /* read in the caller's address space */
+    if (rc != EXEC_ARGS_OK) return rc;
+    if (args.argc == 0) return EXEC_ARGS_OK;    /* no argv: the old start (EBX = 0) */
+    rc = exec_args_pack(&args, 0xB0000000u, block, (int)sizeof(block), &argv_va, &sp, &arg1);
+    if (rc < 0) return rc;
+    old_dir = current_directory;
+    vmm_switch_page_directory(new_task->vmm_dir->physical_addr);
+    current_directory = new_task->vmm_dir;
+    dst = (char*)(0xB0000000u - sizeof(block));
+    for (i = 0; i < (int)sizeof(block); i++) dst[i] = (char)block[i];
+    vmm_switch_page_directory(old_dir->physical_addr);
+    current_directory = old_dir;
+    new_task->cpu_state.ebx = arg1;
+    new_task->cpu_state.ecx = (uint32_t)args.argc;
+    new_task->cpu_state.edx = argv_va;
+    new_task->cpu_state.esi = EXEC_ARGS_MAGIC;
+    new_task->cpu_state.useresp = sp;
+    return EXEC_ARGS_OK;
+}
+
 int sys_exec(const char* path, char* argv[]) {
     int capacity_rc;
     task_t* new_task;
@@ -4585,26 +4638,10 @@ int sys_exec(const char* path, char* argv[]) {
         return -1;
     }
 
-    if (argv) {
-        char** argv_list = (char**)argv;
-        const char* src = 0;
-        if (argv_list[1]) src = argv_list[1];
-        else if (argv_list[0]) src = argv_list[0];
-        if (src) {
-            char kbuf[256];
-            int n = 0;
-            while (n < 255 && src[n] != '\0') { kbuf[n] = src[n]; n++; }
-            kbuf[n] = '\0';
-            extern vmm_directory_t* current_directory;
-            vmm_directory_t* old_dir = current_directory;
-            vmm_switch_page_directory(new_task->vmm_dir->physical_addr);
-            current_directory = new_task->vmm_dir;
-            char* dst = (char*)(0xB0000000 - 512);
-            for (int i = 0; i <= n; i++) dst[i] = kbuf[i];
-            vmm_switch_page_directory(old_dir->physical_addr);
-            current_directory = old_dir;
-            new_task->cpu_state.ebx = (uint32_t)(0xB0000000 - 512);
-        }
+    if (exec_child_args(new_task, argv) != EXEC_ARGS_OK) {
+        /* arguments over the bounds: the child never runs */
+        new_task->state = TASK_TERMINATED;
+        return OS_EXEC_ARGS_TOO_BIG;
     }
     new_task->parent_pid = current_task ? current_task->id : -1;
     new_task->waiter_pid = current_task ? current_task->id : 0;
@@ -4627,29 +4664,10 @@ int sys_spawn(const char* path, char* argv[]) {
         return -1;
     }
     // Passer au moins un argument texte (preferer argv[1] si present)
-    if (argv) {
-        char** argv_list = (char**)argv;
-        const char* src = 0;
-        if (argv_list[1]) src = argv_list[1];
-        else if (argv_list[0]) src = argv_list[0];
-        if (src) {
-            // Copier jusqu'a 255 octets
-            char kbuf[256];
-            int n = 0;
-            while (n < 255 && src[n] != '\0') { kbuf[n] = src[n]; n++; }
-            kbuf[n] = '\0';
-            // Ecrire dans la pile utilisateur de la nouvelle tache (en haut - 512)
-            vmm_directory_t* old_dir = current_directory;
-            vmm_switch_page_directory(new_task->vmm_dir->physical_addr);
-            current_directory = new_task->vmm_dir;
-            char* dst = (char*)(0xB0000000 - 512);
-            for (int i = 0; i <= n; i++) dst[i] = kbuf[i];
-            // Restaurer
-            vmm_switch_page_directory(old_dir->physical_addr);
-            current_directory = old_dir;
-            // Placer le pointeur dans EBX
-            new_task->cpu_state.ebx = (uint32_t)(0xB0000000 - 512);
-        }
+    if (exec_child_args(new_task, argv) != EXEC_ARGS_OK) {
+        /* arguments over the bounds: the child never runs */
+        new_task->state = TASK_TERMINATED;
+        return OS_EXEC_ARGS_TOO_BIG;
     }
     new_task->parent_pid = current_task ? current_task->id : -1;
     (void)out_cap_child((int32_t)current_task->id, (int32_t)new_task->id);

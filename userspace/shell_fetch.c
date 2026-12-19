@@ -2,6 +2,7 @@
  * /browser network loader (see shell_fetch.h). Real network: DNS over TCP,
  * TCP through the networker, TLS 1.2 with certificate checks against the
  * root store in /etc/ca-roots.pem. Offline pages in /web stay local files. */
+#include "wf_compat.h"
 #include "shell_fetch.h"
 #include "shell_desk.h"
 #include "wf_blocks.h"
@@ -49,6 +50,16 @@ static int g_cur;
 static int g_page_ok;
 static char g_blocks[2048];
 static int g_blocks_n;
+/* Lot 157: the reduced answer of the last POST form, bounded, so
+ * web-back shows it again (a GET of a POST address is another page) */
+#define POST_KEEP_MAX (32 * 1024)
+static char g_post_full[POST_KEEP_MAX];
+static int g_post_n;
+static wf_sections_t g_post_sec;
+static wf_form_page_t g_post_forms;
+static char g_post_blocks[sizeof(g_blocks)];
+static int g_post_blocks_n;
+static char g_post_url[WF_FORM_SUBMIT_MAX];
 
 /* Lot 72: images of the page shown in the GUI (atlas + decode buffers,
  * about 1.7 MiB, see wf_webimg.h) */
@@ -218,6 +229,17 @@ int shell_fetch_line(const char* line) {
             static char tu[sizeof(st.title) * 3 + 1];
             wf_display_to_utf8(st.title, (int)sizeof(st.title), tu, (int)sizeof(tu));
             print_string("fetch title "); print_string(tu); print_string("\n");
+        }
+        /* Lot 157: name the wall in front of the content (Lot 87 scan),
+         * as live https://www.google.com/search answers an enablejs page */
+        {
+            static wf_compat_t cp;
+            static char adv[200];
+            wf_compat_scan_ex((const char*)g_body, g_res.body_len, g_res.status, &cp);
+            if (cp.wall_kind != WF_WALL_NONE) {
+                print_string("fetch wall "); print_string(wf_compat_wall_name(cp.wall_kind)); print_string("\n");
+                if (wf_compat_advice(&cp, adv, (int)sizeof(adv)) > 0) { print_string("fetch advice "); print_string(adv); print_string("\n"); }
+            }
         }
         if (st.charset != WF_CS_UTF8) { print_string("fetch charset "); print_string(wf_charset_name(st.charset)); print_string("\n"); }
         (void)wf_html_text_display(reduced, st.out_bytes, g_text, max_show + 1 < (int)sizeof(g_text) ? max_show + 1 : (int)sizeof(g_text));
@@ -436,7 +458,7 @@ static int page_present(const wf_fetch_req_t* req, int use_css, char* src, int s
         wf_html_set_sitecss(0);
         wf_html_set_extcss(0, 0);
         wf_compat_scan_ex((const char *)g_body, g_res.body_len, g_res.status, &g_compat);
-        if (g_full_n > 0 && wf_section_index(g_full, g_full_n, &g_sec) > 0) {
+        if (g_full_n > 0 && wf_section_index_ex(g_full, g_full_n, &g_forms, &g_sec) > 0) {
             g_page_ok = 1;
             g_cur = 0;
             if (!shell_desk_nav_held()) shell_desk_note(final_url[0] ? final_url : g_res.url, st.title);
@@ -550,7 +572,7 @@ int shell_page_geom(const void *doc, char *src, int src_max) {
     wf_html_set_sitecss(0);
     wf_html_set_extcss(0, 0);
     if (again) fcopy(&g_forms, &keep);
-    if (g_full_n <= 0 || wf_section_index(g_full, g_full_n, &g_sec) <= 0) { g_page_ok = 0; return 0; }
+    if (g_full_n <= 0 || wf_section_index_ex(g_full, g_full_n, &g_forms, &g_sec) <= 0) { g_page_ok = 0; return 0; }
     g_cur = 0;
     n = wf_section_render(g_full, g_full_n, &g_sec, 0, &g_forms, src, src_max);
     if (g_img_on && n > 0) {
@@ -679,6 +701,7 @@ int shell_page_form_set(int n, const char* value) {
     return 0;
 }
 
+static void post_keep(const char* url);
 /* Lot 74: a form of the rendered page (webeng_finput.inc) sent with POST */
 int shell_page_request(const char* url, const char* body, int body_len, const char* ctype,
                        char* src, int src_max, char* final_url, int url_max,
@@ -688,7 +711,52 @@ int shell_page_request(const char* url, const char* body, int body_len, const ch
     if (!url || !body || body_len < 0) return -1;
     rq.method = "POST"; rq.body = body; rq.body_len = body_len;
     rq.ctype = (ctype && ctype[0]) ? ctype : "application/x-www-form-urlencoded"; rq.extra = 0;
-    return page_fetch(url, &rq, src, src_max, final_url, url_max, status, st_max);
+    {
+        int r = page_fetch(url, &rq, src, src_max, final_url, url_max, status, st_max);
+        if (r >= 0) post_keep(final_url && final_url[0] ? final_url : url);   /* Lot 157 */
+        return r;
+    }
+}
+
+/* Lot 157: keeps the page just presented (the answer of a POST form)
+ * when it fits POST_KEEP_MAX; else nothing is kept. */
+static void bcopy_raw(void* dst, const void* src, int n) {
+    char* d = (char*)dst;
+    const char* s = (const char*)src;
+    int i;
+    for (i = 0; i < n; i++) d[i] = s[i];
+}
+
+static void post_keep(const char* url) {
+    int i;
+    g_post_n = 0;
+    g_post_url[0] = 0;
+    if (!g_page_ok || g_full_n <= 0 || g_full_n > POST_KEEP_MAX || !url) return;
+    for (i = 0; i < g_full_n; i++) g_post_full[i] = g_full[i];
+    g_post_n = g_full_n;
+    bcopy_raw(&g_post_sec, &g_sec, (int)sizeof(g_sec));
+    bcopy_raw(&g_post_forms, &g_forms, (int)sizeof(g_forms));
+    for (i = 0; i < g_blocks_n && i < (int)sizeof(g_post_blocks); i++) g_post_blocks[i] = g_blocks[i];
+    g_post_blocks_n = i;
+    for (i = 0; url[i] && i < (int)sizeof(g_post_url) - 1; i++) g_post_url[i] = url[i];
+    g_post_url[i] = 0;
+}
+
+/* The kept POST answer becomes the shell page again (section 0 to src). */
+int shell_page_restore_post(const char* url, char* src, int src_max) {
+    int i;
+    if (!url || !src || g_post_n <= 0 || !g_post_url[0] || !s_eq(url, g_post_url)) return -1;
+    for (i = 0; i < g_post_n; i++) g_full[i] = g_post_full[i];
+    g_full_n = g_post_n;
+    bcopy_raw(&g_sec, &g_post_sec, (int)sizeof(g_sec));
+    bcopy_raw(&g_forms, &g_post_forms, (int)sizeof(g_forms));
+    for (i = 0; i < g_post_blocks_n; i++) g_blocks[i] = g_post_blocks[i];
+    g_blocks_n = g_post_blocks_n;
+    for (i = 0; g_post_url[i] && i < (int)sizeof(g_res.url) - 1; i++) g_res.url[i] = g_post_url[i];
+    g_res.url[i] = 0;
+    g_page_ok = 1;
+    g_cur = 0;
+    return shell_page_section(0, src, src_max);
 }
 
 /* Submits the form of the focused field (or field n when n >= 0): GET
@@ -728,17 +796,33 @@ int shell_page_submit(int n, char* src, int src_max, char* final_url, int url_ma
         {
             static char sq[WSEARCH_QUERY + 1];
             int route = wf_search_route(url, sub.method == WF_METHOD_POST ? sub.body : 0, sq, (int)sizeof(sq));
-            if (route == WF_ROUTE_WIKI || (route == WF_ROUTE_GOOGLE && sub.method == WF_METHOD_POST)) {
+            if (route == WF_ROUTE_WIKI) {
+                /* Lot 157: the search form of a wiki queries that wiki: its
+                 * own index.php search (the HTML page, served without
+                 * JavaScript; an exact title opens the article as the real
+                 * form does). It used to go to one fixed Wikipedia API
+                 * whatever the wiki of the page. A POST is sent as the GET
+                 * the wiki's form uses. */
+                static char wurl[WF_FORM_SUBMIT_MAX];
+                if (wf_wiki_search_url(url, sq, wurl, (int)sizeof(wurl)) == 0) {
+                    if (status) scat(status, st_max, "osui web wiki-form own-wiki ");
+                    return page_fetch(wurl, 0, src, src_max, final_url, url_max, status, st_max);
+                }
                 g_page_ok = 0;
-                if (route == WF_ROUTE_WIKI)
-                    return shell_search_wiki_form(sq, src, src_max, final_url, url_max, status, st_max);
+                return shell_search_wiki_form(sq, src, src_max, final_url, url_max, status, st_max);
+            }
+            if (route == WF_ROUTE_GOOGLE && sub.method == WF_METHOD_POST) {
+                g_page_ok = 0;
                 return shell_search_google_form(sq, src, src_max, final_url, url_max, status, st_max);
             }
         }
     }
     if (sub.method == WF_METHOD_POST) {
+        int r;
         rq.method = "POST"; rq.body = sub.body; rq.body_len = sub.body_len; rq.ctype = sub.content_type; rq.extra = 0;
-        return page_fetch(url, &rq, src, src_max, final_url, url_max, status, st_max);
+        r = page_fetch(url, &rq, src, src_max, final_url, url_max, status, st_max);
+        if (r >= 0) post_keep(final_url && final_url[0] ? final_url : url);
+        return r;
     }
     return page_fetch(url, 0, src, src_max, final_url, url_max, status, st_max);
 }

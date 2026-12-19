@@ -27,4 +27,9 @@ int wf_search_route(const char *url, const char *body, char *query, int cap);
 
 /* 1 when this control name is a search box (q, query, search, s). */
 int wf_search_field_name(const char *name);
+/* Lot 157: the own search of the wiki that serves form address url:
+ * "SCHEME://HOST[:PORT]/w/index.php?search=Q&title=Special%3ASearch"
+ * (Q urlencoded as UTF-8). 0, or -1 (no host, does not fit). */
+int wf_wiki_search_url(const char* url, const char* q, char* out, int cap);
+
 #endif

@@ -175,7 +175,7 @@ int wf_http_build_request_ka(const wf_url_t* u, const char* method, const char* 
     if (p >= 0) p = put(o, cap, p, " HTTP/1.1\r\nHost: ");
     if (p >= 0) p = put(o, cap, p, u->host);
     if (p >= 0 && u->port != (u->https ? 443 : 80)) { p = put(o, cap, p, ":"); if (p >= 0) p = put_int(o, cap, p, u->port); }
-    if (p >= 0) p = put(o, cap, p, "\r\nUser-Agent: Mohhdy-fetch/1.0\r\nAccept: text/html,text/plain,*/*\r\n"
+    if (p >= 0) p = put(o, cap, p, "\r\nUser-Agent: " WF_HTTP_USER_AGENT "\r\nAccept: text/html,text/plain,*/*\r\n"
                                    "Accept-Encoding: gzip, deflate\r\nConnection: ");
     if (p >= 0) p = put(o, cap, p, keepalive ? "keep-alive\r\n" : "close\r\n");
     if (p >= 0 && body_len >= 0) {

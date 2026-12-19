@@ -108,6 +108,12 @@ typedef struct {
      * the page written again goes to src (length > 0), 0 nothing to show,
      * -1 not for a live page. May be 0. */
     int (*page_js)(const char *line, char *src, int src_max, char *out, int out_max);
+    /* Lot 157: the answer of the last POST form (shell_page_restore_post)
+     * shown again by web-back / web-forward: url is its address, section 0
+     * goes to src (length > 0), -1 when that answer is no longer kept.
+     * The shell page (web-read, web-forms, sections) is that answer
+     * again. May be 0: the address is then fetched again. */
+    int (*restore_post)(const char *url, char *src, int src_max);
 } osui_web_page_ops_t;
 void osui_gui_set_web_page_ops(const osui_web_page_ops_t *ops);
 /* Lot 90: remembered values accepted from the list so far (page_offer_touch

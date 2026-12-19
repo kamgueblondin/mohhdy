@@ -92,7 +92,7 @@ static const char *OK = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-
 /* the head of a chunked POST, then each chunk as it is given */
 static void test_upload_wire_format(void) {
     static const char want_head[] =
-        "POST /lot154/up HTTP/1.1\r\nHost: 10.0.2.2:8067\r\nUser-Agent: Mohhdy-fetch/1.0\r\n"
+        "POST /lot154/up HTTP/1.1\r\nHost: 10.0.2.2:8067\r\nUser-Agent: Mozilla/5.0 (Mohhdy OS; i686) MohhdyWeb/157\r\n"
         "Accept: text/html,text/plain,*/*\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n"
         "Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n";
     int hl = (int)strlen(want_head);
