@@ -352,3 +352,54 @@ int wf_section_render(const char* src, int n, const wf_sections_t* s, int k, con
     b.o[b.n] = 0;
     return b.full ? -1 : b.n;
 }
+
+/* Lot 158: splits section k in two before a block start tag that lies
+ * strictly inside it and is not inside a link, when the kept stack there
+ * fits WF_SECTION_DEPTH. The open elements at the cut are stored so the
+ * next section reopens them. Returns the new section count, or -1 when
+ * the section cannot be split (too short, no block start, table full). */
+int wf_section_split(const char* src, int n, wf_sections_t* s, int k) {
+    int a, b, mid, best = -1, i, j, c, d;
+    stk_t st, bestst;
+    (void)n;
+    if (!s || k < 0 || k >= s->n || s->n >= WF_SECTION_MAX) return -1;
+    a = s->off[k];
+    b = s->off[k + 1];
+    mid = a + (b - a) / 2;
+    st.d = s->depth[k];
+    for (i = 0; i < st.d; i++) for (c = 0; c < WF_SECTION_TAG; c++) st.t[i][c] = s->open[k][i][c];
+    i = a;
+    bestst.d = 0;
+    while (i < b) {
+        if (src[i] == '<') {
+            char name[WF_SECTION_TAG];
+            int close, e = s_tag(src, b, i, name, (int)sizeof(name), &close);
+            if (!close && name[0] && i > a && is_block(name) && st.d <= WF_SECTION_DEPTH && !stk_has(&st, "a")) {
+                if (best < 0) { best = i; bestst = st; }
+                else {
+                    int db = best - mid, di = i - mid;
+                    if (db < 0) db = -db;
+                    if (di < 0) di = -di;
+                    if (di < db) { best = i; bestst = st; }
+                }
+            }
+            if (name[0]) { if (close) stk_pop(&st, name); else if (!is_void(name)) stk_push(&st, name); }
+            i = e;
+        } else i++;
+    }
+    if (best < 0) return -1;
+    for (j = s->n; j > k + 1; j--) {
+        s->off[j + 1] = s->off[j];
+        s->depth[j] = s->depth[j - 1];
+        for (d = 0; d < WF_SECTION_DEPTH; d++)
+            for (c = 0; c < WF_SECTION_TAG; c++) s->open[j][d][c] = s->open[j - 1][d][c];
+    }
+    s->off[k + 2] = s->off[k + 1];
+    s->off[k + 1] = best;
+    d = bestst.d > WF_SECTION_DEPTH ? WF_SECTION_DEPTH : bestst.d;
+    s->depth[k + 1] = (uint8_t)d;
+    for (j = 0; j < d; j++)
+        for (c = 0; c < WF_SECTION_TAG; c++) s->open[k + 1][j][c] = bestst.t[j][c];
+    s->n++;
+    return s->n;
+}

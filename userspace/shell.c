@@ -47,6 +47,14 @@ int shell_collab_line(const char* line);
 #include "shell_split.h"
 #include "shell_sum.h"
 #include "shell_pipe.h"
+#include "shell_stream.h"
+#include "shell_redir.h"
+#include "shell_json.h"
+#include "shell_csv.h"
+#include "shell_pipeutil.h"
+#include "shell_diff3.h"
+#include "shell_cron.h"
+static const char *shell_var_get(void *c, const char *name);
 #include "shell_xargs.h"
 #include "shell_script.h"
 #include "shell_posix.h"
@@ -2900,6 +2908,10 @@ static void cmd_cat(shell_context_t* ctx, char args[][128], int arg_count) {
     int size = 0;
     int kn;
     if (arg_count == 0) {
+        if (g_pipe_in_len > 0) {
+            for (int i = 0; i < g_pipe_in_len; i++) putc(g_pipe_in[i]);
+            return;
+        }
         print_error("cat: fichier manquant");
         return;
     }
@@ -3771,7 +3783,7 @@ static int is_builtin(const char* cmd) {
         "uniq", "cut", "tr", "nl", "tac", "rev", "seq", "diff", "cmp", "sha256sum", "crc32", "base64", "xxd", "fold", "paste", "comm",
         "find", "du", "tree", "basename", "dirname", "realpath",
         "expr", "calc", "factor", "sed",
-        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort", "md5sum", "sha1sum", "cksum", "expand", "unexpand", "base32", "sha512sum", "sha384sum", "b2sum", "tee", "bc", "xargs", "unset", "true", "false", "fmt", "shuf", "sum", "hexdump", "basenc", "look", "truncate", "dd", "yes", "ed", "patch", "pr", "csplit",
+        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort", "md5sum", "sha1sum", "cksum", "expand", "unexpand", "base32", "sha512sum", "sha384sum", "b2sum", "tee", "bc", "xargs", "unset", "true", "false", "fmt", "shuf", "sum", "hexdump", "basenc", "look", "truncate", "dd", "yes", "ed", "patch", "pr", "csplit", "jq", "csv", "envsubst", "colrm", "sponge", "semver", "ini", "diff3", "diffstat", "cronexpr", "urlparse",
         "logout", "reboot", "shutdown",
         "aistats", "aimode", "aihelp", "aitest",
         "session-new", "session-use", "session-status", "session-list", "session-end",
@@ -7801,6 +7813,59 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         ctx->last_rc = shpx_run(&shell_fs_io, ctx->current_dir, shpx_lookup(command), args, arg_count,
                                 sys_ticks() * 2654435761U + 1U, print_string, shz_print_err);
         return 1;
+    } else if (strcmp(command, "jq") == 0) {
+        /* Lot 158: RFC 8259 JSON parser & jq filter (shell_json.c) */
+        ctx->last_rc = shjson_cli(&shell_fs_io, ctx->current_dir, args, arg_count,
+                                  g_pipe_in, g_pipe_in_len, print_string, shz_print_err);
+        return 1;
+    } else if (strcmp(command, "csv") == 0) {
+        /* Lot 158: RFC 4180 CSV/TSV query, sort, stats & JSON export (shell_csv.c) */
+        ctx->last_rc = shcsv_cli(&shell_fs_io, ctx->current_dir, args, arg_count,
+                                 g_pipe_in, g_pipe_in_len, print_string, shz_print_err);
+        return 1;
+    } else if (strcmp(command, "envsubst") == 0) {
+        /* Lot 158: environment variable substitution (shell_pipeutil.c) */
+        ctx->last_rc = shpu_envsubst(shell_var_get, ctx, args, arg_count,
+                                     g_pipe_in, g_pipe_in_len, print_string, shz_print_err);
+        return 1;
+    } else if (strcmp(command, "colrm") == 0) {
+        /* Lot 158: remove character columns from stdin (shell_pipeutil.c) */
+        ctx->last_rc = shpu_colrm(args, arg_count, g_pipe_in, g_pipe_in_len,
+                                  print_string, shz_print_err);
+        return 1;
+    } else if (strcmp(command, "sponge") == 0) {
+        /* Lot 158: soak up stdin and write to file (shell_pipeutil.c) */
+        ctx->last_rc = shpu_sponge(&shell_fs_io, ctx->current_dir, args, arg_count,
+                                   g_pipe_in, g_pipe_in_len, print_string, shz_print_err);
+        return 1;
+    } else if (strcmp(command, "semver") == 0) {
+        /* Lot 158: SemVer 2.0.0 parse/cmp/bump/sort (shell_pipeutil.c) */
+        ctx->last_rc = shpu_semver(args, arg_count, g_pipe_in, g_pipe_in_len,
+                                   print_string, shz_print_err);
+        return 1;
+    } else if (strcmp(command, "ini") == 0) {
+        /* Lot 158: INI config reader/editor & JSON export (shell_pipeutil.c) */
+        ctx->last_rc = shpu_ini(&shell_fs_io, ctx->current_dir, args, arg_count,
+                                g_pipe_in, g_pipe_in_len, print_string, shz_print_err);
+        return 1;
+    } else if (strcmp(command, "diff3") == 0) {
+        /* Lot 158: 3-way merge (shell_diff3.c) */
+        ctx->last_rc = shd3_cli(&shell_fs_io, ctx->current_dir, args, arg_count,
+                                print_string, shz_print_err);
+        return 1;
+    } else if (strcmp(command, "diffstat") == 0) {
+        /* Lot 158: unified diff histogram summary (shell_diff3.c) */
+        ctx->last_rc = shd3_diffstat_cli(&shell_fs_io, ctx->current_dir, args, arg_count,
+                                         g_pipe_in, g_pipe_in_len, print_string, shz_print_err);
+        return 1;
+    } else if (strcmp(command, "cronexpr") == 0) {
+        /* Lot 158: POSIX cron expression parser & next-run calculator (shell_cron.c) */
+        ctx->last_rc = shcron_cli(args, arg_count, print_string, shz_print_err);
+        return 1;
+    } else if (strcmp(command, "urlparse") == 0) {
+        /* Lot 158: RFC 3986 URL parser & query tool (shell_cron.c) */
+        ctx->last_rc = shurl_cli(args, arg_count, print_string, shz_print_err);
+        return 1;
     } else if (strcmp(command, "xargs") == 0) {
         /* Lot 157: xargs [-n N] [-L N] [-I S] [-d C] [-0] [-t] [-r] [-s N] [-x]
          * [CMD [ARG...]]: items from the standard input, every built line
@@ -8230,18 +8295,103 @@ static int shell_pipe_kind(const char *line, int *n, int *err) {
     return 1;
 }
 
-/* Lot 156: runs the stages in order; each but the last is captured
- * (16 KiB) and given to the next one as /dev/stdin. The exit status is
- * the last stage's, as in sh. */
+/* Lot 158: SYS_PIPE (166) wrappers and concurrent ELF pipeline callbacks */
+static int sh_sys_pipe4(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3) {
+    int r;
+    asm volatile("int $0x80" : "=a"(r) : "a"(SYS_PIPE), "b"(op), "c"(a1), "d"(a2), "S"(a3) : "memory");
+    return r;
+}
+static int sh_st_create(void *c) { (void)c; return sh_sys_pipe4(OS_PIPE_CREATE, 0U, 0U, 0U); }
+static int sh_st_close_r(void *c, int id) { (void)c; return sh_sys_pipe4(OS_PIPE_CLOSE_READ, (uint32_t)id, 0U, 0U); }
+static int sh_st_close_w(void *c, int id) { (void)c; return sh_sys_pipe4(OS_PIPE_CLOSE_WRITE, (uint32_t)id, 0U, 0U); }
+static int sh_st_bind(void *c, int in_id, int out_id) { (void)c; return sh_sys_pipe4(OS_PIPE_BIND_NEXT, (uint32_t)in_id, (uint32_t)out_id, 0U); }
+static int sh_st_read(void *c, int id, char *dst, int max) { (void)c; return sh_sys_pipe4(OS_PIPE_READ, (uint32_t)id, (uint32_t)dst, (uint32_t)max); }
+static int sh_st_write(void *c, int id, const char *src, int len) { (void)c; return sh_sys_pipe4(OS_PIPE_WRITE, (uint32_t)id, (uint32_t)src, (uint32_t)len); }
+static int sh_st_status(void *c, int id, os_pipe_status_t *out) { (void)c; return sh_sys_pipe4(OS_PIPE_STATUS, (uint32_t)id, (uint32_t)out, 0U); }
+static int sh_st_destroy(void *c, int id) { (void)c; return sh_sys_pipe4(OS_PIPE_DESTROY, (uint32_t)id, 0U, 0U); }
+static int sh_st_nonblock(void *c, int id, int nb) { (void)c; return sh_sys_pipe4(OS_PIPE_SET_NONBLOCK, (uint32_t)id, (uint32_t)nb, 0U); }
+static void sh_st_yield(void *c) { (void)c; asm volatile("int $0x80" : : "a"(SYS_YIELD) : "memory"); }
+static void sh_st_emit(void *c, const char *buf, int len) {
+    char tmp[513];
+    int i, take = len > 512 ? 512 : len;
+    (void)c;
+    for (i = 0; i < take; i++) tmp[i] = buf[i];
+    tmp[take] = 0;
+    print_string(tmp);
+}
+static int sh_st_spawn(void *c, const char *stage_line) {
+    static char argv_buf[SHSTREAM_MAX_ARGV][SHSTREAM_ARG_LEN];
+    static char *sargv[SHSTREAM_MAX_ARGV + 2];
+    static char alt0[80];
+    int argc, i, pid;
+    (void)c;
+    argc = shstream_parse_argv(stage_line, argv_buf, SHSTREAM_MAX_ARGV);
+    if (argc <= 0) return -1;
+    for (i = 0; i < argc; i++) sargv[i] = argv_buf[i];
+    sargv[argc] = 0;
+    pid = spawn(argv_buf[0], sargv);
+    if (pid < 0 && pid != OS_TASK_CHILD_LIMIT) {
+        alt0[0] = 'b'; alt0[1] = 'i'; alt0[2] = 'n'; alt0[3] = '/';
+        for (i = 0; argv_buf[0][i] && i < 70; i++) alt0[4 + i] = argv_buf[0][i];
+        alt0[4 + i] = 0;
+        pid = spawn(alt0, sargv);
+    }
+    return pid;
+}
+static const shstream_ops_t g_shstream_ops = {
+    sh_st_create, sh_st_close_r, sh_st_close_w, sh_st_bind,
+    sh_st_read, sh_st_write, sh_st_status, sh_st_destroy,
+    sh_st_nonblock, sh_st_spawn, sh_st_yield, sh_st_emit
+};
+
+/* Lot 156/158: runs the stages in order; contiguous runs of 2+ spawned Ring 3
+ * ELF programs run concurrently over streaming kernel pipes (SYS_PIPE 166)
+ * without the 16 KiB stage cap. Single built-in stages keep the 16 KiB buffer. */
 static char g_pl_buf[2][SHPIPE_BUF_MAX];
 static void shell_run_pipeline(shell_context_t* ctx, int n) {
     g_awk_ctx = ctx;
     static char line[SHPIPE_LINE_MAX + 16];
+    int is_elf[SHPIPE_STAGES_MAX];
     int i, cur = 0, k;
     const char *in = 0;
     int in_len = 0;
+    for (i = 0; i < n && i < SHPIPE_STAGES_MAX; i++) {
+        char w[64];
+        shpipe_first_word(g_pl_stages[i], w, (int)sizeof(w));
+        is_elf[i] = (!shell_cmd_known(w) && shell_prog_exists(w)) ? 1 : 0;
+    }
     g_pipe_depth++;
     for (i = 0; i < n; i++) {
+        /* Lot 158: if i starts a run of 2..4 consecutive ELF stages, stream them concurrently */
+        if (i + 1 < n && is_elf[i] && is_elf[i + 1]) {
+            int j = i + 1;
+            int cnt, src_has_in = (i > 0) ? 1 : 0;
+            shstream_stats_t st;
+            while (j + 1 < n && is_elf[j + 1] && (j - i + 1) < 4) j++;
+            cnt = j - i + 1;
+            if (j < n - 1) {
+                if (shstream_run(&g_shstream_ops, ctx, &g_pl_stages[i], cnt,
+                                 src_has_in, in, in_len, g_pl_buf[cur], SHPIPE_BUF_MAX, &st) != 0) {
+                    print_error("pipeline: erreur tube noyau");
+                    ctx->last_rc = 1;
+                    break;
+                }
+                if (st.truncated) print_error("pipeline: sortie tronquee (16 Kio)");
+                in = g_pl_buf[cur];
+                in_len = strlen(g_pl_buf[cur]);
+                cur ^= 1;
+            } else {
+                if (shstream_run(&g_shstream_ops, ctx, &g_pl_stages[i], cnt,
+                                 src_has_in, in, in_len, 0, 0, &st) != 0) {
+                    print_error("pipeline: erreur tube noyau");
+                    ctx->last_rc = 1;
+                    break;
+                }
+                ctx->last_rc = 0;
+            }
+            i = j;
+            continue;
+        }
         for (k = 0; g_pl_stages[i][k]; k++) line[k] = g_pl_stages[i][k];
         line[k] = 0;
         if (i > 0 && shell_stage_wants_stdin(line)) strcpy(line + k, " " SHPIPE_STDIN);
@@ -8420,6 +8570,56 @@ void handle_line(shell_context_t* ctx, char* input_buffer) {
         if (kind == 1) {
             shell_run_pipeline(ctx, pn);
             return;
+        }
+    }
+
+    /* Lot 158: POSIX I/O redirections (>, >>, <, <<<, 2>, 2>&1, &>) on the
+     * one shared shell path (shell_redir.c) */
+    {
+        static int g_redir_depth = 0;
+        if (!g_redir_depth && !shell_raw_line(input_buffer) && shredir_has_redir(input_buffer)) {
+            static shredir_spec_t rspec;
+            static char rin[SHREDIR_IN_MAX];
+            static char rout[SHREDIR_IN_MAX];
+            char rerr[128], rw[64];
+            int rrc = shredir_parse(input_buffer, &rspec);
+            if (rrc == SHREDIR_OK && rspec.count > 0) {
+                shpipe_first_word(rspec.cmd, rw, (int)sizeof(rw));
+                if (shell_cmd_known(rw) || shell_prog_exists(rw)) {
+                    const char *sv_in = g_pipe_in;
+                    int sv_len = g_pipe_in_len;
+                    int rin_len = 0;
+                    g_redir_depth++;
+                    if (rspec.has_stdin) {
+                        if (shredir_prepare_stdin(&shell_fs_io, ctx->current_dir, &rspec,
+                                                  rin, SHREDIR_IN_MAX, &rin_len, rerr, (int)sizeof(rerr)) != SHREDIR_OK) {
+                            print_error(rerr);
+                            ctx->last_rc = 1;
+                            g_redir_depth--;
+                            return;
+                        }
+                        g_pipe_in = rin;
+                        g_pipe_in_len = rin_len;
+                    }
+                    if (rspec.has_stdout || rspec.has_stderr) {
+                        g_awk_ctx = ctx;
+                        (void)shell_awk_cmd(rspec.cmd, rout, SHREDIR_IN_MAX);
+                        if (shredir_apply_outputs(&shell_fs_io, ctx->current_dir, &rspec,
+                                                  rout, strlen(rout), "", 0, rerr, (int)sizeof(rerr)) != SHREDIR_OK) {
+                            print_error(rerr);
+                            ctx->last_rc = 1;
+                        }
+                    } else {
+                        g_hist_off++;
+                        handle_line(ctx, rspec.cmd);
+                        g_hist_off--;
+                    }
+                    g_pipe_in = sv_in;
+                    g_pipe_in_len = sv_len;
+                    g_redir_depth--;
+                    return;
+                }
+            }
         }
     }
 

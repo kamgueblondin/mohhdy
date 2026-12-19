@@ -1,4 +1,9 @@
 #include "../clipboard.h"
+#include "../pipe.h"
+static int pipe_blocking_write(int32_t pid, int pipe_id, const char *src, int len);
+static int pipe_blocking_read(int32_t pid, int pipe_id, char *dst, int max);
+static int pipe_blocking_gets(int32_t pid, int pipe_id, char *dst, int max);
+static int sys_pipe(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3);
 #include "../user_heap.h"
 static int syscall_heap_map_page(void* ctx, uint32_t va);
 #include "syscall.h"
@@ -2180,6 +2185,20 @@ void syscall_handler(cpu_state_t* cpu) {
         case SYS_PUTC:
             {
                 extern void write_serial(char a);
+                int outp = current_task ? pipe_task_stdout((int32_t)current_task->id) : 0;
+                if (outp > 0) {
+                    char ch = (char)cpu->ebx;
+                    int prc = pipe_blocking_write((int32_t)current_task->id, outp, &ch, 1);
+                    cpu->eax = (uint32_t)prc;
+                    if (prc == OS_PIPE_BROKEN &&
+                        pipe_record_broken_hit((int32_t)current_task->id) >= OS_PIPE_BROKEN_KILL) {
+                        task_report_parent_exit(current_task, 141, OS_TASK_EXIT_KILLED);
+                        task_wake_waiter(current_task);
+                        current_task->state = TASK_TERMINATED;
+                        schedule(cpu);
+                    }
+                    break;
+                }
                 /* Lot 46: a program launched from a desktop window prints
                  * into the bounded capture of that window (serial kept) */
                 if (!current_task || !out_cap_put((int32_t)current_task->id, (char)cpu->ebx))
@@ -2230,6 +2249,27 @@ void syscall_handler(cpu_state_t* cpu) {
         case SYS_PUTS:
             {
                 char* str = (char*)cpu->ebx;
+                int outp = current_task ? pipe_task_stdout((int32_t)current_task->id) : 0;
+                if (outp > 0 && str) {
+                    char tmp[1026];
+                    int n = 0;
+                    for (int i = 0; i < 1024 && str[i] != '\0'; i++) {
+                        char ch = str[i];
+                        if ((ch >= 32 && ch <= 126) || ch == '\n' || ch == '\r' || ch == '\t')
+                            tmp[n++] = ch;
+                    }
+                    tmp[n++] = '\n';
+                    int prc = pipe_blocking_write((int32_t)current_task->id, outp, tmp, n);
+                    cpu->eax = (uint32_t)prc;
+                    if (prc == OS_PIPE_BROKEN &&
+                        pipe_record_broken_hit((int32_t)current_task->id) >= OS_PIPE_BROKEN_KILL) {
+                        task_report_parent_exit(current_task, 141, OS_TASK_EXIT_KILLED);
+                        task_wake_waiter(current_task);
+                        current_task->state = TASK_TERMINATED;
+                        schedule(cpu);
+                    }
+                    break;
+                }
                 /* Lot 46: same capture as SYS_PUTC (see out_capture.h) */
                 int cap = current_task && out_cap_tracked((int32_t)current_task->id);
                 if (str) {
@@ -2257,6 +2297,13 @@ void syscall_handler(cpu_state_t* cpu) {
             
         // SYS_GETS - Lire une ligne depuis le clavier
         case SYS_GETS:
+            /* Lot 158: streaming kernel pipe stdin takes precedence */
+            if (current_task && cpu->ecx > 0U && pipe_task_stdin((int32_t)current_task->id) > 0) {
+                int inp = pipe_task_stdin((int32_t)current_task->id);
+                if (!syscall_user_range((const void*)cpu->ebx, cpu->ecx, 1)) { cpu->eax = (uint32_t)OS_STDIN_EOF; break; }
+                cpu->eax = (uint32_t)pipe_blocking_gets((int32_t)current_task->id, inp, (char*)cpu->ebx, (int)cpu->ecx);
+                break;
+            }
             /* Lot 157: a program in a pipeline reads its piped input one
              * line at a time (eax = length, OS_STDIN_EOF at the end). */
             if (current_task && cpu->ecx > 0U && out_cap_has_input((int32_t)current_task->id)) {
@@ -2270,9 +2317,16 @@ void syscall_handler(cpu_state_t* cpu) {
             sys_gets_cooperative((char*)cpu->ebx, cpu->ecx, cpu);
             break;
         case SYS_STDIN_READ:
-            /* Lot 157: the piped standard input (kernel/out_capture.h) */
+            /* Lot 158: streaming kernel pipe stdin first, then Lot 157 out_capture */
             if (!current_task) { cpu->eax = (uint32_t)OS_STDIN_TTY; break; }
             if (cpu->ecx > 0U && !syscall_user_range((const void*)cpu->ebx, cpu->ecx, 1)) { cpu->eax = (uint32_t)OS_STDIN_EOF; break; }
+            {
+                int inp = pipe_task_stdin((int32_t)current_task->id);
+                if (inp > 0) {
+                    cpu->eax = (uint32_t)pipe_blocking_read((int32_t)current_task->id, inp, (char*)cpu->ebx, (int)cpu->ecx);
+                    break;
+                }
+            }
             cpu->eax = (uint32_t)out_cap_in_read((int32_t)current_task->id, (char*)cpu->ebx, (int)cpu->ecx);
             break;
             
@@ -2809,6 +2863,9 @@ void syscall_handler(cpu_state_t* cpu) {
             break;
         case SYS_OUT_CAPTURE:
             cpu->eax = (uint32_t)sys_out_capture(cpu->ebx, cpu->ecx, cpu->edx);
+            break;
+        case SYS_PIPE:
+            cpu->eax = (uint32_t)sys_pipe(cpu->ebx, cpu->ecx, cpu->edx, cpu->esi);
             break;
         case SYS_HEAP_GROW:
             if (!current_task || current_task->type != TASK_TYPE_USER || !current_task->vmm_dir) {
@@ -4590,6 +4647,109 @@ int sys_out_capture(uint32_t op, uint32_t buf, uint32_t len) {
     }
 }
 
+/* Lot 158: streaming kernel pipes (SYS_PIPE 166) with cooperative kctx yields */
+static int pipe_yield_kctx(void) {
+    task_t* self = current_task;
+    if (!self || !self->syscall_frame || self->kctx_valid) return 0;
+    self->kctx_valid = 1U;
+    if (kctx_save(self->kctx) == 0) schedule(self->syscall_frame);
+    self->kctx_valid = 0U;
+    return 1;
+}
+
+static int pipe_blocking_write(int32_t pid, int pipe_id, const char* src, int len) {
+    int done = 0;
+    if (len < 0) return OS_PIPE_BAD;
+    if (len == 0) return pipe_write_nb(pid, pipe_id, src, 0);
+    while (done < len) {
+        int r = pipe_write_nb(pid, pipe_id, src + done, len - done);
+        if (r > 0) {
+            done += r;
+            continue;
+        }
+        if (r == OS_PIPE_AGAIN) {
+            if (pipe_is_nonblock(pipe_id)) return done > 0 ? done : OS_PIPE_AGAIN;
+            if (!pipe_yield_kctx()) return done > 0 ? done : OS_PIPE_AGAIN;
+            continue;
+        }
+        return done > 0 ? done : r;
+    }
+    return done;
+}
+
+static int pipe_blocking_read(int32_t pid, int pipe_id, char* dst, int max) {
+    if (max <= 0) return pipe_read_nb(pid, pipe_id, dst, max);
+    for (;;) {
+        int r = pipe_read_nb(pid, pipe_id, dst, max);
+        if (r != OS_PIPE_AGAIN) return r;
+        if (pipe_is_nonblock(pipe_id)) return OS_PIPE_AGAIN;
+        if (!pipe_yield_kctx()) return OS_PIPE_AGAIN;
+    }
+}
+
+static int pipe_blocking_gets(int32_t pid, int pipe_id, char* dst, int max) {
+    int n = 0;
+    if (!dst || max <= 0) return OS_STDIN_EOF;
+    if (max == 1) { dst[0] = 0; return 0; }
+    while (n < max - 1) {
+        char ch = 0;
+        int r = pipe_read_nb(pid, pipe_id, &ch, 1);
+        if (r == 1) {
+            if (ch == '\r') continue;
+            if (ch == '\n') break;
+            dst[n++] = ch;
+            continue;
+        }
+        if (r == 0) {
+            if (n == 0) { dst[0] = 0; return OS_STDIN_EOF; }
+            break;
+        }
+        if (r == OS_PIPE_AGAIN) {
+            if (pipe_is_nonblock(pipe_id)) {
+                if (n == 0) { dst[0] = 0; return OS_STDIN_EOF; }
+                break;
+            }
+            if (!pipe_yield_kctx()) break;
+            continue;
+        }
+        if (n == 0) { dst[0] = 0; return OS_STDIN_EOF; }
+        break;
+    }
+    dst[n] = 0;
+    return n;
+}
+
+static int sys_pipe(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3) {
+    int32_t self;
+    if (!current_task || current_task->type != TASK_TYPE_USER) return OS_PIPE_BAD;
+    self = (int32_t)current_task->id;
+    switch (op) {
+    case OS_PIPE_CREATE:
+        return pipe_create(self);
+    case OS_PIPE_CLOSE_READ:
+        return pipe_close_read(self, (int)a1);
+    case OS_PIPE_CLOSE_WRITE:
+        return pipe_close_write(self, (int)a1);
+    case OS_PIPE_BIND_NEXT:
+        return pipe_bind_next(self, (int)a1, (int)a2);
+    case OS_PIPE_READ:
+        if (a3 > 0U && !syscall_user_range((const void*)a2, a3, 1)) return OS_PIPE_BAD;
+        return pipe_blocking_read(self, (int)a1, (char*)a2, (int)a3);
+    case OS_PIPE_WRITE:
+        if (a3 > 0U && !syscall_user_range((const void*)a2, a3, 0)) return OS_PIPE_BAD;
+        return pipe_blocking_write(self, (int)a1, (const char*)a2, (int)a3);
+    case OS_PIPE_STATUS:
+        if (!syscall_user_range((const void*)a2, sizeof(os_pipe_status_t), 1)) return OS_PIPE_BAD;
+        return pipe_status(self, (int)a1, (os_pipe_status_t*)a2);
+    case OS_PIPE_DESTROY:
+        return pipe_destroy(self, (int)a1);
+    case OS_PIPE_SET_NONBLOCK:
+        return pipe_set_nonblock(self, (int)a1, (int)a2);
+    default:
+        return OS_PIPE_BAD;
+    }
+}
+
 /* SYS_EXEC : cree l'enfant, le parent passe TASK_WAITING. Le handler
  * appelle schedule() depuis le cadre user. SYS_EXIT reveille le waiter. */
 /* Lot 157: the whole argv of the caller for the child (exec_args.h):
@@ -4646,6 +4806,7 @@ int sys_exec(const char* path, char* argv[]) {
     new_task->parent_pid = current_task ? current_task->id : -1;
     new_task->waiter_pid = current_task ? current_task->id : 0;
     (void)out_cap_child((int32_t)current_task->id, (int32_t)new_task->id);
+    (void)pipe_on_spawn((int32_t)current_task->id, (int32_t)new_task->id);
     return 0;
 }
 
@@ -4671,6 +4832,7 @@ int sys_spawn(const char* path, char* argv[]) {
     }
     new_task->parent_pid = current_task ? current_task->id : -1;
     (void)out_cap_child((int32_t)current_task->id, (int32_t)new_task->id);
+    (void)pipe_on_spawn((int32_t)current_task->id, (int32_t)new_task->id);
     return new_task->id;
 }
 

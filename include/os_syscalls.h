@@ -2127,6 +2127,45 @@ typedef struct {
 #define SYS_STDIN_READ 165  /* ebx = buf, ecx = max: count, 0 at end, OS_STDIN_TTY */
 #define OS_STDIN_TTY (-2)   /* no piped input: read the keyboard as before */
 #define OS_STDIN_EOF (-1)
+
+/* Lot 158: streaming kernel pipes between Ring 3 tasks (kernel/pipe.c).
+ * SYS_PIPE: ebx = op, ecx/edx/esi = arguments of the op. */
+#define SYS_PIPE 166
+#define OS_PIPE_CREATE       1  /* -> pipe id (>= 1) */
+#define OS_PIPE_CLOSE_READ   2  /* ecx = id */
+#define OS_PIPE_CLOSE_WRITE  3  /* ecx = id */
+#define OS_PIPE_BIND_NEXT    4  /* ecx = stdin pipe id, edx = stdout pipe id for the next spawn */
+#define OS_PIPE_READ         5  /* ecx = id, edx = buf, esi = max */
+#define OS_PIPE_WRITE        6  /* ecx = id, edx = buf, esi = len */
+#define OS_PIPE_STATUS       7  /* ecx = id, edx = os_pipe_status_t * */
+#define OS_PIPE_DESTROY      8  /* ecx = id */
+#define OS_PIPE_SET_NONBLOCK 9  /* ecx = id, edx = 0/1 */
+#define OS_PIPE_OK       0
+#define OS_PIPE_BAD     (-1)   /* bad id, bad range or bad op */
+#define OS_PIPE_FULL    (-2)   /* no free pipe or binding slot */
+#define OS_PIPE_BROKEN  (-3)   /* write with no reader left */
+#define OS_PIPE_AGAIN   (-4)   /* would block (empty read / full write) */
+#define OS_PIPE_PERM    (-5)   /* caller is not the owner nor an attached end */
+#define OS_PIPE_MAX       16   /* pipes in the static pool */
+#define OS_PIPE_BUF     4096   /* ring buffer bytes per pipe */
+#define OS_PIPE_ENDS       8   /* reader or writer PIDs per pipe */
+#define OS_PIPE_BIND_MAX  32   /* tasks tracked for bindings */
+#define OS_PIPE_BROKEN_KILL 16 /* ignored broken-pipe writes before the writer is stopped */
+
+typedef struct {
+    uint32_t id;
+    int32_t  owner_pid;
+    uint32_t buffered;
+    uint32_t capacity;
+    uint32_t readers;
+    uint32_t writers;
+    uint32_t bytes_in;
+    uint32_t bytes_out;
+    uint32_t blocked_reads;
+    uint32_t blocked_writes;
+    uint32_t broken_writes;
+    uint32_t flags;            /* 1 nonblock, 2 EOF (empty, no writer), 4 no reader */
+} os_pipe_status_t;
 /* Lot 69 (US-080): read-only display facts for the form-factor plan.
  * ecx = os_display_info_t*. Any user task; nothing is changed. The size
  * comes from the EDID block of the Bochs/QEMU std VGA (MMIO BAR 2, read

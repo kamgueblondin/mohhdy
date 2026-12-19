@@ -46,6 +46,8 @@ int wf_section_render(const char* src, int n, const wf_sections_t* s, int k, con
                       char* out, int cap);
 /* Section that holds byte offset pos of the source, or 0. */
 int wf_section_of(const wf_sections_t* s, int pos);
+/* Lot 158: splits section k in two near its middle, at a block start. */
+int wf_section_split(const char* src, int n, wf_sections_t* s, int k);
 /* Lot 71: "web-find". Searches the page text (tags skipped, &amp; &lt;
  * &gt; &quot; decoded, case folded for ASCII and Latin-1 letters) for
  * needle (display bytes). Returns the first section >= from that holds a

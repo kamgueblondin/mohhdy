@@ -1105,6 +1105,9 @@ class H(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/lot157/"):
             self._lot157(self.path, urllib.parse.urlsplit(self.path).query)
             return
+        if self.path.startswith("/lot158/"):
+            self._lot158(self.path, urllib.parse.urlsplit(self.path).query)
+            return
         if self.path.startswith("/ka/"):
             self._ka_log()
             self._send(200, ("keep-alive answer %s\n" % self.path[4:]).encode(), "text/plain")
@@ -1822,6 +1825,40 @@ class H(http.server.BaseHTTPRequestHandler):
             return True
         return False
 
+
+    def _lot158(self, path, query):
+        """Lot 158: 25-row search results table beside a small 0-option form
+        (the exact link-density case that Lot 157's reader dropped)."""
+        route = path.split("?", 1)[0]
+        print("LOT158 GET %s" % route, flush=True)
+        if route == "/lot158/many.html":
+            rows = []
+            for i in range(1, 26):
+                rows.append(
+                    '<tr><td>%d. <a href="/lot158/item/%d">hit158 number %d</a></td></tr>'
+                    '<tr><td>Detailed snippet line for hit158 number %d with extra words for reader scoring.</td></tr>'
+                    % (i, i, i, i)
+                )
+            page = (
+                '<!doctype html><html><head><title>Lot 158 Many Results</title></head><body>'
+                '<form action="/lot158/many.html" method="GET">'
+                '<input type="text" name="q" value="mohhdy"><input type="submit" value="Search">'
+                '</form>'
+                '<table>%s</table>'
+                '</body></html>' % "".join(rows)
+            )
+            self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if route.startswith("/lot158/item/"):
+            num = route.rsplit("/", 1)[-1]
+            page = (
+                '<!doctype html><html><head><title>Item %s</title></head><body>'
+                '<main><h1>item158 page %s</h1><p>Opened item %s from the 25-row search table.</p></main>'
+                '</body></html>' % (html.escape(num), html.escape(num), html.escape(num))
+            )
+            self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        self._send(404, b"not found\n", "text/plain")
 
     def _lot157(self, path, query, post=False):
         """Lot 157: a small search engine for the browser test of

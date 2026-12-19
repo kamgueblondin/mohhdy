@@ -14,7 +14,7 @@
 #define MOHHDY_OSUI_PYTHON_FACADE 0
 #define MOHHDY_OSUI_LLM_KIND "stub_echo"
 #define MOHHDY_SHELL_PROMPT "MOHHDY>"
-#define MOHHDY_SHELL_COMMAND_COUNT 571
+#define MOHHDY_SHELL_COMMAND_COUNT 582
 
 static const char * const mohhdy_shell_commands[] = {
     "[",
@@ -153,6 +153,7 @@ static const char * const mohhdy_shell_commands[] = {
     "collab-vote",
     "collab-votes",
     "collab-work",
+    "colrm",
     "column",
     "comm",
     "compat-check",
@@ -162,7 +163,9 @@ static const char * const mohhdy_shell_commands[] = {
     "cookies",
     "cp",
     "crc32",
+    "cronexpr",
     "csplit",
+    "csv",
     "cut",
     "date",
     "dd",
@@ -179,6 +182,8 @@ static const char * const mohhdy_shell_commands[] = {
     "devsync-show",
     "devsync-sync",
     "diff",
+    "diff3",
+    "diffstat",
     "dir",
     "dirname",
     "display-info",
@@ -187,6 +192,7 @@ static const char * const mohhdy_shell_commands[] = {
     "echo",
     "ed",
     "env",
+    "envsubst",
     "escalate",
     "exit",
     "expand",
@@ -236,10 +242,12 @@ static const char * const mohhdy_shell_commands[] = {
     "id-key",
     "img-info",
     "info",
+    "ini",
     "ipc-recv",
     "ipc-send",
     "jobs",
     "join",
+    "jq",
     "js",
     "kill",
     "kill-children",
@@ -425,6 +433,7 @@ static const char * const mohhdy_shell_commands[] = {
     "search-engine",
     "search-open",
     "sed",
+    "semver",
     "seq",
     "service-event-pull",
     "service-find",
@@ -451,6 +460,7 @@ static const char * const mohhdy_shell_commands[] = {
     "spawn",
     "spill-drops",
     "split",
+    "sponge",
     "stage",
     "stage-prompt",
     "stat",
@@ -510,6 +520,7 @@ static const char * const mohhdy_shell_commands[] = {
     "unset",
     "unzip",
     "uptime",
+    "urlparse",
     "vfs-backend-grant",
     "vfs-backend-grant-mutate",
     "vfs-backend-grant-read",
