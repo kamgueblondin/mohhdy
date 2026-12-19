@@ -95,14 +95,14 @@ void shpipe_first_word(const char *stage, char *out, int max) {
  * vals = the options that take the next word as their value */
 typedef struct { const char *name; int need; const char *vals; } filt_t;
 static const filt_t k_filters[] = {
-    { "cat", 0, "" }, { "wc", 0, "" }, { "sort", 0, "" }, { "uniq", 0, "" },
-    { "head", 0, "-n" }, { "tail", 0, "-n" }, { "nl", 0, "" }, { "tac", 0, "" },
+    { "cat", 0, "" }, { "wc", 0, "" }, { "sort", 0, "" }, { "uniq", 0, "-f -s -w" },
+    { "head", 0, "-n" }, { "tail", 0, "-n" }, { "nl", 0, "-b -n -w -s -v -i" }, { "tac", 0, "-s" },
     { "rev", 0, "" }, { "fold", 0, "-w" }, { "cut", 0, "-d -f -c" },
     { "grep", 1, "" }, { "awk", 1, "-F" }, { "sed", 1, "" },
     { "md5sum", 0, "" }, { "sha1sum", 0, "" }, { "sha256sum", 0, "" }, { "sha512sum", 0, "" },
     { "sha384sum", 0, "" }, { "b2sum", 0, "" }, { "cksum", 0, "" }, { "crc32", 0, "" },
     { "base64", 0, "" }, { "base32", 0, "-w" }, { "xxd", 0, "-s -l" }, { "od", 0, "" },
-    { "strings", 0, "" }, { "bc", 0, "" }, { "expand", 0, "-t" }, { "unexpand", 0, "-t" }, { "column", 0, "-s" },
+    { "strings", 0, "" }, { "bc", 0, "" }, { "expand", 0, "-t" }, { "unexpand", 0, "-t" }, { "column", 0, "-s" }, { "paste", 0, "-d" },
 };
 
 /* 1 when opt is one of the blank-separated words of vals */

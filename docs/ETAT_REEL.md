@@ -8,6 +8,45 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
+## Lot 157 (spawned ELF programs in pipelines and awk, full argv, browser search; base cc01637, PR 317)
+
+- Spawned Ring 3 ELF programs (initrd) now sit in shell pipelines and
+  in awk (cmd | getline, print | cmd, system()): they read the stage
+  input through SYS_STDIN_READ or SYS_GETS (piped standard input of the
+  Lot 46 capture, 16 KiB, owner-only, descendants only) and their output
+  is captured into the next stage, on the one shell path of console and
+  GUI terminal. Host test test_lot157_stdin.c; QEMU make qemu-lot157
+  with the test-initrd programs pipeupper and pipecount.
+- xargs (-n -L -I -d -0 -t -r -s -x) runs every built line back through
+  the shared shell path (shell_xargs.c, test_lot157_xargs.c compared
+  with GNU xargs -t), typed in QEMU.
+- paste, fold, nl, uniq and tac follow coreutils (paste - -, -s, -d
+  lists; fold tabs and -s; nl -b -n -w -s -v -i; uniq -D -f -s -w; tac
+  -s -b), checked against coreutils 9. make coverage compiles each
+  shared source once per flag set (build/objcache) and starts the
+  longest tests first (the Lot 156 job timed out at 15m16s).
+- Spawned programs get their full argv (kernel/exec_args.c, start.s:
+  16 strings, 255 bytes each, 1024 in all), test_lot157_argv.c and
+  argecho in QEMU, pipelines included.
+- POSIX ed, patch, pr and csplit; grep, head, tail, sort and wc; fmt,
+  shuf, sum, hexdump, basenc, look, truncate, dd and yes; scripting on
+  the shared path.
+- Browser: web-links, web-follow, web-back / web-forward on the GUI
+  history; the POST answer of a search form is laid out (form-weighted
+  sections) and kept in history; a wiki search form queries its own
+  wiki. Verified live on lite.duckduckgo.com (search, links, a real
+  result opened, back) and en.wikipedia.org (search opens the article,
+  web-read prints it). The shell keeps the last POST answer (32 KiB) so
+  back restores it for the window and web-read alike.
+- A URL with a query typed at the prompt is a command, not a question
+  for the assistant (shell_is_question); spawn passes its words as argv.
+- make qemu-lot157 runs its 1x and 2x boots side by side.
+- Partial: the stage input is the whole previous output (16 KiB), not a
+  stream; live Google stops at its enablejs wall. US-031 partial,
+  phase3_complete=false.
+- First gap for Lot 158: streaming kernel pipes between spawned stages.
+  Details: docs/lot157_plan.md.
+
 ## Lot 156 (JS atom collection, RequestInit integrity and redirect, 2x chrome of every window; base 29074b0, PR 315)
 
 - Atom collection (first gap of Lot 155): the JS intern table no longer

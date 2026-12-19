@@ -40,4 +40,20 @@ int shell_posix_quoting(const char *command);
 void shell_ai_latency(uint32_t ticks, uint32_t hz, uint32_t tokens,
                       uint32_t *total_ms, uint32_t *per_token_ms);
 
+/* Lot 157: 1 when a typed line is a question for the assistant (AI
+ * mode). A line whose first word is a known command (first_is_command)
+ * never is: "web-open https://h/p?q=1" is a command. Otherwise a '?'
+ * counts only at the end of a word (a question mark), not inside a word
+ * ("a?b", a URL query) nor in a word holding "://"; the opening words
+ * comment, pourquoi, qu'est-ce, explain, what, how and why count as whole
+ * words ("however" is not "how"). */
+int shell_is_question(const char *in, int first_is_command);
+
+/* Lot 157: the argv of a spawned program from the shell words: out[0] is
+ * prog, out[1..n] the args, out[n+1] = 0. At most max_out - 1 entries and
+ * the kernel bounds (16 strings, 255 bytes each, 1024 in all, see
+ * kernel/exec_args.h). Returns argc, or -1 when the words do not fit
+ * (the kernel would refuse them). */
+int shell_spawn_argv(const char *prog, char args[][SHELL_ARG_MAX_LEN], int n, char **out, int max_out);
+
 #endif

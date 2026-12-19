@@ -47,6 +47,11 @@ int shell_collab_line(const char* line);
 #include "shell_split.h"
 #include "shell_sum.h"
 #include "shell_pipe.h"
+#include "shell_xargs.h"
+#include "shell_script.h"
+#include "shell_posix.h"
+#include "shell_lines.h"
+#include "shell_edit.h"
 #include "shell_bc.h"
 #include "shell_tar.h"
 #include "shell_arcmeta.h"
@@ -187,6 +192,25 @@ static int g_hist_off;   /* Lot 156: commands run by awk stay out of the history
 static shell_context_t *g_awk_ctx;
 static int shell_awk_cmd(const char *cmd, char *out, int cap);
 static int shell_awk_pipe(const char *cmd, const char *in, int n, char *out, int cap);
+/* Lot 157: one command line built by xargs, run on the shared path with
+ * no piped input of its own (the items already came from it) */
+static shell_context_t *g_xargs_ctx;
+static int shell_xargs_line(const char *cmd, void *unused) {
+    static char line[MAX_COMMAND_LENGTH];
+    const char *sv_in = g_pipe_in;
+    int sv_len = g_pipe_in_len, i;
+    (void)unused;
+    if (!g_xargs_ctx) return 1;
+    for (i = 0; cmd[i] && i < MAX_COMMAND_LENGTH - 1; i++) line[i] = cmd[i];
+    line[i] = 0;
+    g_pipe_in = 0; g_pipe_in_len = 0;
+    g_xargs_ctx->last_rc = 0;
+    g_hist_off++;
+    handle_line(g_xargs_ctx, line);
+    g_hist_off--;
+    g_pipe_in = sv_in; g_pipe_in_len = sv_len;
+    return g_xargs_ctx->last_rc;
+}
 
 void putc(char c) {
     if (g_cap_buf) {
@@ -1151,6 +1175,18 @@ void set_env_var(shell_context_t* ctx, const char* name, const char* value) {
         strcpy(ctx->env_vars[ctx->env_count].name, name);
         strcpy(ctx->env_vars[ctx->env_count].value, value);
         ctx->env_count++;
+    }
+}
+
+/* Lot 157: unset NAME (the table keeps its order) */
+void unset_env_var(shell_context_t* ctx, const char* name) {
+    int i, j;
+    for (i = 0; i < ctx->env_count; i++) {
+        if (strcmp(ctx->env_vars[i].name, name) == 0) {
+            for (j = i; j < ctx->env_count - 1; j++) ctx->env_vars[j] = ctx->env_vars[j + 1];
+            ctx->env_count--;
+            return;
+        }
     }
 }
 
@@ -3723,7 +3759,7 @@ static int is_builtin(const char* cmd) {
         "help", "ls", "dir", "ps", "task-metrics", "task-priority", "task-name", "task-capacity", "task-suspend", "task-resume", "kill-children", "children", "wait-any-result", "child-exit-count", "task-delegate", "task-events", "task-events-observe", "task-events-clear", "task-event", "task-events-forget", "task-summary", "task-events-notify", "task-events-filter", "task-events-notify-status", "task-events-watch", "task-events-unwatch", "task-events-watch-clear", "task-events-watch-status", "task-events-notify-stats", "task-events-notify-stats-clear", "task-event-replay", "task-priority-child", "task-priority-child-status", "task-events-budget", "task-events-budget-status", "fat16-list", "fat16-cat", "ata-status", "ata-debug-crash", "net-relay-status", "net-wire-status", "net-if", "lspci", "pci-rescan", "devices", "child-result", "child-result-any", "child-results", "child-results-clear", "child-results-observe", "child-results-forget", "wait", "wait-result", "sysinfo", "info", "mem", "memory",
         "history", "env", "echo", "write", "append", "touch", "clear", "cls", "exit", "quit",
         "ai", "ai-mode", "ai-help", "ai-test", "ai-stats", "ai-provider", "ai-model", "ai-runtime", "ai-continue", "ai-peer-listen", "ai-peer-accept", "ai-peer-tls-poll", "ai-peer-tls-poll", "ai-metier", "net-status",
-        "pm", "pm-check", "pm-run", "pm-test", "pm-doc", "pm-disasm", "pm-debug", "pm-compile", "pm-exec", "pm-say", "pm-version", "pm-versions", "pm-edit", "pm-ide", "pm-catalog", "pm-catalog-search", "pm-catalog-fetch", "pm-install", "pm-certify", "pm-verify", "pm-ca-init", "pm-ca-sign", "pm-ca-verify", "pm-cross", "pm-assist", "pm-ca-revoke", "pm-ca-seal", "grpc-wire", "grpc-serve", "grpc-call", "grpc-calls", "grpc-tls-serve", "grpc-tls-call", "fetch", "http-get", "search", "search-open", "search-engine", "search-config", "cookies", "bookmark", "web-history", "web-back", "web-forward", "web-tab", "autofill", "settings", "web-open", "web-load", "web-forms", "web-read", "web-section", "web-input", "web-submit", "web-preview", "web-fill", "web-css", "web-find", "web-fclick", "web-fkey", "web-ftype", "web-fstate", "web-scroll", "web-bscroll", "web-images", "web-anim", "http-cache", "http-keepalive", "tls-suite", "web-render", "web-dom", "web-inspect", "web-console", "web-perf", "js", "web-js",
+        "pm", "pm-check", "pm-run", "pm-test", "pm-doc", "pm-disasm", "pm-debug", "pm-compile", "pm-exec", "pm-say", "pm-version", "pm-versions", "pm-edit", "pm-ide", "pm-catalog", "pm-catalog-search", "pm-catalog-fetch", "pm-install", "pm-certify", "pm-verify", "pm-ca-init", "pm-ca-sign", "pm-ca-verify", "pm-cross", "pm-assist", "pm-ca-revoke", "pm-ca-seal", "grpc-wire", "grpc-serve", "grpc-call", "grpc-calls", "grpc-tls-serve", "grpc-tls-call", "fetch", "http-get", "search", "search-open", "search-engine", "search-config", "cookies", "bookmark", "web-history", "web-back", "web-forward", "web-tab", "autofill", "settings", "web-open", "web-load", "web-forms", "web-read", "web-section", "web-input", "web-submit", "web-preview", "web-fill", "web-css", "web-find", "web-fclick", "web-fkey", "web-ftype", "web-fstate", "web-scroll", "web-bscroll", "web-links", "web-follow", "web-images", "web-anim", "http-cache", "http-keepalive", "tls-suite", "web-render", "web-dom", "web-inspect", "web-console", "web-perf", "js", "web-js",
         "prod-sample", "prod-inject", "prod-metrics", "prod-predict", "prod-alert-add", "prod-alert-del", "prod-alerts",
         "prod-log-append", "prod-log-analyze", "prod-backup", "prod-backups", "prod-backup-verify", "prod-backup-corrupt",
         "prod-restore", "prod-manifest", "prod-deploy", "prod-rollback", "prod-scale-sim", "prod-scale-run", "prod-scale-status", "prod-scale-stop", "persist-save", "persist-load", "persist-status", "persist-auto", "persist-passphrase", "persist-unlock", "prod-integrity", "prod-bench", "prod-diag",
@@ -3735,7 +3771,7 @@ static int is_builtin(const char* cmd) {
         "uniq", "cut", "tr", "nl", "tac", "rev", "seq", "diff", "cmp", "sha256sum", "crc32", "base64", "xxd", "fold", "paste", "comm",
         "find", "du", "tree", "basename", "dirname", "realpath",
         "expr", "calc", "factor", "sed",
-        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort", "md5sum", "sha1sum", "cksum", "expand", "unexpand", "base32", "sha512sum", "sha384sum", "b2sum", "tee", "bc",
+        "printf", "od", "strings", "cal", "column", "join", "numfmt", "awk", "split", "tsort", "md5sum", "sha1sum", "cksum", "expand", "unexpand", "base32", "sha512sum", "sha384sum", "b2sum", "tee", "bc", "xargs", "unset", "true", "false", "fmt", "shuf", "sum", "hexdump", "basenc", "look", "truncate", "dd", "yes", "ed", "patch", "pr", "csplit",
         "logout", "reboot", "shutdown",
         "aistats", "aimode", "aihelp", "aitest",
         "session-new", "session-use", "session-status", "session-list", "session-end",
@@ -3946,21 +3982,23 @@ static void cmd_spawn(shell_context_t* ctx, char args[][128], int arg_count) {
             return;
         }
     }
-    pid = spawn(args[0], 0);
-    if (pid == OS_TASK_CHILD_LIMIT) {
-        print_error("spawn: capacité de quatre enfants atteinte");
-        return;
-    }
-    if (pid < 0) {
-        char alt[80];
-        int i = 0;
-        alt[0] = 'b'; alt[1] = 'i'; alt[2] = 'n'; alt[3] = '/';
-        while (args[0][i] && i < 70) {
-            alt[4 + i] = args[0][i];
-            i++;
+    /* Lot 157: the program gets its words as argv (kernel/exec_args.c) */
+    {
+        static char* sargv[18];
+        int sargc = shell_spawn_argv(args[0], &args[1], arg_count - 1, sargv, 18);
+        if (sargc < 0) {
+            print_error("spawn: arguments trop longs (16 mots, 1024 octets)");
+            return;
         }
-        alt[4 + i] = '\0';
-        pid = spawn(alt, 0);
+        pid = spawn(args[0], sargv);
+        if (pid < 0 && pid != OS_TASK_CHILD_LIMIT) {
+            static char alt0[80];
+            int i = 0;
+            alt0[0] = 'b'; alt0[1] = 'i'; alt0[2] = 'n'; alt0[3] = '/';
+            while (args[0][i] && i < 70) { alt0[4 + i] = args[0][i]; i++; }
+            alt0[4 + i] = 0;
+            pid = spawn(alt0, sargv);
+        }
     }
     if (pid == OS_TASK_CHILD_LIMIT) {
         print_error("spawn: capacité de quatre enfants atteinte");
@@ -5868,6 +5906,46 @@ static void cmd_img_info(shell_context_t* ctx, char args[][128], int arg_count) 
     ctx->last_rc = rc == IMGDEC_OK ? 0 : 1;
 }
 
+/* Lot 157: grep, head, tail, sort and wc are POSIX (shell_lines.c: 64 KiB,
+ * 4096 lines, the usual options, several files, /dev/stdin in pipelines).
+ * The historical form typed at the prompt (grep PAT FILE, sort FILE,
+ * head/tail [-n N] FILE) keeps its status line after the output ("grep
+ * hits N", "sort ok N FILE"...), and wc FILE keeps its historical
+ * command, so the scripts that read those lines still work. */
+static int g_ln_lines;
+static void shell_ln_out(const char *s) {
+    int k;
+    for (k = 0; s[k]; k++) if (s[k] == '\n') g_ln_lines++;
+    print_string(s);
+}
+static void cmd_wc(shell_context_t* ctx, char args[][128], int arg_count);
+static void cmd_grep_r(shell_context_t* ctx, char args[][128], int arg_count);
+static void shz_print_err(const char* s);
+static void shell_lines_cmd(shell_context_t* ctx, int prog, char args[][128], int arg_count) {
+    int hist = !g_pipe_in && !g_pipe_depth && shln_historical(prog, args, arg_count);
+    if (prog == SHLN_WC && hist) { cmd_wc(ctx, args, arg_count); ctx->last_rc = 0; return; }
+    if (prog == SHLN_GREP && arg_count >= 1 && strcmp(args[0], "-r") == 0) {
+        cmd_grep_r(ctx, args, arg_count);
+        ctx->last_rc = 0;
+        return;
+    }
+    g_ln_lines = 0;
+    ctx->last_rc = shln_run(&shell_fs_io, ctx->current_dir, prog, args, arg_count, shell_ln_out, shz_print_err);
+    if (!hist || ctx->last_rc > 1) return;
+    if (prog == SHLN_GREP) {
+        if (g_ln_lines == 0) { print_string("(aucune correspondance)\n"); return; }
+        print_string("grep hits ");
+        print_int(g_ln_lines);
+        print_string("\n");
+        return;
+    }
+    print_string(prog == SHLN_SORT ? "sort ok " : prog == SHLN_HEAD ? "head ok " : "tail ok ");
+    print_int(g_ln_lines);
+    print_string(" ");
+    print_string(args[arg_count - 1]);
+    print_string("\n");
+}
+
 static void cmd_wc(shell_context_t* ctx, char args[][128], int arg_count) {
     char path[RAMFS_PATH_MAX];
     char kbuf[1024];
@@ -7222,6 +7300,25 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
     } else if (strcmp(command, "env") == 0) {
         cmd_env(ctx, args, arg_count);
         return 1;
+    } else if (strcmp(command, "unset") == 0) {
+        /* Lot 157: unset NAME... (a name that is not set is not an error) */
+        int a;
+        ctx->last_rc = 0;
+        for (a = 0; a < arg_count; a++) {
+            if (!shs_valid_name(args[a])) {
+                print_error("unset: nom invalide");
+                ctx->last_rc = 1;
+                continue;
+            }
+            unset_env_var(ctx, args[a]);
+        }
+        return 1;
+    } else if (strcmp(command, "true") == 0) {
+        ctx->last_rc = 0;
+        return 1;
+    } else if (strcmp(command, "false") == 0) {
+        ctx->last_rc = 1;
+        return 1;
     } else if (strcmp(command, "echo") == 0) {
         cmd_echo(ctx, args, arg_count);
         return 1;
@@ -7601,7 +7698,8 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         return 1;
     } else if (strcmp(command, "web-open") == 0 || strcmp(command, "web-load") == 0 || strcmp(command, "web-forms") == 0 || strcmp(command, "web-section") == 0 || strcmp(command, "web-input") == 0 || strcmp(command, "web-submit") == 0 || strcmp(command, "web-preview") == 0 || strcmp(command, "web-fill") == 0 || strcmp(command, "web-css") == 0 || strcmp(command, "web-find") == 0 ||
                strcmp(command, "web-fclick") == 0 || strcmp(command, "web-fkey") == 0 || strcmp(command, "web-ftype") == 0 ||
-               strcmp(command, "web-fstate") == 0 || strcmp(command, "web-scroll") == 0 || strcmp(command, "web-bscroll") == 0) {
+               strcmp(command, "web-fstate") == 0 || strcmp(command, "web-scroll") == 0 || strcmp(command, "web-bscroll") == 0 ||
+               strcmp(command, "web-links") == 0 || strcmp(command, "web-follow") == 0) {
         /* Lot 71: same code as the GUI input line (osui_gui_web_command);
          * Lot 74: the forms of the rendered page too */
         static char line[400], out[4096];
@@ -7669,10 +7767,10 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         cmd_export(ctx, args, arg_count);
         return 1;
     } else if (strcmp(command, "grep") == 0) {
-        cmd_grep(ctx, args, arg_count);
+        shell_lines_cmd(ctx, shln_lookup("grep"), args, arg_count);   /* Lot 157 */
         return 1;
     } else if (strcmp(command, "wc") == 0) {
-        cmd_wc(ctx, args, arg_count);
+        shell_lines_cmd(ctx, shln_lookup("wc"), args, arg_count);   /* Lot 157 */
         return 1;
     } else if (strcmp(command, "gzip") == 0) {
         cmd_gz(ctx, SHZ_GZIP, args, arg_count);
@@ -7680,6 +7778,49 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
     } else if (strcmp(command, "bc") == 0) {
         /* Lot 156: bc FICHIER, or cmd | bc (shell_bc.c) */
         ctx->last_rc = shbc_run(&shell_fs_io, ctx->current_dir, args, arg_count, print_string, shz_print_err);
+        return 1;
+    } else if (shed_lookup(command) >= 0) {
+        /* Lot 157: ed, patch, pr and csplit (shell_edit.c); ed and patch
+         * read their script or diff from /dev/stdin (cmd | ed FILE) */
+        char utc[16], date[20];
+        const char *d = 0;
+        if (sys_rtc_utc(utc) == 0) {
+            static const int pos[16] = { 0, 1, 2, 3, -1, 4, 5, -1, 6, 7, -2, 8, 9, -3, 10, 11 };
+            int k;
+            for (k = 0; k < 16; k++)
+                date[k] = pos[k] >= 0 ? utc[pos[k]] : pos[k] == -2 ? ' ' : pos[k] == -3 ? ':' : '-';
+            date[16] = 0;
+            d = date;
+        }
+        ctx->last_rc = shed_run(&shell_fs_io, ctx->current_dir, shed_lookup(command), args, arg_count, d,
+                                print_string, shz_print_err);
+        return 1;
+    } else if (shpx_lookup(command) >= 0) {
+        /* Lot 157: fmt shuf sum hexdump basenc look truncate dd yes
+         * (shell_posix.c); without a file they read /dev/stdin */
+        ctx->last_rc = shpx_run(&shell_fs_io, ctx->current_dir, shpx_lookup(command), args, arg_count,
+                                sys_ticks() * 2654435761U + 1U, print_string, shz_print_err);
+        return 1;
+    } else if (strcmp(command, "xargs") == 0) {
+        /* Lot 157: xargs [-n N] [-L N] [-I S] [-d C] [-0] [-t] [-r] [-s N] [-x]
+         * [CMD [ARG...]]: items from the standard input, every built line
+         * back through handle_line (shell_xargs.c) */
+        static shx_opts_t xo;
+        char xerr[96];
+        int at = 0;
+        if (shx_parse(args, arg_count, &xo, &at, xerr, (int)sizeof(xerr)) != 0) {
+            shz_print_err(xerr); shz_print_err("\n");
+            ctx->last_rc = 1;
+            return 1;
+        }
+        if (!g_pipe_in) {
+            shz_print_err("xargs: entree standard absente (utiliser cmd | xargs ...)\n");
+            ctx->last_rc = 1;
+            return 1;
+        }
+        g_xargs_ctx = ctx;
+        ctx->last_rc = shx_run(&xo, args, arg_count, at, g_pipe_in, g_pipe_in_len, shell_xargs_line, 0,
+                               print_string, shz_print_err);
         return 1;
     } else if (strcmp(command, "tee") == 0) {
         /* Lot 156: tee [-a] FICHIER... in a pipeline (shell_pipe.c) */
@@ -7741,13 +7882,13 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
         cmd_zip(ctx, SHZIP_UNZIP, args, arg_count);
         return 1;
     } else if (strcmp(command, "sort") == 0) {
-        cmd_sort(ctx, args, arg_count);
+        shell_lines_cmd(ctx, shln_lookup("sort"), args, arg_count);   /* Lot 157 */
         return 1;
     } else if (strcmp(command, "head") == 0) {
-        cmd_head(ctx, args, arg_count);
+        shell_lines_cmd(ctx, shln_lookup("head"), args, arg_count);   /* Lot 157 */
         return 1;
     } else if (strcmp(command, "tail") == 0) {
-        cmd_tail(ctx, args, arg_count);
+        shell_lines_cmd(ctx, shln_lookup("tail"), args, arg_count);   /* Lot 157 */
         return 1;
     } else if (strcmp(command, "ai-stats") == 0 || strcmp(command, "aistats") == 0) {
         cmd_ai_stats(ctx, args, arg_count);
@@ -7825,18 +7966,18 @@ int execute_builtin_command(shell_context_t* ctx, const char* command,
     return 0; // Commande non trouvée
 }
 
+static int shell_cmd_known(const char *name);
+/* Lot 157: a known command first (web-open URL?q=1 included) is never a
+ * question; a '?' inside a word or a URL is not a question mark
+ * (shell_util.c shell_is_question). */
 int is_question(const char* input) {
-    // Détection simple de questions
-    if (strstr(input, "?") != NULL) return 1;
-    if (strncmp(input, "comment", 7) == 0) return 1;
-    if (strncmp(input, "pourquoi", 8) == 0) return 1;
-    if (strncmp(input, "qu'est-ce", 9) == 0) return 1;
-    if (strncmp(input, "explain", 7) == 0) return 1;
-    if (strncmp(input, "what", 4) == 0) return 1;
-    if (strncmp(input, "how", 3) == 0) return 1;
-    if (strncmp(input, "why", 3) == 0) return 1;
-    
-    return 0;
+    char first[64];
+    int i = 0, k = 0;
+    if (!input) return 0;
+    while (input[i] == ' ' || input[i] == '\t') i++;
+    while (input[i] && input[i] != ' ' && input[i] != '\t' && k < (int)sizeof(first) - 1) first[k++] = input[i++];
+    first[k] = 0;
+    return shell_is_question(input, k > 0 && shell_cmd_known(first));
 }
 
 // ==============================================================================
@@ -7975,11 +8116,39 @@ static int shell_screen(int *w, int *h) {
  * GUI terminal) with the shell's own printed text captured into out.
  * The capture of an enclosing window run is saved and restored. Window
  * commands (/...) are refused; awk inside awk is refused by shawk_run.
- * Programs the command spawns print to the console, not into out. */
+ * Lot 157: programs the command runs (initrd ELFs) print into out too
+ * and read the pipe input (shell_stage_begin). */
+/* Lot 157: a spawned program (an ELF of the initrd) of a pipeline stage
+ * reads the stage input (SYS_STDIN_READ, SYS_GETS) and prints into the
+ * kernel capture, which shell_cap_drain copies into the stage buffer.
+ * The shell opens the kernel capture for the stage when no window run
+ * holds it; inside a window run it reuses the open one, after moving what
+ * was printed before into the window's own buffer. */
+static int shell_stage_begin(int pass) {
+    int own = 0;
+    if (g_outcap_on) shell_cap_drain();
+    else if (sys_out_capture(pass ? OS_OUTCAP_BEGIN_PASS : OS_OUTCAP_BEGIN, 0, 0) == 0) { own = 1; g_outcap_on = 1; }
+    if (g_outcap_on)
+        (void)sys_out_capture(OS_OUTCAP_INPUT, g_pipe_in ? (void*)g_pipe_in : (void*)"",
+                              g_pipe_in ? (unsigned int)g_pipe_in_len : 0U);
+    return own;
+}
+
+static void shell_stage_end(int own) {
+    if (!g_outcap_on) return;
+    shell_cap_drain();
+    if (own) {
+        (void)sys_out_capture(OS_OUTCAP_END, 0, 0);
+        g_outcap_on = 0;
+    } else {
+        (void)sys_out_capture(OS_OUTCAP_INPUT, 0, 0);
+    }
+}
+
 static int shell_awk_cmd(const char *cmd, char *out, int cap) {
     char line[MAX_COMMAND_LENGTH];
     char *sv_buf = g_cap_buf;
-    int sv_n = g_cap_n, sv_max = g_cap_max, sv_rc, rc, i;
+    int sv_n = g_cap_n, sv_max = g_cap_max, sv_rc, rc, i, own;
     if (!g_awk_ctx || cap < 2) return -1;
     while (*cmd == ' ') cmd++;
     if (*cmd == '/') { strcpy(out, "awk: commande de fenetre refusee\n"); return 2; }
@@ -7987,10 +8156,12 @@ static int shell_awk_cmd(const char *cmd, char *out, int cap) {
     line[i] = 0;
     sv_rc = g_awk_ctx->last_rc;
     g_awk_ctx->last_rc = 0;
+    own = shell_stage_begin(0);
     g_cap_buf = out; g_cap_n = 0; g_cap_max = cap;
     g_hist_off++;
     handle_line(g_awk_ctx, line);
     g_hist_off--;
+    shell_stage_end(own);
     out[g_cap_n] = 0;
     g_cap_buf = sv_buf; g_cap_n = sv_n; g_cap_max = sv_max;
     rc = g_awk_ctx->last_rc;
@@ -8000,17 +8171,41 @@ static int shell_awk_cmd(const char *cmd, char *out, int cap) {
 
 /* Lot 156: print | cmd of awk: cmd runs with the text awk printed to it
  * as its standard input (a filter gets /dev/stdin appended) */
+/* Lot 157: grep, head, tail, sort and wc (shell_lines.c) read the stage
+ * before them when they name no file, as POSIX tools do, so the pipeline
+ * does not append /dev/stdin to them (wc -l then prints no file name) */
+static int shell_stage_wants_stdin(const char *line) {
+    char w[64];
+    shpipe_first_word(line, w, (int)sizeof(w));
+    if (shln_lookup(w) >= 0 && !strstr(line, " -r")) return 0;
+    return shpipe_wants_input(line);
+}
+
 static int shell_awk_pipe(const char *cmd, const char *in, int n, char *out, int cap) {
     static char line[SHPIPE_LINE_MAX + 16];
     const char *sv_in = g_pipe_in;
     int sv_len = g_pipe_in_len, rc, k;
     for (k = 0; cmd[k] && k < SHPIPE_LINE_MAX - 1; k++) line[k] = cmd[k];
     line[k] = 0;
-    if (shpipe_wants_input(line)) strcpy(line + k, " " SHPIPE_STDIN);
+    if (shell_stage_wants_stdin(line)) strcpy(line + k, " " SHPIPE_STDIN);
     g_pipe_in = in; g_pipe_in_len = n;
     rc = shell_awk_cmd(line, out, cap);
     g_pipe_in = sv_in; g_pipe_in_len = sv_len;
     return rc;
+}
+
+/* Lot 157: a stage may name a program of the initrd (as typed, or bin/w),
+ * the same lookup as the external command path of handle_line */
+static int shell_prog_exists(const char *w) {
+    os_dirent_t st;
+    char p[MAX_PATH_LENGTH];
+    int k;
+    if (!w[0] || strlen(w) > 60) return 0;
+    for (k = 0; w[k]; k++) if (w[k] == ' ' || w[k] == '|') return 0;
+    if (sys_stat(w, &st) == 0 && st.flags == OS_DIRENT_FILE) return 1;
+    strcpy(p, "/bin/");
+    strcat(p, w);
+    return sys_stat(p, &st) == 0 && st.flags == OS_DIRENT_FILE;
 }
 
 /* Lot 156: a pipeline when every stage starts with a known command (or
@@ -8030,7 +8225,7 @@ static int shell_pipe_kind(const char *line, int *n, int *err) {
     }
     for (i = 0; i < *n; i++) {
         shpipe_first_word(g_pl_stages[i], w, (int)sizeof(w));
-        if (!shell_cmd_known(w)) return 0;
+        if (!shell_cmd_known(w) && !shell_prog_exists(w)) return 0;
     }
     return 1;
 }
@@ -8049,7 +8244,7 @@ static void shell_run_pipeline(shell_context_t* ctx, int n) {
     for (i = 0; i < n; i++) {
         for (k = 0; g_pl_stages[i][k]; k++) line[k] = g_pl_stages[i][k];
         line[k] = 0;
-        if (i > 0 && shpipe_wants_input(line)) strcpy(line + k, " " SHPIPE_STDIN);
+        if (i > 0 && shell_stage_wants_stdin(line)) strcpy(line + k, " " SHPIPE_STDIN);
         g_pipe_in = in;
         g_pipe_in_len = in_len;
         if (i < n - 1) {
@@ -8061,14 +8256,134 @@ static void shell_run_pipeline(shell_context_t* ctx, int n) {
             in_len = len;
             cur ^= 1;
         } else {
+            /* Lot 157: the last stage prints to the console (or the window
+             * run); a program there still reads the stage input */
+            int own = shell_stage_begin(1);
             g_hist_off++;
             handle_line(ctx, line);
             g_hist_off--;
+            shell_stage_end(own);
         }
     }
     g_pipe_in = 0;
     g_pipe_in_len = 0;
     g_pipe_depth--;
+}
+
+/* Lot 157: the variable store of shs_expand is the shell environment */
+static const char *shell_var_get(void *c, const char *name) {
+    return get_env_var((shell_context_t*)c, name);
+}
+static int shell_var_set(void *c, const char *name, const char *value) {
+    shell_context_t *ctx = (shell_context_t*)c;
+    if (strlen(value) >= sizeof(ctx->env_vars[0].value)) return -1;
+    if (!get_env_var(ctx, name) && ctx->env_count >= MAX_ENV_VARS) return -1;
+    set_env_var(ctx, name, value);
+    return 0;
+}
+
+/* the raw commands that keep their text ($ and ; are code there) */
+static int shell_raw_line(const char *line) {
+    while (*line == ' ' || *line == '\t') line++;
+    return strncmp(line, "js ", 3) == 0 || strcmp(line, "js") == 0 ||
+           strncmp(line, "ai ", 3) == 0 || strncmp(line, "ai-request ", 11) == 0 ||
+           strncmp(line, "agent-run ", 10) == 0;
+}
+
+/* 1 when every item of the list starts with a known command, a program
+ * of the initrd or an assignment; other lines keep their historical
+ * meaning (a ; inside an old command's text) */
+static char g_sl_items[SHS_ITEMS_MAX][SHS_LINE_MAX];
+static int g_sl_ops[SHS_ITEMS_MAX];
+static int shell_list_ok(int n) {
+    static char an[4][SHS_NAME_MAX];
+    static char av[4][SHS_VALUE_MAX];
+    char w[64];
+    int i, na;
+    for (i = 0; i < n; i++) {
+        shpipe_first_word(g_sl_items[i], w, (int)sizeof(w));
+        if (shell_cmd_known(w) || shell_prog_exists(w)) continue;
+        if (shs_assignments(g_sl_items[i], an, av, 4, &na)) continue;
+        return 0;
+    }
+    return 1;
+}
+
+/* Lot 157: a ; b, a && b, a || b; NAME=value ...; $NAME and the brace
+ * forms. Returns 1 when the line was run here. */
+static int g_script_depth;
+static int shell_script_line(shell_context_t* ctx, char* line) {
+    static char names[8][SHS_NAME_MAX];
+    static char values[8][SHS_VALUE_MAX];
+    static char exp[MAX_COMMAND_LENGTH];
+    char err[128];
+    int n = 0, i, rc;
+    if (shell_raw_line(line) || g_script_depth > 4) return 0;
+    if (shs_has_list(line)) {
+        rc = shs_split_list(line, g_sl_items, g_sl_ops, SHS_ITEMS_MAX, &n);
+        if (rc == 0 && n > 1 && shell_list_ok(n)) {
+            static char items[SHS_ITEMS_MAX][SHS_LINE_MAX];
+            static int ops[SHS_ITEMS_MAX];
+            int prev_op = SHS_OP_SEQ;
+            /* an item never holds a list of its own (it was cut at every
+             * operator), so one static copy is enough */
+            for (i = 0; i < n; i++) { strcpy(items[i], g_sl_items[i]); ops[i] = g_sl_ops[i]; }
+            g_script_depth++;
+            for (i = 0; i < n; i++) {
+                if (shs_should_run(prev_op, ctx->last_rc)) {
+                    static char one[SHS_LINE_MAX];
+                    strcpy(one, items[i]);
+                    g_hist_off++;
+                    handle_line(ctx, one);
+                    g_hist_off--;
+                }
+                prev_op = ops[i];
+            }
+            g_script_depth--;
+            return 1;
+        }
+        if (rc < 0 && rc != SHS_E_QUOTE) {
+            char w[64];
+            shpipe_first_word(line, w, (int)sizeof(w));
+            if (shell_cmd_known(w)) {
+                print_string("[ERROR] ");
+                print_string(shs_strerror(rc));
+                print_string("\n");
+                ctx->last_rc = 2;
+                return 1;
+            }
+        }
+    }
+    if (shs_has_expansion(line)) {
+        shs_env_t env;
+        env.get = shell_var_get; env.set = shell_var_set; env.ctx = ctx;
+        env.last_rc = ctx->last_rc; env.pid = sys_getpid(); env.argc = 0;
+        rc = shs_expand(line, exp, (int)sizeof(exp), &env, err, (int)sizeof(err));
+        if (rc != 0) {
+            print_string("[ERROR] ");
+            print_string(err);
+            print_string("\n");
+            ctx->last_rc = rc == SHS_E_UNSET ? 1 : 2;
+            return 1;
+        }
+        g_script_depth++;
+        g_hist_off++;
+        handle_line(ctx, exp[0] ? exp : (char*)" ");
+        g_hist_off--;
+        g_script_depth--;
+        return 1;
+    }
+    if (shs_assignments(line, names, values, 8, &n)) {
+        ctx->last_rc = 0;
+        for (i = 0; i < n; i++) {
+            if (shell_var_set(ctx, names[i], values[i]) != 0) {
+                print_error("affectation: table pleine ou valeur trop longue");
+                ctx->last_rc = 1;
+            }
+        }
+        return 1;
+    }
+    return 0;
 }
 
 void handle_line(shell_context_t* ctx, char* input_buffer) {
@@ -8088,6 +8403,10 @@ void handle_line(shell_context_t* ctx, char* input_buffer) {
         add_to_history(ctx, "ai-credential [masque]");
     else
         add_to_history(ctx, input_buffer);
+
+    /* Lot 157: command lists, assignments and parameter expansion
+     * (shell_script.c), before pipelines, on the one shell path */
+    if (shell_script_line(ctx, input_buffer)) return;
 
     {   /* Lot 156: cmd1 | cmd2 | ... */
         int pn = 0, perr = 0, kind = shell_pipe_kind(input_buffer, &pn, &perr);
@@ -8117,6 +8436,15 @@ void handle_line(shell_context_t* ctx, char* input_buffer) {
         return;
     }
     /* Lot 67: real HTTP/HTTPS GET (same code as the GUI /browser) */
+    /* Lot 157: with a page open in the browser, web-back and web-forward
+     * walk its history (the < and > buttons), not the fetch history */
+    if ((strcmp(input_buffer, "web-back") == 0 || strcmp(input_buffer, "web-forward") == 0) && osui_gui_web_active()) {
+        static char wout[2048];
+        wout[0] = 0;
+        (void)osui_gui_web_command(input_buffer, wout, (int)sizeof(wout));
+        print_string(wout);
+        return;
+    }
     if (shell_desk_is(input_buffer)) {
         ctx->last_rc = shell_desk_line(input_buffer);
         return;
@@ -8230,6 +8558,22 @@ void handle_line(shell_context_t* ctx, char* input_buffer) {
     /* Lot 156: the text tools take POSIX quoting ('{ print $1 }' stays
      * one word with its blanks); the historical parser drops blanks inside
      * quotes and knows no single quotes, so awk programs lost their shape */
+    /* Lot 157: a spawned ELF program gets its full argv (kernel/exec_args.c),
+     * so a command that is neither a builtin nor a guest command (an
+     * initrd program) takes POSIX quoting too: 'two words' is one
+     * argument. A line with an open quote there (French text such as
+     * l'aide) keeps the historical words, without the error. */
+    int ext_quoting = !shell_posix_quoting(command) && !is_builtin(command) && !osui_guest_command_known(command);
+    if (ext_quoting) {
+        static char eargs[MAX_ARGS][128];
+        char ecmd[128];
+        int cut = 0, en = 0, k;
+        (void)shell_parse_line_posix(input_buffer, ecmd, 128, eargs, MAX_ARGS, &en, &cut);
+        if (strcmp(ecmd, command) == 0 && !(cut & SHELL_PARSE_OPEN_QUOTE)) {
+            for (k = 0; k < en; k++) { int c; for (c = 0; c < 128; c++) args[k][c] = eargs[k][c]; }
+            arg_count = en;
+        }
+    }
     if (shell_posix_quoting(command)) {
         static char pargs[MAX_ARGS][128];
         char pcmd[128];
@@ -8261,6 +8605,11 @@ void handle_line(shell_context_t* ctx, char* input_buffer) {
     if (execute_builtin_command(ctx, command, args, arg_count)) {
         if (strcmp(command, "rc") != 0
             && strcmp(command, "test") != 0
+            && strcmp(command, "false") != 0
+            && strcmp(command, "unset") != 0
+            && shpx_lookup(command) < 0
+            && shln_lookup(command) < 0
+            && shed_lookup(command) < 0
             && strcmp(command, "[") != 0
             && strcmp(command, "ai-test") != 0
             && strcmp(command, "aitest") != 0)
@@ -8364,7 +8713,8 @@ void main() {
                                                       shell_page_request, shell_page_load, shell_page_preview,
                                                       shell_page_fill_cmd, shell_page_css_cmd, shell_desk_offer,
                                                       shell_desk_offer_at, shell_desk_offer_drop,
-                                                      shell_desk_offer_touch, shell_page_geom, shell_page_js };
+                                                      shell_desk_offer_touch, shell_page_geom, shell_page_js,
+                                                      shell_page_restore_post };
         osui_gui_set_web_page_ops(&page_ops);
     }
     osui_gui_set_search_url(shell_search_url);   /* Lot 69: search-open on the desktop */   /* Lot 67: /browser over the network */

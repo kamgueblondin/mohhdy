@@ -27,6 +27,9 @@ int shell_page_request(const char* url, const char* body, int body_len, const ch
                        char* src, int src_max, char* final_url, int url_max,
                        char* status, int st_max);
 int shell_page_submit(int n, char* src, int src_max, char* final_url, int url_max, char* status, int st_max);
+/* Lot 157: the kept answer of the last POST form at address url becomes
+ * the page again; section 0 to src. Length, or -1 (not kept). */
+int shell_page_restore_post(const char* url, char* src, int src_max);
 /* Lot 86: open a saved page against a base URL (stylesheet on), show the
  * request a field would submit, offer remembered values, toggle site CSS. */
 int shell_page_load(const char* path, const char* url, char* status, int st_max);

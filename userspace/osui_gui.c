@@ -400,6 +400,7 @@ int osui_gui_web_load(const char *file, char *status, int max) {
 
 static void app_out(char *out, int out_max, const char *a, const char *b);
 static int evt_int(const char **p);
+static void web_event(const char *p, char *out, int out_max);
 
 /* UX4: browser history (local pages) and link navigation */
 #define WEB_HIST 8
@@ -423,15 +424,60 @@ static void web_target(const char *frag, char *out, int out_max) {
     app_out(out, out_max, "osui web target id=", m);
 }
 
+/* Lot 157: the history entry of the last POST form answer. A POST
+ * answer cannot be fetched again by its address (a GET of a search
+ * engine's POST URL is its home page): the shell keeps the answer
+ * (shell_page_restore_post, bounded) and web-back / web-forward show it
+ * again without sending the form twice. */
+static char g_web_post_url[256];
+static int g_web_post_hi = -1;
+
 static void web_hist_push(const char *entry) {
     int k;
     if (g_web_hi + 1 >= WEB_HIST) {
         for (k = 0; k + 1 < WEB_HIST; k++) scpy(g_web_hist[k], 256, g_web_hist[k + 1]);
         g_web_hi--;
+        if (g_web_post_hi >= 0) g_web_post_hi--;   /* its entry moved down with the list */
     }
     g_web_hi++;
     scpy(g_web_hist[g_web_hi], 256, entry);
     g_web_hn = g_web_hi + 1;           /* a new page drops the forward list */
+    if (g_web_post_hi >= g_web_hi) g_web_post_hi = -1;   /* its entry was replaced */
+}
+
+/* 1 when a fetch status line says the request was a POST */
+static int web_status_post(const char *status) {
+    const char *p;
+    for (p = status; p && *p; p++)
+        if (sncmp(p, " method POST", 12) == 0) return 1;
+    return 0;
+}
+
+/* the page now shown is the answer of a form whose fetch status is
+ * status: a POST answer is remembered with its history entry (pushed
+ * just before); a GET answer is fetched again like any page */
+static void web_post_keep(const char *status) {
+    if (!web_status_post(status) || g_web_hi < 0 || !g_wops || !g_wops->restore_post) return;
+    g_web_post_hi = g_web_hi;
+    scpy(g_web_post_url, (int)sizeof(g_web_post_url), g_web_hist[g_web_hi]);
+}
+
+/* 0 when history entry to is the kept POST answer and it is shown again */
+static int web_post_restore(int to) {
+    int n;
+    if (to < 0 || to != g_web_post_hi || !g_wops || !g_wops->restore_post || scmp(g_web_hist[to], g_web_post_url) != 0)
+        return -1;
+    n = g_wops->restore_post(g_web_post_url, g_web_src, OSUI_WEB_SRC_MAX);
+    if (n <= 0) { g_web_post_hi = -1; return -1; }
+    g_web_src[n < OSUI_WEB_SRC_MAX ? n : OSUI_WEB_SRC_MAX - 1] = 0;
+    we_forms_init(&g_web_forms);
+    web_js_fields_reset();
+    if (osui_web_pipeline(g_web_src, n < OSUI_WEB_SRC_MAX ? n : OSUI_WEB_SRC_MAX - 1) != 0) return -1;
+    scpy(g_web_file, (int)sizeof(g_web_file), g_web_post_url);
+    g_web_active = 1;
+    g_web_mobile = 0;
+    g_web_scroll = 0;
+    return 0;
 }
 
 static int web_go_page(const char *file, int push, char *out, int out_max);
@@ -520,6 +566,7 @@ static int web_show_section(int k, int keep, int to_end, char *out, int out_max)
 }
 
 /* Submits the form of field n (-1: the focused one) and shows the answer. */
+static void gui_cat_i(char *d, int max, int v);
 static int web_submit(int n, char *out, int out_max) {
     static char status[512];
     int len, rc;
@@ -544,19 +591,23 @@ static int web_submit(int n, char *out, int out_max) {
     g_web_src[len < OSUI_WEB_SRC_MAX ? len : OSUI_WEB_SRC_MAX - 1] = 0;
     rc = osui_web_pipeline(g_web_src, len);
     app_out(out, out_max, "osui web form submit ", status);
-    if (rc != 0) return -1;
+    if (rc != 0) {
+        /* Lot 157: say why the result page was not laid out (it used to
+         * stay silent: no links, no history entry) */
+        char m[64];
+        scpy(m, (int)sizeof(m), " rc=");
+        gui_cat_i(m, (int)sizeof(m), rc);
+        scat(m, (int)sizeof(m), " bytes=");
+        gui_cat_u(m, (int)sizeof(m), (unsigned)len);
+        app_out(out, out_max, "osui web form render error", m);
+        return -1;
+    }
     if (g_web_final[0]) scpy(g_web_file, (int)sizeof(g_web_file), g_web_final);
     g_web_active = 1;
     g_web_mobile = 0;
     g_web_scroll = 0;
-    if (g_web_hi + 1 >= WEB_HIST) {
-        int k;
-        for (k = 0; k + 1 < WEB_HIST; k++) scpy(g_web_hist[k], 256, g_web_hist[k + 1]);
-        g_web_hi--;
-    }
-    g_web_hi++;
-    scpy(g_web_hist[g_web_hi], 256, g_web_file);
-    g_web_hn = g_web_hi + 1;
+    web_hist_push(g_web_file);
+    web_post_keep(status);
     return 0;
 }
 
@@ -728,6 +779,52 @@ int osui_gui_web_command(const char *line, char *out, int out_max) {
             gui_cat_u(m, (int)sizeof(m), (unsigned)n);
             app_out(out, out_max, "osui web page", m);
         }
+        return 1;
+    }
+    /* Lot 157: web-links lists the links of the open page (in paint
+     * order), web-follow N clicks link N through the GUI click path, so the
+     * console and the window follow a link the same way */
+    if (scmp(line, "web-back") == 0 || scmp(line, "web-forward") == 0) {
+        int before = g_web_hi;
+        if (!g_web_active) { app_out(out, out_max, "osui web history none", 0); return 1; }
+        web_event(line[4] == 'b' ? "back" : "fwd", out, out_max);
+        app_out(out, out_max, before == g_web_hi ? "web-history none " : "web-history ", g_web_file);
+        return 1;
+    }
+    if (scmp(line, "web-links") == 0) {
+        char href[256], text[64], m[64];
+        int k, x, y;
+        if (!g_web_active) { app_out(out, out_max, "osui web links none (web-open URL first)", 0); return 1; }
+        for (k = 0; k < 64 && we_link_nth(&g_web, k, href, (int)sizeof(href), &x, &y, text, (int)sizeof(text)); k++) {
+            static char ln[360];
+            scpy(ln, (int)sizeof(ln), "link ");
+            gui_cat_u(ln, (int)sizeof(ln), (unsigned)k);
+            scat(ln, (int)sizeof(ln), " ");
+            scat(ln, (int)sizeof(ln), text);
+            scat(ln, (int)sizeof(ln), " -> ");
+            app_out(out, out_max, ln, href);
+        }
+        scpy(m, (int)sizeof(m), " ");
+        gui_cat_u(m, (int)sizeof(m), (unsigned)k);
+        app_out(out, out_max, "osui web links", m);
+        return 1;
+    }
+    if (sncmp(line, "web-follow", 10) == 0 && (line[10] == ' ' || !line[10])) {
+        char href[256], text[64], ev[48];
+        int x, y, k = 0;
+        a = line + 10;
+        while (*a == ' ') a++;
+        if (*a < '0' || *a > '9') { app_out(out, out_max, "osui web follow error=usage web-follow N (N from web-links)", 0); return 1; }
+        while (*a >= '0' && *a <= '9' && k < 1000) k = k * 10 + (*a++ - '0');
+        if (!g_web_active || !we_link_nth(&g_web, k, href, (int)sizeof(href), &x, &y, text, (int)sizeof(text))) {
+            app_out(out, out_max, "osui web follow error=no_link", 0);
+            return 1;
+        }
+        scpy(ev, (int)sizeof(ev), "click ");
+        gui_cat_u(ev, (int)sizeof(ev), (unsigned)x);
+        scat(ev, (int)sizeof(ev), " ");
+        gui_cat_u(ev, (int)sizeof(ev), (unsigned)y);
+        web_event(ev, out, out_max);
         return 1;
     }
     if (scmp(line, "web-forms") == 0) {
@@ -1036,13 +1133,8 @@ static int web_form_post(const char *url, const we_form_req_t *q, char *out, int
     g_web_active = 1;
     g_web_mobile = 0;
     g_web_scroll = 0;
-    if (g_web_hi + 1 >= WEB_HIST) {
-        for (k = 0; k + 1 < WEB_HIST; k++) scpy(g_web_hist[k], 256, g_web_hist[k + 1]);
-        g_web_hi--;
-    }
-    g_web_hi++;
-    scpy(g_web_hist[g_web_hi], 256, g_web_file);
-    g_web_hn = g_web_hi + 1;
+    web_hist_push(g_web_file);
+    web_post_keep(status);
     return 0;
 }
 
@@ -1554,7 +1646,12 @@ static void web_event(const char *p, char *out, int out_max) {
     if (sncmp(p, "back", 4) == 0 || sncmp(p, "fwd", 3) == 0) {
         int to = g_web_hi + (p[0] == 'b' ? -1 : 1);
         if (to < 0 || to >= g_web_hn) { app_out(out, out_max, p[0] == 'b' ? "osui web back none" : "osui web fwd none", 0); return; }
-        if (web_go(g_web_hist[to], 0, out, out_max) == 0) g_web_hi = to;
+        if (web_post_restore(to) == 0) {
+            g_web_hi = to;
+            app_out(out, out_max, "osui web form result kept", 0);
+        } else if (web_go(g_web_hist[to], 0, out, out_max) == 0) {
+            g_web_hi = to;
+        }
         app_out(out, out_max, p[0] == 'b' ? "osui web back file=" : "osui web fwd file=", g_web_file);
         return;
     }
@@ -1635,7 +1732,7 @@ static void web_open_line(const char *line, char *out, int out_max) {
     }
     (void)status;
     if (out && out_max > 0) out[0] = 0;
-    if (!g_web_active) { g_web_hi = -1; g_web_hn = 0; }   /* a fresh browser session */
+    if (!g_web_active) { g_web_hi = -1; g_web_hn = 0; g_web_post_hi = -1; }   /* a fresh browser session */
     (void)web_go(f, 1, out, out_max);
 }
 

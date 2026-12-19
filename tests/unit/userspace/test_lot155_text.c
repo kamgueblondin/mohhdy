@@ -154,7 +154,7 @@ static void test_nl_tac_rev(void) {
     TEST_ASSERT_EQUAL(1, sh("tac"));
     TEST_ASSERT_EQUAL_STRING("tac: fichier manquant\n", g_errbuf);
     TEST_ASSERT_EQUAL(1, sh("nl -b q blank.txt"));
-    TEST_ASSERT_EQUAL_STRING("nl: q: style inconnu (a ou t)\n", g_errbuf);
+    TEST_ASSERT_EQUAL_STRING("nl: q: style inconnu (a, t ou n)\n", g_errbuf);   /* Lot 156: -b n exists */
 }
 
 static void test_seq(void) {

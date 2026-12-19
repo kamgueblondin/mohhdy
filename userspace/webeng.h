@@ -843,6 +843,11 @@ void we_inspect(const we_doc_t* d, int node, we_out_fn out, void* ctx);
  * ancestor of the deepest laid-out node there; returns its length, 0 when
  * no link is there. */
 int we_link_at(const we_doc_t* d, int x, int y, char* href, int max);
+/* Lot 157: the nth link (0-based, in paint order) of the laid out page:
+ * an <a href> with a painted text item that we_link_at finds again at
+ * the returned point (x, y), so a click there follows it. href and the
+ * item text (max and tmax bytes, NUL terminated). 1 found, 0 none. */
+int we_link_nth(const we_doc_t* d, int nth, char* href, int max, int* x, int* y, char* text, int tmax);
 
 /* Lot 74: interactive forms (webeng_finput.inc). we_set_forms keeps the
  * state pointer across we_parse; we_forms_init clears a state (new page).

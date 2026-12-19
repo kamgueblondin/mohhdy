@@ -81,4 +81,8 @@ int shtx_diff_ops(const char *const *a, const int *alen, int na,
                   const char *const *b, const int *blen, int nb,
                   int icase, int max_edits, char *ops, int ops_cap);
 
+/* paste -d LIST: the delimiters with \n \t \\ \0 (0 = none) in out;
+ * their count, or -1 for an unknown escape or more than cap */
+int shtx_paste_delims(const char *s, char *out, int cap);
+
 #endif

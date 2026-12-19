@@ -1451,6 +1451,41 @@ jobs:
           path: |
             test_logs/
 
+  # Lot 157: one boot of make qemu-lot157 (1x)
+  lot157-elf-pipes:
+    name: QEMU spawned ELF programs in pipelines and awk (Lot 157)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: .apt-cache
+          key: ci-apt-v1-${{ runner.os }}-${{ hashFiles('scripts/ci-install-deps.sh') }}
+
+      - name: Install dependencies
+        run: bash scripts/ci-install-deps.sh
+
+      - name: Build OS image
+        run: make all
+
+      - name: QEMU lot 157 boot
+        run: make qemu-lot157
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lot157-elf-pipes-logs
+          if-no-files-found: ignore
+          path: |
+            test_logs/
+
   # Lot 155: one boot of make qemu-lot155 (2x)
   lot155-relay-ring-apps2x:
     name: QEMU relay ring upload, shell and 2x apps (Lot 155)

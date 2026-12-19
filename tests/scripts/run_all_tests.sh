@@ -139,8 +139,9 @@ run_test_body() {
     if [ "$(basename "$test_file")" = "test_key_seal.c" ]; then
         extra_src="$extra_src $BASE_DIR/kernel/key_seal.c $BASE_DIR/kernel/aes_gcm.c $BASE_DIR/kernel/sha256.c"
     fi
-    if [ "$(basename "$test_file")" = "test_shell_util.c" ] || [ "$(basename "$test_file")" = "test_lot156_quote.c" ]; then
+    if [ "$(basename "$test_file")" = "test_shell_util.c" ] || [ "$(basename "$test_file")" = "test_lot156_quote.c" ] || [ "$(basename "$test_file")" = "test_lot157_shellq.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_util.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
     fi
     if [ "$(basename "$test_file")" = "test_webrt.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/webrt.c"
@@ -243,6 +244,34 @@ run_test_body() {
         extra_src="$extra_src $BASE_DIR/userspace/shell_bc.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
+    if [ "$(basename "$test_file")" = "test_lot157_script.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_script.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot157_posix.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_posix.c $BASE_DIR/userspace/fsops.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot157_wall.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/wf_compat.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot157_section.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/wf_x509.c $BASE_DIR/userspace/wf_http.c $BASE_DIR/userspace/wf_inflate.c $BASE_DIR/userspace/wf_dns.c $BASE_DIR/userspace/wf_tls.c $BASE_DIR/userspace/wf_fetch.c $BASE_DIR/userspace/wf_cache.c $BASE_DIR/userspace/wf_cookie.c $BASE_DIR/userspace/wf_html.c $BASE_DIR/userspace/wf_sitecss.c $BASE_DIR/userspace/wf_cssmath.c $BASE_DIR/userspace/wf_cssvar.c $BASE_DIR/userspace/wf_cssbg.c $BASE_DIR/userspace/wf_cssprop.c $BASE_DIR/userspace/wf_read.c $BASE_DIR/userspace/wf_score.c $BASE_DIR/userspace/wf_searchform.c $BASE_DIR/userspace/wf_article.c $BASE_DIR/userspace/wf_srcset.c $BASE_DIR/userspace/wf_entity.c $BASE_DIR/userspace/wf_form.c $BASE_DIR/userspace/wf_section.c $BASE_DIR/userspace/wf_bn.c $BASE_DIR/userspace/wf_sha512.c $BASE_DIR/userspace/wf_ec.c $BASE_DIR/userspace/wf_p256.c $BASE_DIR/userspace/wf_aead.c $BASE_DIR/userspace/wf_rsa.c $BASE_DIR/userspace/wf_webimg.c $BASE_DIR/userspace/webeng.c $BASE_DIR/userspace/imgdec.c $BASE_DIR/kernel/aes_gcm.c $BASE_DIR/kernel/x25519.c $BASE_DIR/kernel/sha256.c"
+        cflags="$cflags -I$BASE_DIR/userspace -I$BASE_DIR/kernel -msse2 -mfpmath=sse"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot157_edit.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_edit.c $BASE_DIR/userspace/shell_sed.c $BASE_DIR/userspace/fsops.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot157_lines.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_lines.c $BASE_DIR/userspace/shell_sed.c $BASE_DIR/userspace/fsops.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot157_xargs.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_xargs.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
     if [ "$(basename "$test_file")" = "test_lot156_pipe.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_pipe.c $BASE_DIR/userspace/shell_util.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"
@@ -279,7 +308,7 @@ run_test_body() {
         extra_src="$extra_src $BASE_DIR/userspace/shell_find.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
-    if [ "$(basename "$test_file")" = "test_lot155_text.c" ]; then
+    if [ "$(basename "$test_file")" = "test_lot155_text.c" ] || [ "$(basename "$test_file")" = "test_lot156_text.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_text.c $BASE_DIR/userspace/fsops.c $BASE_DIR/userspace/wf_deflate.c $BASE_DIR/userspace/wf_zstream.c $BASE_DIR/userspace/wf_inflate.c $BASE_DIR/kernel/sha256.c"
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
@@ -458,7 +487,10 @@ run_test_body() {
     if [ "$(basename "$test_file")" = "test_edid.c" ] || [ "$(basename "$test_file")" = "test_edid_cea.c" ]; then
         extra_src="$extra_src $BASE_DIR/kernel/edid.c"
     fi
-    if [ "$(basename "$test_file")" = "test_out_capture.c" ]; then
+    if [ "$(basename "$test_file")" = "test_lot157_argv.c" ]; then
+        extra_src="$extra_src $BASE_DIR/kernel/exec_args.c"
+    fi
+    if [ "$(basename "$test_file")" = "test_out_capture.c" ] || [ "$(basename "$test_file")" = "test_lot157_stdin.c" ]; then
         extra_src="$extra_src $BASE_DIR/kernel/out_capture.c"
     fi
     if [ "$(basename "$test_file")" = "test_gfx_desktop.c" ] || [ "$(basename "$test_file")" = "test_lot90_title.c" ] || [ "$(basename "$test_file")" = "test_lot115_chrome.c" ]; then
@@ -613,8 +645,25 @@ run_test_body() {
     fi
     
     # Compiler
-    echo "${TEST_CC:-gcc} $cflags -o \"$test_binary\" \"$test_file\" $extra_src \"$TEST_DIR/framework/unity.c\" \"$TEST_DIR/framework/test_kernel.c\" \"$TEST_DIR/framework/kernel_mocks.c\"" >> "$RESULTS_FILE"
-    if ${TEST_CC:-gcc} $cflags -o "$test_binary" "$test_file" $extra_src "$TEST_DIR/framework/unity.c" "$TEST_DIR/framework/test_kernel.c" "$TEST_DIR/framework/kernel_mocks.c" $extra_libs 2>> "$RESULTS_FILE"; then
+    local fw_src="$TEST_DIR/framework/unity.c $TEST_DIR/framework/test_kernel.c $TEST_DIR/framework/kernel_mocks.c"
+    local link_src="$extra_src $fw_src"
+    # Lot 156: under make coverage the shared sources (webeng.c alone is
+    # about a minute at -O0 with --coverage) were compiled again for every
+    # test. Each one is now compiled once per set of flags into
+    # build/objcache and linked; the .gcda of a shared object merges the
+    # counts of every test that runs it (libgcov locks the file), which
+    # is what gcov_host_summary.py did across copies. TEST_OBJ_CACHE=0
+    # turns it off.
+    if [ "${ENABLE_COVERAGE:-0}" = "1" ] && [ "${TEST_OBJ_CACHE:-1}" = "1" ]; then
+        link_src=""
+        local src obj
+        for src in $extra_src $fw_src; do
+            obj=$(cached_object "$src" "$cflags") || { echo "Compilation failed for $test_name ($src)" >> "$RESULTS_FILE"; return 2; }
+            link_src="$link_src $obj"
+        done
+    fi
+    echo "${TEST_CC:-gcc} $cflags -o \"$test_binary\" \"$test_file\" $link_src" >> "$RESULTS_FILE"
+    if ${TEST_CC:-gcc} $cflags -o "$test_binary" "$test_file" $link_src $extra_libs 2>> "$RESULTS_FILE"; then
         # Exécuter le test
         local test_output
         # TEST_RUNNER lets a non-x86 host run the i386 ELF (for example
@@ -636,12 +685,42 @@ run_test_body() {
     fi
 }
 
+# cached_object SRC CFLAGS: prints build/objcache/<key>.o, compiling it
+# once (the first worker holds a mkdir lock, the others wait for it).
+cached_object() {
+    local src=$1 flags=$2 key dir obj
+    dir="$BUILD_DIR/objcache"
+    mkdir -p "$dir"
+    key=$(printf "%s|%s|%s" "$flags" "$src" "$(stat -c %Y:%s "$src")" | md5sum | cut -c1-16)
+    obj="$dir/$(basename "$src" .c)-$key.o"
+    while [ ! -f "$obj.done" ]; do
+        if mkdir "$obj.lock" 2>/dev/null; then
+            if [ ! -f "$obj.done" ]; then
+                if ${TEST_CC:-gcc} $flags -c -o "$obj" "$src" 2>> "$RESULTS_FILE"; then
+                    : > "$obj.done"
+                else
+                    rmdir "$obj.lock"
+                    return 1
+                fi
+            fi
+            rmdir "$obj.lock"
+        else
+            sleep 0.2
+        fi
+    done
+    printf '%s\n' "$obj"
+}
+
 # Worker: one test in a subshell, its log part and return code in $PAR_DIR.
 start_test() {
     local test_file=$1 test_name=$2 test_type=$3 rc=0
     local part="$PAR_DIR/$test_name"
+    local t0
+    t0=$(date +%s%N)
     : > "$part.log"
     ( RESULTS_FILE="$part.log"; set +e; run_test_body "$test_file" "$test_name" "$test_type"; echo $? > "$part.rc" ) || true
+    # compile + run time in ms, for TEST_SLOWEST (see run_test_category)
+    echo $(( ($(date +%s%N) - t0) / 1000000 )) > "$part.ms"
 }
 
 # Collector: prints the PASS/FAIL line, appends the log part to the results
@@ -698,10 +777,24 @@ run_test_category() {
     # collected in discovery order. TEST_JOBS=1 is the old sequential run.
     local names=()
     local running=0
+    # The longest tests start first (longest-processing-time order), so
+    # the last workers do not wait on one long test started late; the
+    # results are still collected in discovery order (same output).
+    # Measured with TEST_SLOWEST under make coverage (Lot 156).
+    local slow_first="test_webeng test_lot154_zjs test_lot154_gc test_lot156_atoms test_lot154_sb test_osui_gui test_lot152_pk test_lot115_layout test_lot117_box test_lot104_geom test_lot108_xflow test_lot107_flow test_x25519 test_gfx_desktop test_x509_der"
+    local ordered=() f
+    for f in $slow_first; do
+        [ -f "$TEST_DIR/$category/$f.c" ] && ordered+=("$TEST_DIR/$category/$f.c")
+    done
     for test_file in "$TEST_DIR/$category"/*.c; do
+        case " $slow_first " in *" $(basename "$test_file" .c) "*) ;; *) ordered+=("$test_file") ;; esac
+    done
+    for test_file in "$TEST_DIR/$category"/*.c; do
+        [ -f "$test_file" ] && names+=("$(basename "$test_file" .c)")
+    done
+    for test_file in "${ordered[@]}"; do
         if [ -f "$test_file" ]; then
             local test_name=$(basename "$test_file" .c)
-            names+=("$test_name")
             if [ "$TEST_JOBS" -le 1 ]; then
                 start_test "$test_file" "$test_name" "$category"
             else
@@ -716,6 +809,15 @@ run_test_category() {
     done
     wait || true
     local test_name
+    # TEST_SLOWEST=N prints the N slowest tests of the category (compile
+    # and run, ms): the critical path of a parallel run
+    if [ "${TEST_SLOWEST:-0}" -gt 0 ] 2>/dev/null; then
+        for test_name in "${names[@]}"; do
+            echo "$(cat "$PAR_DIR/$test_name.ms" 2>/dev/null || echo 0) $test_name"
+        done | sort -rn | head -n "$TEST_SLOWEST" | sed 's/^/[slowest] /'
+        for test_name in "${names[@]}"; do cat "$PAR_DIR/$test_name.ms" 2>/dev/null || echo 0; done |
+            awk '{ t += $1 } END { printf "[slowest] sum %d ms over %d tests\n", t, NR }'
+    fi
     for test_name in "${names[@]}"; do
         category_total=$((category_total + 1))
         if collect_test "$test_name"; then

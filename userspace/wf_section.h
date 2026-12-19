@@ -37,6 +37,9 @@ typedef struct {
 /* Indexes a reduced document (the output of wf_html_reduce_ex). Returns
  * the section count (>= 1), or -1 when src is not a reduced document. */
 int wf_section_index(const char* src, int n, wf_sections_t* s);
+/* Lot 157: same, counting each form placeholder as the engine nodes its
+ * control HTML makes (forms may be 0: one node, as wf_section_index). */
+int wf_section_index_ex(const char* src, int n, const wf_form_page_t* forms, wf_sections_t* s);
 /* Writes section k as a complete document into out (NUL-terminated).
  * forms may be 0 (placeholders then show "[ ]"). Returns the length or -1. */
 int wf_section_render(const char* src, int n, const wf_sections_t* s, int k, const wf_form_page_t* forms,
