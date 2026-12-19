@@ -535,6 +535,14 @@ int shell_fetch_page(const char* url, char* src, int src_max, char* final_url, i
 
 int shell_page_sections(void) { return g_page_ok ? g_sec.n : 0; }
 
+/* Lot 158: the GUI found items dropped from section k at this scale: split
+ * it in two near its middle so the rest is reachable in the next section.
+ * Only the shown page index changes; the reduced page is kept. */
+int shell_page_split_section(int k) {
+    if (!g_page_ok || k < 0 || k >= g_sec.n) return -1;
+    return wf_section_split(g_full, g_full_n, &g_sec, k);
+}
+
 /* Lot 104: after the first layout of the presented page (doc, a
  * we_doc_t), the boxes of its view timeline subjects (id="wgN") go back
  * to the reader, which reduces the page again; section 0 of it (with its

@@ -256,7 +256,7 @@ run_test_body() {
         extra_src="$extra_src $BASE_DIR/userspace/wf_compat.c"
         cflags="$cflags -I$BASE_DIR/userspace"
     fi
-    if [ "$(basename "$test_file")" = "test_lot157_section.c" ]; then
+    if [ "$(basename "$test_file")" = "test_lot157_section.c" ] || [ "$(basename "$test_file")" = "test_lot158_reader.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/wf_x509.c $BASE_DIR/userspace/wf_http.c $BASE_DIR/userspace/wf_inflate.c $BASE_DIR/userspace/wf_dns.c $BASE_DIR/userspace/wf_tls.c $BASE_DIR/userspace/wf_fetch.c $BASE_DIR/userspace/wf_cache.c $BASE_DIR/userspace/wf_cookie.c $BASE_DIR/userspace/wf_html.c $BASE_DIR/userspace/wf_sitecss.c $BASE_DIR/userspace/wf_cssmath.c $BASE_DIR/userspace/wf_cssvar.c $BASE_DIR/userspace/wf_cssbg.c $BASE_DIR/userspace/wf_cssprop.c $BASE_DIR/userspace/wf_read.c $BASE_DIR/userspace/wf_score.c $BASE_DIR/userspace/wf_searchform.c $BASE_DIR/userspace/wf_article.c $BASE_DIR/userspace/wf_srcset.c $BASE_DIR/userspace/wf_entity.c $BASE_DIR/userspace/wf_form.c $BASE_DIR/userspace/wf_section.c $BASE_DIR/userspace/wf_bn.c $BASE_DIR/userspace/wf_sha512.c $BASE_DIR/userspace/wf_ec.c $BASE_DIR/userspace/wf_p256.c $BASE_DIR/userspace/wf_aead.c $BASE_DIR/userspace/wf_rsa.c $BASE_DIR/userspace/wf_webimg.c $BASE_DIR/userspace/webeng.c $BASE_DIR/userspace/imgdec.c $BASE_DIR/kernel/aes_gcm.c $BASE_DIR/kernel/x25519.c $BASE_DIR/kernel/sha256.c"
         cflags="$cflags -I$BASE_DIR/userspace -I$BASE_DIR/kernel -msse2 -mfpmath=sse"
     fi
@@ -267,6 +267,34 @@ run_test_body() {
     if [ "$(basename "$test_file")" = "test_lot157_lines.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_lines.c $BASE_DIR/userspace/shell_sed.c $BASE_DIR/userspace/fsops.c"
         cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot158_cron.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_cron.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot158_diff3.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_diff3.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot158_pipeutil.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_pipeutil.c $BASE_DIR/userspace/shell_json.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot158_csv.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_csv.c $BASE_DIR/userspace/shell_json.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot158_json.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_json.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot158_redir.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_redir.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot158_stream.c" ]; then
+        extra_src="$extra_src $BASE_DIR/userspace/shell_stream.c $BASE_DIR/kernel/pipe.c"
+        cflags="$cflags -I$BASE_DIR/kernel -I$BASE_DIR/userspace"
     fi
     if [ "$(basename "$test_file")" = "test_lot157_xargs.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_xargs.c"
@@ -492,6 +520,9 @@ run_test_body() {
     fi
     if [ "$(basename "$test_file")" = "test_out_capture.c" ] || [ "$(basename "$test_file")" = "test_lot157_stdin.c" ]; then
         extra_src="$extra_src $BASE_DIR/kernel/out_capture.c"
+    fi
+    if [ "$(basename "$test_file")" = "test_lot158_pipe.c" ]; then
+        extra_src="$extra_src $BASE_DIR/kernel/pipe.c"
     fi
     if [ "$(basename "$test_file")" = "test_gfx_desktop.c" ] || [ "$(basename "$test_file")" = "test_lot90_title.c" ] || [ "$(basename "$test_file")" = "test_lot115_chrome.c" ]; then
         extra_src="$extra_src $BASE_DIR/kernel/gfx_desktop.c $BASE_DIR/kernel/gfx_fb.c $BASE_DIR/kernel/edid.c $BASE_DIR/kernel/clipboard.c $BASE_DIR/kernel/gfx_wm.c $BASE_DIR/kernel/gfx_term.c $BASE_DIR/kernel/pci_service.c $BASE_DIR/kernel/input/usb_tablet.c"

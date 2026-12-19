@@ -193,6 +193,7 @@ static void measure(const char *in, int lo, int hi, int *text, int *links) {
 typedef struct {
     int start;
     int hint;
+    int rows;
     char name[12];
 } wf_score_frame_t;
 
@@ -210,6 +211,13 @@ int wf_score_pick(const char *in, int n, int *lo, int *hi, int *text_out, int *l
         int cl = 0, end = 0, hint, k;
         if (in[i] != '<') { i++; continue; }
         if (!tag_at(in, n, i, nm, (int)sizeof(nm), &cl, &end)) { i++; continue; }
+        if (!cl && eq(nm, "tr")) {
+            for (k = sp - 1; k >= 0; k--) {
+                if (eq(st[k].name, "table")) { st[k].rows++; break; }
+            }
+            i = end;
+            continue;
+        }
         if (!block_tag(nm)) { i = end; continue; }
         if (!cl && in[end - 2] != '/') {
             id[0] = cls[0] = 0;
@@ -220,6 +228,7 @@ int wf_score_pick(const char *in, int n, int *lo, int *hi, int *text_out, int *l
                 wf_score_frame_t *f = &st[sp++];
                 f->start = end;
                 f->hint = hint;
+                f->rows = 0;
                 for (k = 0; k < 11 && nm[k]; k++) f->name[k] = nm[k];
                 f->name[k] = 0;
             }
@@ -235,6 +244,18 @@ int wf_score_pick(const char *in, int n, int *lo, int *hi, int *text_out, int *l
                 if (st[k].hint < 0) score = 0;
                 need = st[k].hint >= 60 ? WF_SCORE_CLASS_TEXT : WF_SCORE_MIN_TEXT;
                 span = i - st[k].start;
+                /* Lot 158: a single <td> inside a multi-row table (e.g. a
+                 * search results table with 17+ rows beside a small form) is
+                 * one cell, never the whole document root. */
+                if (st[k].hint < 40 && eq(nm, "td")) {
+                    int m;
+                    for (m = k - 1; m >= 0; m--) {
+                        if (eq(st[m].name, "table")) {
+                            if (st[m].rows >= 2) score = 0;
+                            break;
+                        }
+                    }
+                }
                 /* A density-only block that is almost the whole page does
                  * not change what the reader keeps. An explicit content
                  * class still wins, so the header outside it is dropped. */

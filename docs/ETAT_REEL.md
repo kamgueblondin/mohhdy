@@ -8,6 +8,46 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
+## Lot 158 (streaming kernel pipes, POSIX redirections, jq/csv/dev tools, reader fix, 1x/2x chrome; base 301f78c)
+
+- Streaming kernel pipes (kernel/pipe.h, kernel/pipe.c, SYS_PIPE 166):
+  static pool of 16 pipes with 4096-byte ring buffers, cooperative
+  blocking on full write / empty read, automatic endpoint cleanup on
+  task exit (pipe_task_gone), EOF on last writer close, and
+  OS_PIPE_BROKEN (-3) with uncooperative writer termination after 16
+  ignored writes. Kernel rights model unchanged.
+- Concurrent Ring 3 ELF pipeline runner (userspace/shell_stream.c) on
+  the single shared shell path: runs 2..4 contiguous spawned ELF stages
+  concurrently with bound stdin/stdout pipes. Verified live in QEMU
+  (make qemu-lot158): pipeseq 5000 | pipeupper | pipecount streams
+  23,915 bytes (>16 KiB) with zero truncation, and pipeyes hello |
+  pipehead 5 | pipecount stops the infinite producer cleanly via
+  OS_PIPE_BROKEN. Proof ELFs (pipeseq, pipeyes, pipehead, pipecat) are
+  test-initrd only (my_initrd_test.tar).
+- Browser reader link-density fix (userspace/wf_score.c): rejects
+  unclassed <td> cells inside multi-row tables (rows >= 2) as standalone
+  roots, keeping result links on 25-row search tables beside a 0-option
+  form (verified in 152 host checks and live in QEMU at 1x and 2x).
+  When a reader section drops display items (at 2x the narrower viewport
+  wrapped the first section past the 96-item display list and dropped
+  links 19 and 20), the section is now split in two near its middle
+  (wf_section_split, userspace/wf_section.c) and laid out again; sections
+  that fit are unchanged. The QEMU test walks every reader section,
+  following a section count that can grow during the walk, and finds all
+  25 links at 1x and 2x.
+- Shell POSIX redirections (>, >>, <, <<<, 2>, 2>>, 2>&1, &>, &>>) and
+  freestanding data/dev tools on the shared shell path: jq, csv,
+  envsubst, colrm, sponge, semver, ini, diff3, diffstat, cronexpr,
+  urlparse.
+- Shared window chrome (close, minimize/dock, maximize, resize,
+  enlargeable text) verified in parallel at 1x (q=4) and 2x (q=8) in
+  make qemu-lot158.
+- Partial: live Google search remains blocked by enablejs; US-031
+  partial, phase3_complete=false. First gap for Lot 159: shell job
+  control and background pipelines (&, jobs, fg, bg, wait, kill) plus
+  streaming pipes for mixed builtin-and-ELF stages. Details:
+  docs/lot158_plan.md.
+
 ## Lot 157 (spawned ELF programs in pipelines and awk, full argv, browser search; base cc01637, PR 317)
 
 - Spawned Ring 3 ELF programs (initrd) now sit in shell pipelines and

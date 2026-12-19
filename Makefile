@@ -24,7 +24,7 @@ INITRD_TEST_IMAGE = my_initrd_test.tar
 INITRD_TEST_DIR := build/initrd_test_root
 TEST_ONLY_PROGRAMS = user_program spin ipcwait ipcpoke pcirogue devrogue ataclient atarogue netclaim netrelay netwire \
 	vfsflight vfsaliasflight serviceclaim vfsclaim vfscapclaim vfsreleaseclaim vfsreadclaim vfsmutateclaim vfshistclaim \
-	waitchild outflood pipeupper pipecount argecho ifcrogue aiclient aistat airogue ggufclient ggufpause
+	waitchild outflood pipeupper pipecount argecho pipeyes pipehead pipeseq pipecat ifcrogue aiclient aistat airogue ggufclient ggufpause
 DISK_IMAGE ?= build/overlay.img
 GGUF_DISK_IMAGE ?= build/gpt2_gguf_fat16.img
 FAT32_SECONDARY_IMAGE ?= build/fat32_secondary.img
@@ -47,7 +47,7 @@ BIN_DEST_DIR := $(INITRD_DIR)/bin
 OBJECTS = build/boot.o build/idt_loader.o build/isr_stubs.o build/paging.o build/context_switch.o build/kctx.o build/userspace_switch.o \
           build/string.o build/pmm.o build/heap.o build/gdt_asm.o build/io_bitmap.o build/ata_job.o build/ata_fsop.o build/fsop_exec.o build/net_relay.o build/ai_relay.o build/net_nic_owner.o build/net_wire.o build/net_p2p.o build/gdt.o build/idt.o build/vmm.o build/vmm_share.o build/task.o \
           build/syscall.o build/elf.o build/initrd.o build/overlay.o build/ata.o build/rtc.o build/fat16.o build/fat32.o build/gpt2_model.o build/gpt2_gguf.o build/gpt2_gguf_loader.o build/gpt2_quant.o build/gpt2_gguf_infer.o build/gpt2_gguf_session.o build/gpt2_tokenizer.o build/gpt2_sample.o build/gpt2_infer.o build/gpt2_generate.o build/interrupts.o \
-          build/keyboard.o build/usb_tablet.o build/timer.o build/ipc.o build/ipc_wait.o build/service_registry.o build/multiboot.o build/kernel.o build/vga_console.o build/gfx_desktop.o build/gfx_fb.o build/edid.o build/clipboard.o build/out_capture.o build/exec_args.o build/user_heap.o build/gfx_term.o build/line_edit.o build/gfx_wm.o build/kbd_buffer.o build/net_ethernet_arp.o build/net_nic.o build/pci.o build/pci_service.o build/device_service.o build/usb_dma.o build/key_seal.o build/ne2k.o build/ne2k_hw.o build/net_dhcp.o build/net_ipv4_udp.o build/net_dns.o build/net_tcp.o build/net_socket.o build/net_llm_socket.o build/sha256.o build/aes_gcm.o build/x509_der.o build/bigint.o build/ecdsa_p256.o build/x25519.o build/rsa_verify.o build/net_tls_record.o build/net_tls_server.o build/net_http_tls.o build/net_llm_client.o build/net_stack_exec.o
+          build/keyboard.o build/usb_tablet.o build/timer.o build/ipc.o build/ipc_wait.o build/service_registry.o build/multiboot.o build/kernel.o build/vga_console.o build/gfx_desktop.o build/gfx_fb.o build/edid.o build/clipboard.o build/out_capture.o build/pipe.o build/exec_args.o build/user_heap.o build/gfx_term.o build/line_edit.o build/gfx_wm.o build/kbd_buffer.o build/net_ethernet_arp.o build/net_nic.o build/pci.o build/pci_service.o build/device_service.o build/usb_dma.o build/key_seal.o build/ne2k.o build/ne2k_hw.o build/net_dhcp.o build/net_ipv4_udp.o build/net_dns.o build/net_tcp.o build/net_socket.o build/net_llm_socket.o build/sha256.o build/aes_gcm.o build/x509_der.o build/bigint.o build/ecdsa_p256.o build/x25519.o build/rsa_verify.o build/net_tls_record.o build/net_tls_server.o build/net_http_tls.o build/net_llm_client.o build/net_stack_exec.o
 
 # L'ABI partagée influence notamment la taille de task_t et des messages IPC.
 # Une évolution de structure doit donc reconstruire toute l'image, pas seulement ipc.o.
@@ -206,6 +206,11 @@ build/out_capture.o: kernel/out_capture.c kernel/out_capture.h include/os_syscal
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# Lot 158: streaming kernel pipes between spawned Ring 3 tasks
+build/pipe.o: kernel/pipe.c kernel/pipe.h include/os_syscalls.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 # Lot 69 (US-080): EDID parser (physical screen size)
 build/edid.o: kernel/edid.c kernel/edid.h
 	@mkdir -p $(dir $@)
@@ -324,12 +329,12 @@ build/string.o: kernel/mem/string.c kernel/mem/string.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Règles de compilation pour le système de tâches (version complète)
-build/task.o: kernel/task/task.c kernel/task/task.h kernel/ata_job.h kernel/out_capture.h
+build/task.o: kernel/task/task.c kernel/task/task.h kernel/ata_job.h kernel/out_capture.h kernel/pipe.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Règles de compilation pour les appels système
-build/syscall.o: kernel/syscall/syscall.c kernel/syscall/syscall.h kernel/llm/gpt2_gguf_session.h kernel/ata_job.h kernel/ata_fsop.h kernel/fs/fsop_exec.h kernel/exec_args.h kernel/net_relay.h kernel/net_wire.h kernel/out_capture.h include/os_syscalls.h $(NET_FLAG_STAMP) $(GGUF_FLAG_STAMP)
+build/syscall.o: kernel/syscall/syscall.c kernel/syscall/syscall.h kernel/llm/gpt2_gguf_session.h kernel/ata_job.h kernel/ata_fsop.h kernel/fs/fsop_exec.h kernel/exec_args.h kernel/net_relay.h kernel/net_wire.h kernel/out_capture.h kernel/pipe.h include/os_syscalls.h $(NET_FLAG_STAMP) $(GGUF_FLAG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(NET_SYSCALL_FLAGS) $(GGUF_SYSCALL_FLAGS) -c $< -o $@
 
@@ -701,6 +706,10 @@ pack-initrd-now:
 	@cp -f userspace/pipeupper $(INITRD_TEST_DIR)/bin/pipeupper
 	@cp -f userspace/argecho $(INITRD_TEST_DIR)/bin/argecho
 	@cp -f userspace/pipecount $(INITRD_TEST_DIR)/bin/pipecount
+	@cp -f userspace/pipeyes $(INITRD_TEST_DIR)/bin/pipeyes
+	@cp -f userspace/pipehead $(INITRD_TEST_DIR)/bin/pipehead
+	@cp -f userspace/pipeseq $(INITRD_TEST_DIR)/bin/pipeseq
+	@cp -f userspace/pipecat $(INITRD_TEST_DIR)/bin/pipecat
 	@cp -f userspace/ifcrogue $(INITRD_TEST_DIR)/bin/ifcrogue
 	@cp -f userspace/aiclient $(INITRD_TEST_DIR)/bin/aiclient
 	@cp -f userspace/aistat $(INITRD_TEST_DIR)/bin/aistat
@@ -1939,6 +1948,12 @@ qemu-lot152: $(OS_IMAGE) pack-initrd disk
 .PHONY: qemu-lot156
 qemu-lot156: $(OS_IMAGE) pack-initrd disk
 	@python3 tests/scripts/test_qemu_lot156.py
+
+# Lot 158: streaming kernel pipes between spawned Ring 3 ELF stages,
+# POSIX redirections, data/dev tools, reader fix and 1x/2x shared chrome
+.PHONY: qemu-lot158
+qemu-lot158: $(OS_IMAGE) pack-initrd disk
+	@python3 tests/scripts/test_qemu_lot158.py
 
 # Lot 157: spawned Ring 3 ELF programs in shell pipelines and awk (piped
 # standard input, captured output) and the coreutils paste, fold, nl, uniq

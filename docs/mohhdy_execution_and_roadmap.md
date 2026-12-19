@@ -7,6 +7,23 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
+### Lot 158 (19 December 2026, base 301f78c)
+
+First gap of Lot 157 closed: streaming kernel pipes (kernel/pipe.c,
+SYS_PIPE 166, 16 pipes x 4096-byte ring buffers, cooperative blocking,
+EOF and OS_PIPE_BROKEN cleanup) running 2..4 spawned Ring 3 ELF stages
+concurrently on the single shared shell path (userspace/shell_stream.c).
+Verified live in QEMU (make qemu-lot158): >23 KiB streamed with zero
+truncation (pipeseq 5000 | pipeupper | pipecount) and early stop on
+broken pipe (pipeyes | pipehead 5). Browser reader link-density fix
+(userspace/wf_score.c) keeps multi-row search table links at 1x and 2x.
+Shell gains POSIX redirections (>, >>, <, <<<, 2>, 2>&1, &>) and
+freestanding jq, csv, envsubst, colrm, sponge, semver, ini, diff3,
+diffstat, cronexpr and urlparse. Shared window chrome verified at 1x
+and 2x in parallel QEMU boots. US-031 partial, phase3_complete=false.
+First gap for Lot 159: shell job control and background pipelines plus
+streaming mixed builtin-and-ELF stages. Details: docs/lot158_plan.md.
+
 ### Lot 157 (12 December 2026, base cc01637, PR 317)
 
 First gap of Lot 156 closed: spawned Ring 3 ELF programs in shell

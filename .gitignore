@@ -31,6 +31,10 @@ userspace/outflood
 userspace/pipeupper
 userspace/pipecount
 userspace/argecho
+userspace/pipeyes
+userspace/pipehead
+userspace/pipeseq
+userspace/pipecat
 userspace/ifcrogue
 userspace/*.o
 userspace/*.bin

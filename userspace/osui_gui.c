@@ -544,6 +544,23 @@ static int web_nsections(void) { return (g_wops && g_wops->sections && osui_gui_
  * The GUI pane adopts it only once g_web_file is an http(s) URL. */
 static int web_shell_sections(void) { return (g_wops && g_wops->sections) ? g_wops->sections() : 0; }
 
+/* Lot 158: when the display list drops items of the shown section (at 2x
+ * the narrower viewport wraps more lines), the section is split in two and
+ * laid out again, so no link of the page is lost between sections. */
+extern int shell_page_split_section(int k) __attribute__((weak));
+static int web_fit_section(int k) {
+    int tries, n, rc;
+    if (!shell_page_split_section || !g_wops || !g_wops->section) return 0;
+    for (tries = 0; tries < 6 && g_web.perf.items_dropped > 0; tries++) {
+        if (shell_page_split_section(k) < 0) break;
+        n = g_wops->section(k, g_web_src, OSUI_WEB_SRC_MAX);
+        if (n <= 0) return -1;
+        rc = osui_web_pipeline(g_web_src, n);
+        if (rc != 0) return -1;
+    }
+    return 0;
+}
+
 /* Shows section k of the kept page; keep: the scroll offset stays (a
  * field edit), else top (or bottom when to_end). */
 static int web_show_section(int k, int keep, int to_end, char *out, int out_max) {
@@ -554,6 +571,7 @@ static int web_show_section(int k, int keep, int to_end, char *out, int out_max)
     if (n <= 0) return -1;
     rc = osui_web_pipeline(g_web_src, n);
     if (rc != 0) return -1;
+    if (g_web.perf.items_dropped > 0 && web_fit_section(k) == 0) { }
     g_web_scroll = keep ? we_scroll(&g_web, scroll) : to_end ? we_scroll(&g_web, 1 << 20) : 0;
     if (!keep && out) {
         scpy(m, (int)sizeof(m), " ");

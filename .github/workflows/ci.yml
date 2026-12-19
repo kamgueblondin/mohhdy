@@ -1451,6 +1451,43 @@ jobs:
           path: |
             test_logs/
 
+  # Lot 158: parallel 1x and 2x QEMU boots (streaming kernel pipes, redirections,
+  # data/dev tools, reader link-density fix, shared window chrome)
+  lot158-streaming-pipes:
+    name: QEMU streaming pipes, tools, reader and 1x/2x chrome (Lot 158)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/apt/archives
+          key: apt-cache-${{ runner.os }}-${{ hashFiles('scripts/ci-install-deps.sh') }}
+          restore-keys: |
+            apt-cache-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bash scripts/ci-install-deps.sh
+
+      - name: Build OS image
+        run: make all
+
+      - name: QEMU lot 158 boot
+        run: make qemu-lot158
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lot158-streaming-pipes-logs
+          if-no-files-found: ignore
+          path: |
+            test_logs/
+
   # Lot 157: one boot of make qemu-lot157 (1x)
   lot157-elf-pipes:
     name: QEMU spawned ELF programs in pipelines and awk (Lot 157)
