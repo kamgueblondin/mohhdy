@@ -141,6 +141,7 @@ run_test_body() {
     fi
     if [ "$(basename "$test_file")" = "test_shell_util.c" ] || [ "$(basename "$test_file")" = "test_lot156_quote.c" ] || [ "$(basename "$test_file")" = "test_lot157_shellq.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/shell_util.c"
+        cflags="$cflags -I$BASE_DIR/userspace"
     fi
     if [ "$(basename "$test_file")" = "test_webrt.c" ]; then
         extra_src="$extra_src $BASE_DIR/userspace/webrt.c"
