@@ -1858,12 +1858,11 @@ class H(http.server.BaseHTTPRequestHandler):
                                % (k, k, qq, k, esc, k, esc, k) for k in range(1, 11))
                 hidden = "".join("<input type=\"hidden\" name=\"h%d\" value=\"v%d\">" % (k, k) for k in range(9))
                 body = ("<!DOCTYPE html><html><head><title>Results157 %s</title></head><body>"
-                        "<p>results157 for [%s] via POST</p>"
                         "<form action=\"/lot157/results\" method=\"post\"><input type=\"text\" name=\"q\" value=\"%s\">"
                         "<input type=\"submit\" value=\"Search\"><select name=\"kl\">%s</select></form>"
-                        "<table>%s</table>"
+                        "<table><tr><td></td><td>results157 for [%s] via POST</td></tr>%s</table>"
                         "<form action=\"/lot157/results\" method=\"post\"><input type=\"submit\" value=\"Next Page\">%s</form>"
-                        "</body></html>") % (esc, esc, esc, opts, rows, hidden)
+                        "</body></html>") % (esc, esc, opts, esc, rows, hidden)
         elif p.startswith("/lot157/r/"):
             esc = q.replace("&", "&amp;").replace("<", "&lt;")
             body = ("<!DOCTYPE html><html><head><title>Page157</title></head><body>"
