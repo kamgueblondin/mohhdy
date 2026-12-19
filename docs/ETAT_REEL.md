@@ -8,7 +8,7 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
-## Lot 157 (spawned ELF programs in pipelines and awk, full argv, browser search; base cc01637)
+## Lot 157 (spawned ELF programs in pipelines and awk, full argv, browser search; base cc01637, PR 317)
 
 - Spawned Ring 3 ELF programs (initrd) now sit in shell pipelines and
   in awk (cmd | getline, print | cmd, system()): they read the stage

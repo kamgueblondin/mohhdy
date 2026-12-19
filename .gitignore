@@ -30,6 +30,7 @@ userspace/ok
 userspace/outflood
 userspace/pipeupper
 userspace/pipecount
+userspace/argecho
 userspace/ifcrogue
 userspace/*.o
 userspace/*.bin
