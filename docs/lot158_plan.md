@@ -1,7 +1,7 @@
 # Lot 158 plan
 
 Base: origin/main 301f78c (after PR 317 and PR 316).
-Branch: cursor/lot158-big-bundle. Status: sections 1 to 6 done; live
+Branch: cursor/lot158-big-bundle. PR 318. Status: sections 1 to 6 done; live
 Google search remains blocked by its enablejs wall. US-031 partial,
 phase3_complete=false.
 

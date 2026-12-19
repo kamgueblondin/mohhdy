@@ -8,7 +8,7 @@
 
 **Role :** cette page decrit uniquement les fonctions observables dans le code et les tests **du guest**. Elle prevaut sur les diagnostics historiques et sur les specs de vision pour tout ce qui concerne QEMU i386. Les paragraphes historiques conservent les compteurs de leur livraison ; l'encadre ci-dessous decrit l'etat courant. Lexique : [vocabulaire.md](vocabulaire.md).
 
-## Lot 158 (streaming kernel pipes, POSIX redirections, jq/csv/dev tools, reader fix, 1x/2x chrome; base 301f78c)
+## Lot 158 (streaming kernel pipes, POSIX redirections, jq/csv/dev tools, reader fix, 1x/2x chrome; base 301f78c, PR 318)
 
 - Streaming kernel pipes (kernel/pipe.h, kernel/pipe.c, SYS_PIPE 166):
   static pool of 16 pipes with 4096-byte ring buffers, cooperative

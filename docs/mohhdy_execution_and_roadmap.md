@@ -7,7 +7,7 @@ Le projet **MOHHDY OS** a été récupéré, compilé et validé sur l'environne
 ### Compilation
 - `make all` génère l'image binaire du noyau 32-bit Multiboot (`build/mohhdy.bin`), l'archive initrd (`my_initrd.tar`) et le disque overlay d'extension (`build/overlay.img`).
 
-### Lot 158 (19 December 2026, base 301f78c)
+### Lot 158 (19 December 2026, base 301f78c, PR 318)
 
 First gap of Lot 157 closed: streaming kernel pipes (kernel/pipe.c,
 SYS_PIPE 166, 16 pipes x 4096-byte ring buffers, cooperative blocking,
